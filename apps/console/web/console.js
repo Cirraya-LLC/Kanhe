@@ -5932,13 +5932,28 @@ function provableX(encoding, value) {
         const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
         return BigInt(era * 146097 + doe - 719468);
     }
+    let rest = text;
+    if (encoding.type === "money") {
+        const prefix = /^([A-Z]{3})\s+(.*)$/.exec(rest);
+        if (prefix) {
+            if (prefix[1] !== encoding.currency) {
+                return null;
+            }
+            rest = prefix[2].trim();
+        }
+    }
+    rest = rest.replace(/,/g, "");
     const scale = encoding.scale ?? 0;
-    const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(text);
+    const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(rest);
     if (!m || (m[3] ?? "").length > scale) {
         return null;
     }
-    const x = BigInt(m[2] + (m[3] ?? "").padEnd(scale, "0"));
-    return m[1] ? -x : x;
+    const magnitude = BigInt(m[2] + (m[3] ?? "").padEnd(scale, "0"));
+    const x = m[1] ? -magnitude : magnitude;
+    if (x < -(1n << 63n) || x > (1n << 63n) - 1n) {
+        return null;
+    }
+    return x;
 }
 
 /// The provable values in a registration's bytes are those the console
@@ -5953,10 +5968,20 @@ function provableAgrees(check, decoded, summary) {
     }
     return provable.every((p, i) => {
         const opening = openings[i];
-        const shown = summary.fields.find((f) => f.name === p.field);
+        const shown = (summary.fields ?? []).find((f) => f.name === p.field);
+        if (!opening || typeof opening.salt !== "string" || typeof opening.x !== "string" ||
+            !shown || shown.text === false) {
+            return false;
+        }
         const salt = new Uint8Array(fromBase64url(opening.salt));
-        const x = shown ? provableX(p.encoding, shown.value) : null;
-        if (opening.field !== p.field || x === null || x !== BigInt(opening.x) || salt.length !== 32) {
+        let openedX;
+        try {
+            openedX = BigInt(opening.x);
+        } catch {
+            return false;
+        }
+        const x = provableX(p.encoding, shown.value);
+        if (opening.field !== p.field || x === null || x !== openedX || salt.length !== 32) {
             return false;
         }
         const message = new Uint8Array(14 + 32 + 8);
@@ -6085,9 +6110,11 @@ const HELD_KEYS = {
 };
 
 /// A held registration's bytes are the one the console describes: its
-/// type, field count, version, metadata or terms, sources, and its files by
-/// name, size, and type (the files themselves are not here to check).
-function heldRegistrationAgrees(decoded, summary) {
+/// type, field count, version, metadata or terms, sources, provable values
+/// (recomputed from the shown fields and their openings when fields are
+/// shown), and its files by name, size, and type (the files themselves are
+/// not here to check).
+function heldRegistrationAgrees(check, decoded, summary, shownFields) {
     const named = (summary.sources ?? []).map(({ ledger, record }) => ({ ledger, record }));
     const same = (key) => Boolean(decoded[key]) === Boolean(summary[key]) &&
         (!summary[key] || canonical(decoded[key]) === canonical(summary[key]));
@@ -6095,12 +6122,17 @@ function heldRegistrationAgrees(decoded, summary) {
         (!summary.consent || ["ledger", "instance", "function", "arguments", "head", "until"]
             .every((k) => decoded.consent[k] === summary.consent[k]));
     const files = summary.files ?? [];
+    const provable = (decoded.provable ?? []).length > 0 && shownFields
+        ? provableAgrees(check, decoded, { ...summary, fields: shownFields })
+        : !(summary.openings ?? []).length &&
+          provableNames(decoded.provable) === provableNames(summary.provable);
     return decoded.record_type === summary.record_type && decoded.field_count === summary.field_count &&
+        Boolean(shownFields) === Boolean(summary.fields_shown) &&
         (decoded.supersedes ?? null) === (summary.supersedes ?? null) &&
         canonical(decoded.metadata ?? {}) === canonical(summary.metadata ?? {}) &&
         canonical(decoded.sources ?? []) === canonical(named) &&
         sameTerms(decoded.access, summary.access) && consent && same("claim") && same("script_approval") &&
-        provableNames(decoded.provable) === provableNames(summary.provable) &&
+        provable &&
         decoded.attachments.length === files.length &&
         files.every((f, i) => decoded.attachments[i].name === f.name && decoded.attachments[i].size === f.size &&
                                decoded.attachments[i].media_type === f.media_type);
@@ -6108,13 +6140,13 @@ function heldRegistrationAgrees(decoded, summary) {
 
 /// What this page decoded of someone else's statement agrees with what the
 /// console says of it.
-function heldAgrees(decoded, summary) {
+function heldAgrees(check, decoded, summary, shownFields) {
     if (!decoded.ok || decoded.type !== summary.type ||
         (decoded.script ?? null) !== (summary.script ?? null)) {
         return false;
     }
     if (summary.type === "record-register") {
-        return heldRegistrationAgrees(decoded, summary);
+        return heldRegistrationAgrees(check, decoded, summary, shownFields);
     }
     if (summary.type === "contract-deploy") {
         return deployAgrees(decoded, summary);
@@ -6638,7 +6670,8 @@ async function approvalScreen(id) {
         const shown = view.fields ? new Uint8Array(fromBase64url(view.fields)) : new Uint8Array(0);
         const read = check.statementId(statement, shown, view.hash);
         decoded = read.ok ? read.statement : null;
-        if (!read.ok || read.id !== id || held.id !== id || !heldAgrees(decoded, summary) ||
+        if (!read.ok || read.id !== id || held.id !== id ||
+            !heldAgrees(check, decoded, summary, read.fields) ||
             (decoded.actor ?? null) !== (held.signer?.id ?? null) ||
             (decoded.delegation ?? null) !== (held.delegation ?? null) || decoded.issued_at !== held.issued_at) {
             show(el("h1", { text: t("approvals.review_title") }), problem(t("approvals.mismatch")),

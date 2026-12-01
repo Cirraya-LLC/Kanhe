@@ -156,9 +156,12 @@ std::optional<std::uint64_t> bound_for(const Build& build, const ByteView input)
         return std::nullopt;
     }
     const std::string* function = nullptr;
+    const cbor::Map* arguments = nullptr;
     for (const cbor::MapEntry& e : *root) {
         if (e.key.as_uint64() == 1U) {
             function = e.value.as_text();
+        } else if (e.key.as_uint64() == 2U) {
+            arguments = e.value.as_map();
         }
     }
     if (function == nullptr) {
@@ -174,7 +177,17 @@ std::optional<std::uint64_t> bound_for(const Build& build, const ByteView input)
         return std::nullopt;
     }
     const FunctionBound& b = it->second;
-    return wasm::add_saturating(b.fuel - b.input, runtime::read_input_fuel(items, keys));
+    std::uint64_t bound =
+        wasm::add_saturating(b.fuel - b.input, runtime::read_input_fuel(items, keys));
+    if (*function == model::reply_function && arguments != nullptr && arguments->size() > 3) {
+        // An answer's arguments may hold more than the three entries
+        // `FunctionBound::fuel` counts (`result` and `reason` are 7-byte CBOR
+        // keys, each scanned once by `map_get` at 304 fuel per entry).
+        constexpr std::uint64_t reply_lookup_per_entry = 2 * 304;
+        bound = wasm::add_saturating(
+            bound, wasm::mul_saturating(reply_lookup_per_entry, arguments->size() - 3));
+    }
+    return bound;
 }
 
 Rebuild rebuild(const protocol::ContractDeployBody& deploy, const crypto::Provider& provider,

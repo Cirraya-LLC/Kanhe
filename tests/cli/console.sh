@@ -631,4 +631,25 @@ STATUS=$(TOKEN=$(cat quick.token) request GET "$FREE" /v1/status "localhost:$FRE
 echo "$STATUS" | grep -q '"organization":"Alice"' || fail "the quick start's organization"
 run kanhe-console stop --ledger "$QUICK/ledger" > /dev/null
 
+# --- kanhe-console long-term: converts classical console keys to ML-DSA-65 --------------
+LT="$WORK/lt"
+run kanhe-console setup --ledger "$LT" --name "Long Term Co" --credential "$WORK/owner.passkey" \
+    --unlock-file "$WORK/unlock.txt" > /dev/null
+run kanhe-console long-term --ledger "$LT" --unlock-file "$WORK/unlock.txt" --dry-run --json > lt-dry.json
+[ "$(json 'd["dry_run"]' < lt-dry.json)" = True ] || fail "long-term dry-run"
+[ "$(json 'len(d["remaining"])' < lt-dry.json)" = 3 ] || fail "long-term dry-run remaining"
+run kanhe-console long-term --ledger "$LT" --unlock-file "$WORK/unlock.txt" --json > lt-done.json
+[ "$(json 'len(d["remaining"])' < lt-done.json)" = 0 ] || fail "long-term converted"
+[ "$(json 'd["long_term"]["post_quantum"]' < lt-done.json)" = True ] ||
+    fail "long-term keys are post-quantum"
+run kanhe-console key list --ledger "$LT" --json | python3 -c '
+import json, sys
+keys = {k["name"]: k["public_key"]["algorithm"] for k in json.load(sys.stdin)["keys"]}
+assert keys.get("log") == "ML-DSA-65" and keys.get("root") == "ML-DSA-65", keys
+assert keys.get("log-retired") == "Ed25519" and keys.get("root-retired") == "Ed25519", keys
+'
+if run kanhe-console long-term --ledger "$LT" --unlock-file "$WORK/unlock.txt" > /dev/null 2>&1; then
+    fail "long-term again when already post-quantum"
+fi
+
 echo "console: all checks passed"

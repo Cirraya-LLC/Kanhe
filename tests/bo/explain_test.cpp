@@ -525,3 +525,25 @@ TEST_CASE("an instance's state, in the text's words", "[bo][explain]") {
     REQUIRE(s.fields.size() == 1);
     CHECK(s.fields[0].value == "\"x\"");
 }
+
+TEST_CASE("approvals on a counterparty action name the home party", "[bo][explain]") {
+    const std::string source = "contract C\nparties we, partner\nthing Order\n  directors list "
+                               "person at most 3\ncan return_order by partner\n"
+                               "  requires 1 approval within 7 days\n"
+                               "  requires 1 approval by directors in person within 7 days\n"
+                               "  active -> returned\n";
+    const Lexed lexed = lex(source, official());
+    const Parsed parsed = parse(source, lexed);
+    const Checked checked = check(source, parsed.file);
+    REQUIRE(!has_errors(checked.diagnostics));
+    const std::string en = explain(checked.model, nullptr).text;
+    CHECK(en.contains("1 of the people of us whose delegations let them call approve"));
+    CHECK(en.contains("1 of directors (people of us) must approve it"));
+    CHECK(!en.contains("people of partner"));
+    const std::string zh_hans = explain(checked.model, language("zh-Hans-CN")).text;
+    CHECK(zh_hans.contains("须由我方的人员其中 1 人"));
+    CHECK(!zh_hans.contains("须由 partner 的人员"));
+    const std::string zh_hant = explain(checked.model, language("zh-Hant-HK")).text;
+    CHECK(zh_hant.contains("須由我方的人員其中 1 人"));
+    CHECK(!zh_hant.contains("須由 partner 的人員"));
+}

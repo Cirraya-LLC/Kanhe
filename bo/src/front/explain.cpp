@@ -682,6 +682,19 @@ private:
         return plain(e.name);
     }
 
+    Phrase party_of(const m::Party& p) const {
+        return p.role != nullptr ? w_.word(p.role) : plain(p.name);
+    }
+
+    /// The home party (the contract's first party, whose ledger holds the
+    /// instance and whose people call `approve`).
+    Phrase home_party() const {
+        if (!model_.parties.empty()) {
+            return party_of(model_.parties.front());
+        }
+        return starter();
+    }
+
     /// Who starts the current action: its `by` party, or "the party that
     /// starts it".
     Phrase starter() const {
@@ -1501,12 +1514,14 @@ private:
         std::string need;
         if (a.by) {
             const Phrase people = plain(expr(*a.by, rules));
-            need = w_.say(
-                a.in_person ? "need-approvals-in-person" : "need-approvals",
-                {{"count", count}, {"people", people}, {"party", starter()}, {"duration", within}});
+            need = w_.say(a.in_person ? "need-approvals-in-person" : "need-approvals",
+                          {{"count", count},
+                           {"people", people},
+                           {"party", home_party()},
+                           {"duration", within}});
         } else {
             need = w_.say(a.in_person ? "need-approvals-any-in-person" : "need-approvals-any",
-                          {{"count", count}, {"party", starter()}, {"duration", within}});
+                          {{"count", count}, {"party", home_party()}, {"duration", within}});
         }
         std::string text;
         if (a.guard) {

@@ -49,6 +49,7 @@
 #include <kanhe/console/setup.hpp>
 #include <kanhe/console/users.hpp>
 #include <kanhe/core/cbor.hpp>
+#include <kanhe/core/protocol/approval_file.hpp>
 #include <kanhe/core/protocol/approvals.hpp>
 #include <kanhe/core/protocol/evidence.hpp>
 #include <kanhe/core/protocol/exchange.hpp>
@@ -69,6 +70,7 @@
 #include <kanhe/node/server.hpp>
 #include <kanhe/node/sources.hpp>
 #include <kanhe/node/trust.hpp>
+#include <kanhe/search/index.hpp>
 
 #include "support/authenticator.hpp"
 #include "support/ledger_world.hpp"
@@ -3265,6 +3267,12 @@ public:
         answer_.content_type = "application/cose";
         answer_.body = std::move(body);
     }
+    void redirect(int status, std::string location) {
+        const std::lock_guard lock(mutex_);
+        answer_ = {};
+        answer_.status = status;
+        answer_.headers.emplace_back("Location", std::move(location));
+    }
     std::vector<std::string> asked() {
         const std::lock_guard lock(mutex_);
         return asked_;
@@ -3353,23 +3361,38 @@ TEST_CASE("the archives that keep this ledger: added once one answers a checkpoi
     CHECK(view["max"] == 4);
     CHECK(view["problem"].is_null());
 
-    // Not an archive's address for this ledger: nothing is asked.
+    // Not an archive's address for this ledger, or a link-local / unspecified
+    // host: nothing is asked.
     refused({{"url", archive.url() + "/a/" + std::string(64, '0')}}, 400, "not_address");
     refused({{"url", "ftp://archive.example/a/" + hex}}, 400, "not_address");
     refused({{"url", at + "?x=1"}}, 400, "not_address");
+    refused({{"url", "http://169.254.169.254/a/" + hex}}, 400, "not_address");
+    refused({{"url", "http://0.0.0.0/a/" + hex}}, 400, "not_address");
+    refused({{"url", "http://[fe80::1]/a/" + hex}}, 400, "not_address");
+    refused({{"url", "http://[::]/a/" + hex}}, 400, "not_address");
+    refused({{"url", "http://[::ffff:169.254.169.254]/a/" + hex}}, 400, "not_address");
     refused({{"url", 7}}, 400, "invalid_argument");
     refused(nlohmann::json::object(), 400, "invalid_argument");
     CHECK(stub.asked().empty());
 
-    // An archive that answers an error, or no checkpoint, or another
-    // ledger's, or one with this ledger's id that this ledger never made
-    // (signed with its key, so only the comparison finds it), is not added.
+    // An archive that answers an error (without reflecting upstream error text
+    // verbatim), a redirect (never followed), no checkpoint, another ledger's,
+    // or one with this ledger's id that this ledger never made (signed with its
+    // key, so only the comparison finds it), is not added.
     const std::string missing = R"({"error": {"message": "no such ledger here"}})";
     stub.answer(404, kanhe::Bytes(missing.begin(), missing.end()));
     refused({{"url", at}}, 502, "unreachable");
     CHECK(stub.asked().back() == "/a/" + hex + "/v1/checkpoint");
-    CHECK(json_of(f.w.post_as("/console/api/archives", {{"url", at}}, admin))["error"]["detail"] ==
-          "no such ledger here");
+    const auto err_404 = json_of(f.w.post_as("/console/api/archives", {{"url", at}}, admin));
+    CHECK(err_404["error"]["detail"] == "status 404");
+    CHECK_FALSE(err_404.dump().contains("no such ledger here"));
+
+    StubArchive redirect_target;
+    redirect_target.answer(200, mine->encoded);
+    ArchiveServer target_server(redirect_target);
+    stub.redirect(307, target_server.url() + "/a/" + hex + "/v1/checkpoint");
+    refused({{"url", at}}, 502, "unreachable");
+    CHECK(redirect_target.asked().empty());
     stub.answer(200, kanhe::Bytes{1, 2, 3});
     refused({{"url", at}}, 422, "not_checkpoint");
     kanhe::test::World other;
@@ -3524,6 +3547,236 @@ TEST_CASE("a certificate's link names the archives that keep the ledger",
     CHECK(link().ends_with(own));
     CHECK_FALSE(page("en").contains("&amp;a="));
     CHECK_FALSE(json_of(f.w.get("/console/api/archives", owner))["problem"].is_null());
+}
+
+TEST_CASE("held registrations with provable values check openings against shown fields",
+          "[console][approvals][ranges]") {
+    ApprovalsWorld a;
+    const auto vault_key = kanhe::crypto::openssl::HpkeKey::generate();
+    REQUIRE(vault_key);
+    a.keys.seal_vault_key(*vault_key);
+    const kanhe::Bytes vault_pub = *a.keys.vault_public_key();
+
+    kanhe::protocol::Scope reg_scope;
+    reg_scope.statement_types = {kanhe::protocol::StatementType::record_register};
+    reg_scope.require_presence = false;
+    kanhe::protocol::ApprovalRule rule;
+    rule.needed = 2;
+    rule.without_presence = true;
+    rule.approvers = {a.chan.id, a.lee.id, a.ho.id};
+    std::ranges::sort(rule.approvers, {},
+                      [](const kanhe::protocol::Id& id) { return ApprovalsWorld::hex(id); });
+    rule.within = 7 * 86'400'000;
+    reg_scope.approvals = rule;
+    const auto reg_delegation =
+        a.ledger.grant(a.ledger.org(), a.ledger.org_id(), std::nullopt, a.alice.id, reg_scope);
+
+    auto hold_provable = [&](std::string_view shown_text, std::int64_t committed_x,
+                             bool with_vault) {
+        const std::vector<kanhe::protocol::RecordField> raw_fields{
+            {"amount", a.entropy.bytes<kanhe::protocol::salt_size>(),
+             kanhe::cbor::Value::text(std::string(shown_text))}};
+        const auto committed =
+            kanhe::protocol::commit_fields(provider(), a.ledger.ledger().hash(), raw_fields);
+        REQUIRE(committed);
+        kanhe::protocol::ProvableEncoding enc{kanhe::protocol::ProvableEncoding::Type::money, 2,
+                                              "HKD"};
+        const auto range_salt_arr = a.entropy.bytes<kanhe::protocol::range_salt_size>();
+        const kanhe::Bytes range_salt(range_salt_arr.begin(), range_salt_arr.end());
+        const auto range_comm =
+            kanhe::protocol::range_commitment(provider(), range_salt, committed_x);
+        REQUIRE(range_comm);
+
+        kanhe::protocol::RecordRegisterBody body;
+        body.record_type = "example.org.offer/1";
+        body.field_root.assign(committed->root.bytes().begin(), committed->root.bytes().end());
+        body.field_count = committed->leaves.size();
+        body.provable.push_back({"amount", enc, *range_comm});
+
+        kanhe::protocol::Statement st =
+            a.ledger.statement(a.alice.id, reg_delegation, std::move(body));
+        const auto signed_st =
+            kanhe::protocol::sign_statement(a.alice.key, provider(), a.ledger.ledger().hash(), st);
+        REQUIRE(signed_st);
+
+        kanhe::node::HeldStatement held;
+        held.statement = signed_st->encoded;
+        held.fields = committed->fields;
+        if (with_vault) {
+            kanhe::client::Vault vault;
+            vault.fields = committed->fields;
+            vault.openings.push_back({"amount", range_salt, committed_x});
+            kanhe::protocol::SubmissionParts parts;
+            parts.vault =
+                kanhe::client::seal_vault(a.ledger.org_id(), signed_st->id, vault, vault_pub);
+            const auto encoded_parts = kanhe::protocol::encode_submission_parts(parts);
+            REQUIRE(encoded_parts);
+            held.parts = *encoded_parts;
+        }
+        held.preparer = "cli";
+        kanhe::Result<kanhe::node::HeldProgress> progress =
+            kanhe::fail(kanhe::Errc::unavailable, "no state");
+        a.ledger.ledger().read_state([&](const kanhe::protocol::LedgerState& s) {
+            progress = a.held_at.desk.hold(provider(), s, std::move(held), a.ledger.clock().now());
+        });
+        REQUIRE(progress);
+        REQUIRE(kanhe::node::apply_held_changes(a.dir.path, progress->changes));
+        return ApprovalsWorld::hex(signed_st->id);
+    };
+
+    // Valid: comma + currency prefix ("HKD 30,000.00") matches x = 3000000;
+    // summary carries the verified opening and prepare succeeds.
+    const std::string valid_id = hold_provable("HKD 30,000.00", 3'000'000, true);
+    const auto valid_get = a.get("/console/api/approvals/" + valid_id, a.chan.token);
+    INFO(body(valid_get));
+    REQUIRE(valid_get.status == 200);
+    const auto valid_json = json_of(valid_get);
+    CHECK(valid_json["may_approve"] == true);
+    REQUIRE(valid_json["summary"].is_object());
+    REQUIRE(valid_json["summary"]["openings"].is_array());
+    REQUIRE(valid_json["summary"]["openings"].size() == 1);
+    CHECK(valid_json["summary"]["openings"][0]["field"] == "amount");
+    CHECK(valid_json["summary"]["openings"][0]["x"] == "3000000");
+    CHECK(a.send("POST", "/console/api/approvals/" + valid_id + "/prepare",
+                 nlohmann::json::object(), a.chan.token)
+              .status == 200);
+
+    // Mismatched commitment (commits to HKD 300,000.00 while showing HKD
+    // 30,000.00): refused on both GET and prepare.
+    const std::string mismatch_id = hold_provable("HKD 30,000.00", 30'000'000, true);
+    const auto mismatch_json =
+        json_of(a.get("/console/api/approvals/" + mismatch_id, a.chan.token));
+    CHECK(mismatch_json["summary"].is_null());
+    CHECK(mismatch_json["may_approve"] == false);
+    CHECK(mismatch_json["why_not"].get<std::string>().contains("does not match the value shown"));
+    CHECK(a.send("POST", "/console/api/approvals/" + mismatch_id + "/prepare",
+                 nlohmann::json::object(), a.chan.token)
+              .status == 409);
+
+    // Missing vault parts with shown fields and provable commitment: refused.
+    const std::string no_vault_id = hold_provable("HKD 30,000.00", 3'000'000, false);
+    const auto no_vault_json =
+        json_of(a.get("/console/api/approvals/" + no_vault_id, a.chan.token));
+    CHECK(no_vault_json["summary"].is_null());
+    CHECK(no_vault_json["may_approve"] == false);
+    CHECK(no_vault_json["why_not"].get<std::string>().contains("without their openings"));
+    CHECK(a.send("POST", "/console/api/approvals/" + no_vault_id + "/prepare",
+                 nlohmann::json::object(), a.chan.token)
+              .status == 409);
+}
+
+TEST_CASE("backups settle a rotated long-term log key before signing",
+          "[console][backups][long-term]") {
+    FirstRunWorld f;
+    Served served(f);
+    const std::string owner = f.made["session"].get<std::string>();
+    const std::string code = f.made["recovery_code"].get<std::string>();
+    TempDirectory folder;
+    REQUIRE(f.w.post_as("/console/api/settings", {{"backup_folder", folder.path.string()}}, owner)
+                .status == 200);
+
+    const auto next_log = kanhe::crypto::openssl::KeyPair::generate(console::long_term_algorithm);
+    REQUIRE(next_log);
+    f.w.keys.seal(console::next_log_key_name, *next_log);
+
+    const auto root = f.w.keys.open(console::root_key_name);
+    kanhe::protocol::Statement rot;
+    rot.ledger_id = served.session.state().ledger_id();
+    rot.actor_id = rot.ledger_id;
+    rot.issued_at = f.w.clock.now();
+    rot.nonce = f.w.entropy.bytes<16>();
+    rot.body = kanhe::protocol::LedgerRotateLogKeyBody{next_log->public_key()};
+    const auto signed_rot =
+        kanhe::protocol::sign_statement(root, provider(), served.session.ledger().hash(), rot);
+    REQUIRE(signed_rot);
+    REQUIRE(served.session.ledger().submit(signed_rot->encoded));
+
+    // Backing up immediately (before any /home or /approvals request settled
+    // `log-next`) settles `log-next` to `log` and signs the backup cleanly.
+    const auto made = f.w.post_as("/console/api/backup", nlohmann::json::object(), owner);
+    INFO(body(made));
+    REQUIRE(made.status == 200);
+    CHECK(f.w.keys.open(console::log_key_name).public_key() == next_log->public_key());
+
+    std::vector<std::filesystem::path> files;
+    for (const auto& e : std::filesystem::directory_iterator(folder.path)) {
+        files.push_back(e.path());
+    }
+    REQUIRE(files.size() == 1);
+    TempDirectory elsewhere;
+    const auto restored = console::restore_sealed_backup(kanhe::client::read_file(files[0]), code,
+                                                         elsewhere.path / "ledger");
+    REQUIRE(restored);
+    CHECK(restored->is_signed);
+}
+
+TEST_CASE("console search maps unsupported report overflow to 422", "[console][search]") {
+    FirstRunWorld f;
+    Served served(f);
+    const std::string owner = f.made["session"].get<std::string>();
+    auto index = kanhe::search::Index::open(served.session.ledger(),
+                                            kanhe::search::Index::file_for(f.w.dir.path));
+    REQUIRE(index);
+    f.w.web.set_search(index->get());
+
+    const std::filesystem::path vectors =
+        std::filesystem::path(KANHE_TESTVECTORS_DIR) / "protocol-v0.6.json";
+    std::ifstream in(vectors, std::ios::binary);
+    const auto doc = nlohmann::json::parse(in);
+    const auto root = f.w.keys.open(console::root_key_name);
+    const auto ledger_id = served.session.state().ledger_id();
+
+    kanhe::protocol::ContractDeployBody deploy;
+    deploy.code = *kanhe::from_hex(doc.at("contract").get<std::string>());
+    deploy.interface = {{"apply", kanhe::protocol::FunctionKind::create}};
+    deploy.language = "wasm";
+    deploy.compiler = "test 1";
+    deploy.name = "Overflow";
+    kanhe::protocol::Statement dep_st;
+    dep_st.ledger_id = ledger_id;
+    dep_st.actor_id = ledger_id;
+    dep_st.issued_at = f.w.clock.now();
+    dep_st.nonce = f.w.entropy.bytes<16>();
+    dep_st.body = std::move(deploy);
+    const auto signed_dep =
+        kanhe::protocol::sign_statement(root, provider(), served.session.ledger().hash(), dep_st);
+    REQUIRE(signed_dep);
+    const auto deployed = served.session.ledger().submit(signed_dep->encoded);
+    REQUIRE(deployed);
+
+    const kanhe::cbor::Value state_val = kanhe::cbor::Value::map(
+        {{kanhe::cbor::Value::text("fields"),
+          kanhe::cbor::Value::map({{kanhe::cbor::Value::text("fee"),
+                                    kanhe::cbor::Value::integer(9'000'000'000'000'000'000LL)}})},
+         {kanhe::cbor::Value::text("state"), kanhe::cbor::Value::text("open")}});
+    kanhe::protocol::ContractAccept accept{
+        *kanhe::cbor::Encoded::encode(state_val), "open", std::nullopt, {}, false, {}, {}};
+    const auto out_bytes = kanhe::protocol::encode_contract_output(accept);
+    REQUIRE(out_bytes);
+    for (int i = 0; i < 2; ++i) {
+        kanhe::protocol::ContractCallBody call;
+        call.contract = deployed->statement_id;
+        call.function = "apply";
+        call.arguments = kanhe::cbor::Value::bytes(*out_bytes);
+        kanhe::protocol::Statement call_st;
+        call_st.ledger_id = ledger_id;
+        call_st.actor_id = ledger_id;
+        call_st.issued_at = f.w.clock.now();
+        call_st.nonce = f.w.entropy.bytes<16>();
+        call_st.body = std::move(call);
+        const auto signed_call = kanhe::protocol::sign_statement(
+            root, provider(), served.session.ledger().hash(), call_st);
+        REQUIRE(signed_call);
+        REQUIRE(served.session.ledger().submit(signed_call->encoded));
+    }
+
+    auto req = request("GET", "/console/api/reports/instances", "localhost:7470");
+    req.query["sum"] = "fee";
+    req.headers.emplace_back("authorization", "Bearer " + owner);
+    const auto r = f.w.web.handle(req);
+    INFO(body(r));
+    CHECK(r.status == 422);
+    CHECK(json_of(r)["error"]["code"] == "unsupported");
 }
 
 #if defined(BO_PROGRAM)

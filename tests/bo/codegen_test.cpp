@@ -1711,6 +1711,21 @@ TEST_CASE("bo build: what this version does not compile yet", "[bo][build]") {
         CHECK(build_codes(std::format("{}\ncan go by we\n  requires c{} > 0\n", constants,
                                       levels)) == "build.too-large");
     }
+    // A chain of more than 16 constants names what was unsupported.
+    {
+        std::string deep = head + "thing R\n  c0 1\n";
+        for (int i = 1; i <= 17; ++i) {
+            deep += std::format("  c{} c{}\n", i, i - 1);
+        }
+        deep += "can go by we\n  requires c17 > 0\n";
+        const bo::Compiled c = bo::compile(deep, *bo::make_pack_set({}).set);
+        CHECK(!c.build.has_value());
+        REQUIRE(c.diagnostics.size() == 1);
+        CHECK(c.diagnostics[0].code == "build.unsupported");
+        CHECK(c.diagnostics[0].arg("feature") == "a chain of more than 16 constants");
+        CHECK(bo::render(c.diagnostics[0], nullptr)
+                  .contains("uses a chain of more than 16 constants"));
+    }
     // A field cannot start with a party that an action binds later.
     CHECK(build_codes(
               "use finance\ncontract C\nparties we, bank\n\ncan lend by we to bank\n  -> active\n"
@@ -2165,4 +2180,210 @@ TEST_CASE("bo build: the conformance vectors (testvectors/bo-v1.json)", "[bo][bu
         ++refused;
     }
     CHECK(refused == doc.value("errors", nlohmann::json::array()).size());
+}
+
+TEST_CASE("bo build: role-binding actions with contract approvals", "[bo][build]") {
+    constexpr std::string_view source = R"(use finance
+contract Pledges
+parties we, preferred_bank, bank
+
+asset Receivable
+  amount HKD
+  holder we
+  banker preferred_bank
+
+can pledge to bank
+  not bank = preferred_bank requires 2 approvals within 7 days
+  (bank = preferred_bank) requires 2 approvals within 30 days
+
+can note_preferred by we
+  requires 2 approvals within 7 days
+  if not bank = preferred_bank
+    active -> noted
+)";
+    const bo::Build build = build_text(source);
+    const Id pref = ledger(0x31);
+    const Id bank_a = ledger(0x32);
+    const Id bank_b = ledger(0x33);
+    Home home("pledges-approvals", build, we);
+    // For asset Receivable, creation is `issue`.
+    protocol::ContractInput create_in;
+    create_in.function = "issue";
+    create_in.arguments = value(std::format(
+        R"({{"fields": {{"amount": 50000}}, "parties": {{"preferred_bank": {}, "we": {}}}}})",
+        h(pref), h(we)));
+    create_in.home = we;
+    create_in.contract = ledger(0xC0);
+    create_in.caller = alice;
+    create_in.caller_signer = person;
+    create_in.time = static_cast<protocol::Timestamp>(t0);
+    const auto create_bytes = protocol::encode_contract_input(create_in);
+    REQUIRE(create_bytes.has_value());
+    const Outcome created = home.run("issue", *create_bytes, create_in);
+    REQUIRE(created.accepted() != nullptr);
+
+    auto invoke = [&](protocol::ContractInstanceView& inst, std::string label, std::string fn,
+                      std::string_view args_diag, std::int64_t at, const Id& actor_id,
+                      std::vector<std::pair<Id, ContractSigner>> consents = {}) {
+        protocol::ContractInput in;
+        in.function = std::move(fn);
+        in.arguments = value(args_diag);
+        in.home = we;
+        in.contract = ledger(0xC0);
+        in.instance = inst;
+        in.caller = actor_id;
+        in.caller_signer = person;
+        in.time = static_cast<protocol::Timestamp>(at);
+        in.consents = std::move(consents);
+        const auto bytes = protocol::encode_contract_input(in);
+        REQUIRE(bytes.has_value());
+        Outcome out = home.run(std::move(label), *bytes, in);
+        if (const protocol::ContractAccept* a = out.accepted()) {
+            inst.head += 1;
+            inst.state = a->state;
+            inst.status = a->status;
+            if (a->parties) {
+                inst.parties = *a->parties;
+            }
+        }
+        return out;
+    };
+
+    protocol::ContractInstanceView inst{
+        ledger(0x1D),
+        1,
+        created.accepted()->state,
+        created.accepted()->status,
+        created.accepted()->parties.value_or(std::map<std::string, Id>{}),
+        {},
+        0};
+
+    // First proposal binds nothing yet (`bank` stays unbound on the instance),
+    // and a second proposal with another `bank` evaluates the first proposal's
+    // deadline under that proposal's `bank` rather than failing on an unbound
+    // `bank` or seeing the incoming proposal's `bank`.
+    const std::string arg_a = std::format(R"({{"bank": {}}})", h(bank_a));
+    const std::string arg_b = std::format(R"({{"bank": {}}})", h(bank_b));
+    const std::string arg_pref = std::format(R"({{"bank": {}}})", h(pref));
+
+    const Outcome p1 = invoke(inst, "propose bank_a", "pledge", arg_a, t0, alice);
+    REQUIRE(p1.accepted() != nullptr);
+    CHECK(!inst.parties.contains("bank"));
+    CHECK(pending_of(p1).size() == 1);
+
+    const Outcome p2 = invoke(inst, "propose preferred_bank", "pledge", arg_pref, t0, alice);
+    REQUIRE(p2.accepted() != nullptr);
+    CHECK(!inst.parties.contains("bank"));
+    CHECK(pending_of(p2).size() == 2);
+
+    // At +10 days: `bank_a` (7-day window) has lapsed, while `preferred_bank`
+    // (30-day window) is still open. Proposing `bank_b` drops `bank_a` and
+    // keeps `preferred_bank` and `bank_b`.
+    const Outcome p3 =
+        invoke(inst, "propose bank_b at +10d", "pledge", arg_b, t0 + 10 * day, alice);
+    REQUIRE(p3.accepted() != nullptr);
+    CHECK(!inst.parties.contains("bank"));
+    CHECK(pending_of(p3).size() == 2);
+
+    // Approving `bank_a` fails (`bo:proposal`: dropped when `bank_b` was kept),
+    // while approving `preferred_bank` at +10 days with its consent completes
+    // the pledge and binds `bank` to `preferred_bank`.
+    const Outcome gone = invoke(inst, "approve lapsed bank_a", "approve",
+                                std::format(R"({{"arguments": {}, "function": "pledge"}})", arg_a),
+                                t0 + 10 * day, bob);
+    CHECK(gone.refused("bo:proposal"));
+
+    const Outcome done =
+        invoke(inst, "approve preferred_bank", "approve",
+               std::format(R"({{"arguments": {}, "function": "pledge"}})", arg_pref), t0 + 10 * day,
+               bob, {{pref, organization}});
+    REQUIRE(done.accepted() != nullptr);
+    CHECK(done.accepted()->status == "pledged");
+    REQUIRE(inst.parties.contains("bank"));
+    CHECK(inst.parties.at("bank") == pref);
+    CHECK(home.bounded() >= 5);
+}
+
+TEST_CASE("bo build: bound_for covers extra entries in result arguments", "[bo][build]") {
+    constexpr std::string_view source = R"(contract ReplyBounds
+parties we
+
+thing Job
+  note text
+
+can start by we
+  request sync within 1 day
+
+when sync done
+  if result = "ok"
+    note = reason
+  -> done
+)";
+    const bo::Build build = build_text(source);
+    const auto module = vm::load(build.code);
+    REQUIRE(module.has_value());
+
+    protocol::ContractInput create_in;
+    create_in.function = "create";
+    create_in.arguments =
+        value(std::format(R"({{"fields": {{"note": "init"}}, "parties": {{"we": {}}}}})", h(we)));
+    create_in.home = we;
+    create_in.contract = ledger(0xC0);
+    create_in.caller = we;
+    create_in.caller_signer = organization;
+    create_in.time = static_cast<protocol::Timestamp>(t0);
+    const auto create_bytes = protocol::encode_contract_input(create_in);
+    REQUIRE(create_bytes.has_value());
+    const auto created_run =
+        vm::run(*module, *create_bytes, provider(), kanhe::crypto::HashAlg::sha256);
+    REQUIRE(created_run.has_value());
+    const auto created_out = protocol::decode_contract_output(created_run->output, we);
+    REQUIRE(created_out.has_value());
+    const auto& created_accept = std::get<protocol::ContractAccept>(*created_out);
+
+    protocol::ContractInstanceView inst{
+        ledger(0x1D),
+        2,
+        created_accept.state,
+        created_accept.status,
+        created_accept.parties.value_or(std::map<std::string, Id>{}),
+        {},
+        0};
+
+    // Build a 24-key CBOR map with 22 6-byte keys sorting before "reason" and
+    // "result", so both map_get calls scan every preceding entry.
+    cbor::Map entries;
+    for (int i = 0; i < 22; ++i) {
+        entries.push_back(
+            {cbor::Value::text(std::format("key_{:02d}", i)), cbor::Value::text("padding")});
+    }
+    entries.push_back({cbor::Value::text("reason"), cbor::Value::text("completed")});
+    entries.push_back({cbor::Value::text("result"), cbor::Value::text("ok")});
+
+    protocol::ContractInput reply_in;
+    reply_in.function = "result";
+    reply_in.arguments = cbor::Value::map(std::move(entries));
+    reply_in.home = we;
+    reply_in.contract = ledger(0xC0);
+    reply_in.instance = inst;
+    reply_in.caller = we;
+    reply_in.caller_signer = organization;
+    reply_in.time = static_cast<protocol::Timestamp>(t0 + 1'000);
+    reply_in.request = protocol::ContractRequestView{ledger(0x99),
+                                                     "sync",
+                                                     cbor::Value::map({}),
+                                                     static_cast<protocol::Timestamp>(t0 + day),
+                                                     static_cast<protocol::Timestamp>(t0),
+                                                     protocol::AnswerStatus::done};
+
+    const auto reply_bytes = protocol::encode_contract_input(reply_in);
+    REQUIRE(reply_bytes.has_value());
+    const auto bound = bo::bound_for(build, *reply_bytes);
+    REQUIRE(bound.has_value());
+    const auto reply_run =
+        vm::run(*module, *reply_bytes, provider(), kanhe::crypto::HashAlg::sha256);
+    REQUIRE(reply_run.has_value());
+    CHECK(!reply_run->trap.has_value());
+    INFO("fuel_used=" << reply_run->fuel_used << " bound=" << *bound);
+    CHECK(reply_run->fuel_used <= *bound);
 }

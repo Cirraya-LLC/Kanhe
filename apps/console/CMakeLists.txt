@@ -48,19 +48,23 @@ set_source_files_properties(src/console.cpp PROPERTIES OBJECT_DEPENDS "${web_fil
 set(KANHE_CONSOLE_WASM_DIR "" CACHE PATH
     "Directory with kanhe-console.mjs and kanhe-console.wasm (tools/wasm/build.sh)")
 set(console_wasm OFF)
-if(KANHE_CONSOLE_WASM_DIR AND KANHE_HAVE_EMBED)
+if(KANHE_CONSOLE_WASM_DIR)
+    if(NOT KANHE_HAVE_EMBED)
+        message(FATAL_ERROR
+            "KANHE_CONSOLE_WASM_DIR requires a compiler with #embed support (KANHE_HAVE_EMBED)")
+    endif()
     set(wasm_js "${KANHE_CONSOLE_WASM_DIR}/kanhe-console.mjs")
     set(wasm_bin "${KANHE_CONSOLE_WASM_DIR}/kanhe-console.wasm")
-    if(EXISTS "${wasm_js}" AND EXISTS "${wasm_bin}")
-        configure_file("${wasm_js}" "${CMAKE_CURRENT_BINARY_DIR}/wasm/kanhe-console.mjs" COPYONLY)
-        configure_file("${wasm_bin}" "${CMAKE_CURRENT_BINARY_DIR}/wasm/kanhe-console.wasm" COPYONLY)
-        # #embed looks in --embed-dir directories, not in include directories.
-        target_compile_options(kanhe_console PRIVATE
-            "--embed-dir=${CMAKE_CURRENT_BINARY_DIR}/wasm")
-        set(console_wasm ON)
-    else()
-        message(WARNING "KANHE_CONSOLE_WASM_DIR has no kanhe-console.mjs and .wasm")
+    if(NOT EXISTS "${wasm_js}" OR NOT EXISTS "${wasm_bin}")
+        message(FATAL_ERROR
+            "KANHE_CONSOLE_WASM_DIR (${KANHE_CONSOLE_WASM_DIR}) has no kanhe-console.mjs and kanhe-console.wasm")
     endif()
+    configure_file("${wasm_js}" "${CMAKE_CURRENT_BINARY_DIR}/wasm/kanhe-console.mjs" COPYONLY)
+    configure_file("${wasm_bin}" "${CMAKE_CURRENT_BINARY_DIR}/wasm/kanhe-console.wasm" COPYONLY)
+    # #embed looks in --embed-dir directories, not in include directories.
+    target_compile_options(kanhe_console PRIVATE
+        "--embed-dir=${CMAKE_CURRENT_BINARY_DIR}/wasm")
+    set(console_wasm ON)
 endif()
 if(console_wasm)
     target_compile_definitions(kanhe_console PRIVATE KANHE_CONSOLE_WASM=1)

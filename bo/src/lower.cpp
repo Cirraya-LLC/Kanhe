@@ -888,7 +888,7 @@ std::optional<std::pair<Span, std::string>> Lowering::unsupported_in(const m::Ex
         return std::nullopt;
     };
     if (depth > max_constant_depth) {
-        return no(m::key(e.concept_entry, e.name));
+        return no("a chain of more than 16 constants");
     }
     switch (e.kind) {
     case ExprKind::literal:
@@ -4026,9 +4026,13 @@ void Lowering::keep_proposal(Ctx& c, const std::optional<Local> was_bound, const
                              const std::optional<Local> counted) {
     // The call is kept: the lapsed proposals go first, then at most 16
     // remain (bo:pending). It changes nothing but the proposals: the role it
-    // binds is bound when it is approved.
+    // binds is bound when it is approved, and restored first so that lapsed
+    // proposals are checked under the instance's current role state.
     FunctionBuilder& b = *c.b;
     const ActionInfo& info = *c.action;
+    if (was_bound) {
+        b.get(*was_bound).global_set(roles_[*info.binds].ledger);
+    }
     drop_lapsed(c);
     b.global_get(pending_).call(rt_.get(Routine::head_arg)).op(i32_wrap_i64);
     b.global_get(lapsed_).op(i32_popcnt).op(i32_sub);
@@ -4055,15 +4059,13 @@ void Lowering::keep_proposal(Ctx& c, const std::optional<Local> was_bound, const
         b.get(kind).global_set(approval_kind_);
         b.get(presence).global_set(approval_presence_);
     }
-    if (was_bound) {
-        b.get(*was_bound).global_set(roles_[*info.binds].ledger);
-    }
     b.call(write_accept()).return_();
 }
 
 void Lowering::emit_deadline(const ActionInfo& info) {
     // [arguments, time proposed] -> [the time a kept proposal's approvals
-    // are due by]: the shortest within of its lines that apply now.
+    // are due by]: the shortest within of its lines that apply now, with any
+    // role the proposal binds temporarily read from its arguments.
     FunctionBuilder b = module_.begin(info.deadline);
     Ctx c;
     c.b = &b;
@@ -4075,10 +4077,28 @@ void Lowering::emit_deadline(const ActionInfo& info) {
     c.t32 = b.local(I32);
     c.t64 = b.local(I64);
     c.t64b = b.local(I64);
+    std::optional<Local> was_bound;
+    if (info.binds) {
+        const RoleSlot& role = roles_[*info.binds];
+        was_bound = b.local(I32);
+        b.global_get(role.ledger).set(*was_bound);
+        static_cast<void>(rt_.get(Routine::map_get));
+        b.get(*c.args);
+        lookup(b, role.key, info.action->inputs.size() + 1);
+        b.tee(c.t32);
+        const Label given = b.if_();
+        b.get(c.t32);
+        expect(b, Rep::ledger, "bo:argument " + role.wire);
+        b.global_set(role.ledger);
+        b.end(given);
+    }
     read_inputs(c);
     const Local applies = b.local(I32);
     applying_lines(c, applies);
     line_deadline(c, applies, at);
+    if (was_bound) {
+        b.get(*was_bound).global_set(roles_[*info.binds].ledger);
+    }
     module_.define(std::move(b));
 }
 

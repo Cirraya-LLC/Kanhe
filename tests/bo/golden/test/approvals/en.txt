@@ -69,7 +69,7 @@ Test "another party's people approve on its own ledger": passed
     Result: accepted, and the instance is active.
   Step 2 (line 75) passed: partner return_order -> refused "bo:approvals return_order"
     Result: refused, since return_order needs approvals by the people of the home ledger: another party cannot start it while a requirement of approvals applies (bo:approvals return_order).
-    The contract text, 4.6.2: Requirement 1: 1 of the people of partner whose delegations let them call approve must approve it, within 7 days of its proposal, the person who proposes it counting; until then the call is kept as a proposal.
+    The contract text, 4.6.2: Requirement 1: 1 of the people of us whose delegations let them call approve must approve it, within 7 days of its proposal, the person who proposes it counting; until then the call is kept as a proposal.
 
 Test "lapsed proposals go when a new one is kept": passed
   Step 1 (line 78) passed: we create with amount = HKD 1, directors = (alice), chair = carol at 2027-01-01

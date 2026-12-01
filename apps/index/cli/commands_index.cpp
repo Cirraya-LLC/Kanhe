@@ -22,7 +22,8 @@ std::vector<CommandSpec> index_commands() {
          1,
          {},
          cmd_completion,
-         "Load with: source <(kanhe completion bash)   or   source <(kanhe completion zsh)"},
+         "Load with: source <(kanhe-index completion bash)   or   "
+         "source <(kanhe-index completion zsh)"},
 
         // ------------------------------------------------------------------
         {{"search", "records"},

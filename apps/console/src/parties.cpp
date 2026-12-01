@@ -224,9 +224,10 @@ void Console::start_polling(std::chrono::seconds every) {
         while (!stop.stop_requested()) {
             poll_peers();
             answer_questions();
-            maybe_back_up();
-            // What follows statements sent for approval, once registered.
+            // What follows statements sent for approval, once registered
+            // (including settling rotated long-term keys before any backup).
             follow_up();
+            maybe_back_up();
             std::unique_lock lock(poll_mutex_);
             poll_wake_.wait_for(lock, stop, every, [this] { return poll_asked_; });
             poll_asked_ = false;

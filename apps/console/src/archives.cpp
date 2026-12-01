@@ -11,12 +11,18 @@
 // added only once it answers a checkpoint this ledger made.
 
 #include <algorithm>
+#include <arpa/inet.h>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <future>
+#include <netdb.h>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <sys/socket.h>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -49,22 +55,102 @@ struct Fetched {
     std::string problem;
 };
 
+/// Unspecified (0.0.0.0/8, ::) and link-local / cloud metadata
+/// (169.254.0.0/16, fe80::/10, and IPv4-mapped equivalents) are never
+/// archives; loopback stays allowed for local consoles and tests.
+bool blocked_v4(const std::uint8_t (&b)[4]) noexcept {
+    return b[0] == 0 || (b[0] == 169 && b[1] == 254);
+}
+
+bool blocked_v6(const std::uint8_t (&b)[16]) noexcept {
+    if (std::ranges::all_of(b, [](std::uint8_t x) { return x == 0; })) {
+        return true;
+    }
+    if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) {
+        return true;
+    }
+    const bool v4_mapped =
+        std::ranges::all_of(std::span(b).first<10>(), [](std::uint8_t x) { return x == 0; }) &&
+        b[10] == 0xff && b[11] == 0xff;
+    if (v4_mapped) {
+        const std::uint8_t mapped[4]{b[12], b[13], b[14], b[15]};
+        return blocked_v4(mapped);
+    }
+    return false;
+}
+
+bool literal_blocked_host(std::string_view host) {
+    if (host.contains('%')) {
+        return true;
+    }
+    const std::string text(host);
+    in_addr v4{};
+    if (::inet_pton(AF_INET, text.c_str(), &v4) == 1) {
+        std::uint8_t b[4];
+        std::memcpy(b, &v4, 4);
+        return blocked_v4(b);
+    }
+    in6_addr v6{};
+    if (::inet_pton(AF_INET6, text.c_str(), &v6) == 1) {
+        std::uint8_t b[16];
+        std::memcpy(b, &v6, 16);
+        return blocked_v6(b);
+    }
+    in_addr aton{};
+    if (!text.empty() && ::inet_aton(text.c_str(), &aton) == 1) {
+        std::uint8_t b[4];
+        std::memcpy(b, &aton, 4);
+        return blocked_v4(b);
+    }
+    return false;
+}
+
+bool resolved_blocked_host(const std::string& host) {
+    if (literal_blocked_host(host)) {
+        return true;
+    }
+    addrinfo hints{};
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_family = AF_UNSPEC;
+    addrinfo* list = nullptr;
+    if (::getaddrinfo(host.c_str(), nullptr, &hints, &list) != 0) {
+        return false;
+    }
+    bool blocked = false;
+    for (const addrinfo* p = list; p != nullptr && !blocked; p = p->ai_next) {
+        if (p->ai_family == AF_INET && p->ai_addr != nullptr) {
+            std::uint8_t b[4];
+            std::memcpy(b, &reinterpret_cast<const sockaddr_in*>(p->ai_addr)->sin_addr, 4);
+            blocked = blocked_v4(b);
+        } else if (p->ai_family == AF_INET6 && p->ai_addr != nullptr) {
+            std::uint8_t b[16];
+            std::memcpy(b, &reinterpret_cast<const sockaddr_in6*>(p->ai_addr)->sin6_addr, 16);
+            blocked = blocked_v6(b);
+        }
+    }
+    ::freeaddrinfo(list);
+    return blocked;
+}
+
 Fetched fetch_checkpoint(const std::string& url) {
     const auto base = node::Url::parse(url);
     if (!base) {
         return {std::nullopt, std::string(base.error().detail)};
     }
+    if (resolved_blocked_host(base->host)) {
+        return {std::nullopt, "disallowed host"};
+    }
     node::ClientOptions options;
     options.timeout = archive_patience;
     options.max_body = max_checkpoint_answer;
+    options.follow_redirects = false;
     const node::Client client(*base, options);
     auto answer = client.request("GET", "/v1/checkpoint");
     if (!answer) {
         return {std::nullopt, std::string(answer.error().detail)};
     }
     if (answer->status != 200) {
-        return {std::nullopt, node::error_message_of(answer->body)
-                                  .value_or("status " + std::to_string(answer->status))};
+        return {std::nullopt, "status " + std::to_string(answer->status)};
     }
     return {std::move(answer->body), {}};
 }
@@ -240,7 +326,9 @@ http::Response Console::archives_route(const http::Request& request) const {
         });
     }
     const std::string url = archive_address(body["url"].get<std::string>(), ledger_id);
-    if (!node::valid_archive_link(url, ledger_id)) {
+    const auto parsed_url = node::Url::parse(url);
+    if (!node::valid_archive_link(url, ledger_id) || !parsed_url ||
+        literal_blocked_host(parsed_url->host)) {
         return error(400, "not_address",
                      "an archive's address for this ledger is http(s)://HOST/a/" +
                          to_hex(ledger_id.bytes()) + ", with no query or fragment");

@@ -69,7 +69,7 @@
     結果：調用獲接納，實例現為正常。
   第 2 步（第 75 行）通過：partner return_order -> refused "bo:approvals return_order"
     結果：調用被拒絕，因為 return_order 須由所屬賬本的人員批核：適用批核要求時，其他訂約方不可發起此動作（bo:approvals return_order）。
-    合約條文 4.6.2：要求 1：須由 partner 的人員其中 1 人（凡其授權可調用批准者）於提議後 7 日內批核，提議人亦計算在內；在此之前，調用保留為提議。
+    合約條文 4.6.2：要求 1：須由我方的人員其中 1 人（凡其授權可調用批准者）於提議後 7 日內批核，提議人亦計算在內；在此之前，調用保留為提議。
 
 測試 「lapsed proposals go when a new one is kept」：通過
   第 1 步（第 78 行）通過：we create with amount = HKD 1, directors = (alice), chair = carol at 2027-01-01

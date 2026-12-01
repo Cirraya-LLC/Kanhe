@@ -799,8 +799,11 @@ TEST_CASE("a query's catch-up stays small and leaves a first build to the update
     auto opened = search::Index::open(w.ledger(), file.path, 10);
     REQUIRE(opened);
     search::Index& index = **opened;
-    // Far behind: a first build, which a query leaves to the update.
+    // Far behind: a first build, which a query leaves to the update without
+    // sleeping for its budget.
+    const auto start = std::chrono::steady_clock::now();
     auto reached = index.catch_up(std::chrono::seconds(2));
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(500));
     REQUIRE(reached);
     CHECK(*reached == 0);
     CHECK(index.as_of() == 0);

@@ -28,9 +28,10 @@ http::Response Console::search_route(const http::Request& request) const {
     if (index == nullptr || served == nullptr) {
         return error(503, "unavailable", "this console's node keeps no search index");
     }
-    // What was just registered here is found at once.
+    // What was just registered here is found at once (a first bulk build
+    // stays the follower's, so searches never block on it).
     if (index->as_of() < served->size()) {
-        static_cast<void>(index->update(std::chrono::seconds(2)));
+        static_cast<void>(index->catch_up(std::chrono::seconds(2)));
     }
     search::Params params;
     bool csv = false;
@@ -47,9 +48,19 @@ http::Response Console::search_route(const http::Request& request) const {
     auto refused = [](const std::string& problem) {
         return json(400, {{"error", {{"code", "invalid_argument"}, {"message", problem}}}});
     };
+    auto search_error = [](const Error& e) {
+        switch (e.code) {
+        case Errc::unsupported:
+            return error(422, "unsupported", e.detail);
+        case Errc::unavailable:
+            return error(503, "unavailable", e.detail);
+        default:
+            return error(400, "invalid_argument", e.detail);
+        }
+    };
     auto report = [&](const Result<search::Report>& r, std::string_view of) {
         if (!r) {
-            return error(400, "invalid_argument", r.error().detail);
+            return search_error(r.error());
         }
         if (csv) {
             const std::string text = search::to_csv(*r);
@@ -66,8 +77,7 @@ http::Response Console::search_route(const http::Request& request) const {
         }
         const auto& s = std::get<search::RecordSearch>(q);
         const auto page = index->records(s.filter, s.page);
-        return page ? json(200, search::to_json(*page))
-                    : error(400, "invalid_argument", page.error().detail);
+        return page ? json(200, search::to_json(*page)) : search_error(page.error());
     }
     if (path == "/console/api/search/instances") {
         const auto q = search::parse_instance_search(params);
@@ -76,8 +86,7 @@ http::Response Console::search_route(const http::Request& request) const {
         }
         const auto& s = std::get<search::InstanceSearch>(q);
         const auto page = index->instances(s.filter, s.page);
-        return page ? json(200, search::to_json(*page))
-                    : error(400, "invalid_argument", page.error().detail);
+        return page ? json(200, search::to_json(*page)) : search_error(page.error());
     }
     if (path == "/console/api/reports/records") {
         const auto q = search::parse_record_report(params);

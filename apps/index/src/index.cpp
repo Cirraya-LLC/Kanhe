@@ -557,15 +557,16 @@ struct Index::Impl {
     std::atomic<std::uint64_t> indexed = 0;
     /// A first build is under way: the secondary indexes are dropped until
     /// it reaches the log's end.
-    bool bulk = false;
+    std::atomic<bool> bulk{false};
     std::uint64_t bulk_from = Index::bulk_from;
 
     /// Far behind, and by more than it holds (a first build, or one that
-    /// more than doubles it): a build in bulk is due. Under `mutex`.
+    /// more than doubles it): a build in bulk is due.
     [[nodiscard]] bool far_behind() const {
-        const std::uint64_t held = indexed;
+        const std::uint64_t held = indexed.load(std::memory_order_acquire);
         const std::uint64_t size = ledger.size();
-        return !bulk && size > held && size - held > bulk_from && size - held > held;
+        return !bulk.load(std::memory_order_acquire) && size > held && size - held > bulk_from &&
+               size - held > held;
     }
 
     /// Readers' connections, idle: searches and reports run on them, side
@@ -1108,22 +1109,26 @@ Result<std::uint64_t> Index::update(std::chrono::milliseconds budget, std::size_
 }
 
 Result<std::uint64_t> Index::catch_up(std::chrono::milliseconds budget, std::size_t batch) {
+    // A first build (under way, or due) is the follower's: one of its steps
+    // takes seconds, and searches meanwhile read the rows as they are.
+    if (impl_->bulk.load(std::memory_order_acquire) || impl_->far_behind()) {
+        return impl_->indexed.load(std::memory_order_acquire);
+    }
     const auto deadline = std::chrono::steady_clock::now() + budget;
     // The writer may be busy: try again every 10 ms until the deadline, then
     // answer as of now. (Not a timed mutex: libstdc++'s try_lock_until on the
     // steady clock does not build under ThreadSanitizer.)
     std::unique_lock lock(impl_->mutex, std::try_to_lock);
     while (!lock.owns_lock()) {
-        if (std::chrono::steady_clock::now() >= deadline) {
-            return impl_->indexed.load();
+        if (impl_->bulk.load(std::memory_order_acquire) || impl_->far_behind() ||
+            std::chrono::steady_clock::now() >= deadline) {
+            return impl_->indexed.load(std::memory_order_acquire);
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         static_cast<void>(lock.try_lock());
     }
-    // A first build (under way, or due) is the follower's: one of its steps
-    // takes seconds, and searches meanwhile read the rows as they are.
-    if (impl_->bulk || impl_->far_behind()) {
-        return impl_->indexed.load();
+    if (impl_->bulk.load(std::memory_order_acquire) || impl_->far_behind()) {
+        return impl_->indexed.load(std::memory_order_acquire);
     }
     batch = std::max<std::size_t>(batch, 1);
     for (;;) {

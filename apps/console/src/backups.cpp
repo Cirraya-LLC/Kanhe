@@ -355,6 +355,7 @@ BackupStatus Console::back_up_now(const std::string& by) const {
         } else if (services_.keys == nullptr || !services_.keys->unlocked()) {
             problem = "the console is locked: it backs up once unlocked";
         } else {
+            settle_long_term_keys();
             const auto log = services_.keys->open("log");
             written =
                 write_sealed_backup(*served, *services_.provider, services_.directory.parent_path(),

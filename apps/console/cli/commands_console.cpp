@@ -22,7 +22,8 @@ std::vector<CommandSpec> console_commands() {
          1,
          {},
          cmd_completion,
-         "Load with: source <(kanhe completion bash)   or   source <(kanhe completion zsh)"},
+         "Load with: source <(kanhe-console completion bash)   or   "
+         "source <(kanhe-console completion zsh)"},
         {{"run"},
          "Run the web console for this ledger on this computer",
          "Console",
@@ -143,7 +144,28 @@ std::vector<CommandSpec> console_commands() {
          "the ledger, and its owner, who acts in person with the passkey given, and prints the\n"
          "recovery code once. The directory must hold no ledger yet. With --long-term the\n"
          "ledger's own keys are post-quantum from its genesis; otherwise they are Ed25519, and\n"
-         "Settings in the console prepares the ledger for the long term later."},
+         "Settings in the console (or kanhe-console long-term) prepares the ledger for the long\n"
+         "term later."},
+        {{"long-term"},
+         "Move the console's root and log keys to post-quantum signatures (ML-DSA-65)",
+         "Console",
+         "",
+         0,
+         0,
+         with({ledger_option,
+               {"unlock-file", "FILE",
+                "The console's passphrase or recovery code (default: asked on the terminal)"},
+               {"dry-run", "", "Show the plan and change nothing"},
+               for_approval_option,
+               approval_note_option}),
+         cmd_console_long_term,
+         "Prepares a console ledger made with classical keys for the long term, as Settings in\n"
+         "the console does: unlocks the console's sealed keys, makes and seals ML-DSA-65 keys\n"
+         "(log-next and root-next), rotates the log key and then the organization's root key\n"
+         "(keeping the replaced keys as log-retired and root-retired), and signs a checkpoint\n"
+         "with the new log key.\n\n"
+         "While guardians guard the rotations, pass --for-approval and run this again once each\n"
+         "rotation is approved and registered."},
         {{"kind", "add"},
          "Add a document kind to the web console",
          "Console",

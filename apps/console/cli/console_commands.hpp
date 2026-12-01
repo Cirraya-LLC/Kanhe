@@ -20,6 +20,7 @@ int cmd_console_stop(const Args& args);
 int cmd_console_open(const Args& args);
 int cmd_console_session_list(const Args& args);
 int cmd_console_setup(const Args& args);
+int cmd_console_long_term(const Args& args);
 int cmd_console_kind_add(const Args& args);
 int cmd_console_kind_list(const Args& args);
 int cmd_console_kind_show(const Args& args);

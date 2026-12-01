@@ -51,7 +51,7 @@ std::vector<CommandSpec> bo_commands() {
          1,
          {},
          cmd_completion,
-         "Load with: source <(kanhe completion bash)   or   source <(kanhe completion zsh)"},
+         "Load with: source <(bo completion bash)   or   source <(bo completion zsh)"},
 
         // ------------------------------------------------------------------
         {{"check"},
@@ -120,17 +120,17 @@ std::vector<CommandSpec> bo_commands() {
          "FILE",
          1,
          1,
-         with(
-             {vocab_option,
-              memory_option,
-              pack_option,
-              language_option,
-              {"hash", "HASH",
-               "Pack digests with sha256 (default) or sm3: the hash of the ledger it goes to"},
-              {"out", "FILE", "Write the built contract here (FILE.boc), for contract deploy --bo"},
-              {"code-out", "FILE", "Write the module (WebAssembly) here"},
-              {"bundle-out", "FILE", "Write the bo-source bundle here"},
-              {"fuel", "", "Show each function's bound: fuel, reading the input, and output"}}),
+         with({vocab_option,
+               memory_option,
+               pack_option,
+               language_option,
+               {"hash", "HASH",
+                "Pack digests with sha256 (default) or sm3: the hash of the ledger it goes to"},
+               {"out", "FILE",
+                "Write the built contract here (FILE.boc), for kanhe contract deploy FILE.boc"},
+               {"code-out", "FILE", "Write the module (WebAssembly) here"},
+               {"bundle-out", "FILE", "Write the bo-source bundle here"},
+               {"fuel", "", "Show each function's bound: fuel, reading the input, and output"}}),
          cmd_bo_build,
          "Checks FILE as bo check does, then compiles it to a module in the contract profile\n"
          "(spec section 14) with one function per action plus the one that creates an instance\n"
@@ -154,7 +154,7 @@ std::vector<CommandSpec> bo_commands() {
          "--fuel shows every function's: its fuel, the part reading the input takes, and its\n"
          "output.\n\n"
          "Without --out, nothing is written: it reports the code's size and hash. Deploy with\n"
-         "contract deploy --bo FILE.bo (which builds again) or FILE.boc.\n\n"
+         "kanhe contract deploy FILE.boc.\n\n"
          "  bo build contract.bo\n"
          "  bo build contract.bo --fuel\n"
          "  bo build contract.bo --out contract.boc --hash sm3\n"
@@ -549,9 +549,10 @@ std::vector<CommandSpec> bo_commands() {
          "  bo vocab check events.vocab\n"
          "  bo vocab check events.vocab --language zh-Hant-HK --json\n\n"
          "Packs of your own are files: nothing is created on a ledger, and nothing is revoked.\n"
-         "A source uses one with a use line and --vocab FILE on every bo command (and on\n"
-         "contract deploy --bo); a deploy embeds it in the contract's source bundle, so anyone\n"
-         "rebuilds the contract without the file.\n\n" KANHE_BO_PACKS_HELP},
+         "A source uses one with a use line and --vocab FILE on every bo command; bo build --out\n"
+         "FILE.boc embeds it in the contract's source bundle (for kanhe contract deploy "
+         "FILE.boc),\n"
+         "so anyone rebuilds the contract without the file.\n\n" KANHE_BO_PACKS_HELP},
         {{"vocab", "list"},
          "List Bo's core vocabulary and its vocabulary packs, with their digests",
          "Bo language",

@@ -32,7 +32,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include <kanhe/client/errors.hpp>
 #include <kanhe/client/long_term.hpp>
+#include <kanhe/client/ranges.hpp>
 #include <kanhe/client/records.hpp>
 #include <kanhe/client/support.hpp>
 #include <kanhe/console/console.hpp>
@@ -40,9 +42,11 @@
 #include <kanhe/console/setup.hpp>
 #include <kanhe/core/bytes.hpp>
 #include <kanhe/core/cbor.hpp>
+#include <kanhe/core/protocol/approval_file.hpp>
 #include <kanhe/core/protocol/approvals.hpp>
 #include <kanhe/core/protocol/common.hpp>
 #include <kanhe/core/protocol/presence.hpp>
+#include <kanhe/core/protocol/ranges.hpp>
 #include <kanhe/core/protocol/record.hpp>
 #include <kanhe/core/protocol/state.hpp>
 #include <kanhe/core/protocol/statement.hpp>
@@ -142,6 +146,62 @@ std::optional<Bytes> encoded_fields(const std::vector<protocol::RecordField>& fi
     }
     auto encoded = cbor::encode(cbor::Value::array(std::move(list)));
     return encoded ? std::optional(std::move(*encoded)) : std::nullopt;
+}
+
+/// Checks that a held registration's shown fields match its field root and
+/// count, and when it commits to provable values too, opens the submission's
+/// sealed vault file and checks that every provable commitment opens to the
+/// value shown. Returns the openings for the page to check itself, or why
+/// the registration cannot be approved over shown fields.
+std::variant<nlohmann::json, std::string>
+held_provable_openings(const crypto::Provider& provider, const protocol::LedgerState& state,
+                       const protocol::Id& record, const protocol::Statement& statement,
+                       const protocol::RecordRegisterBody& body, const node::HeldStatement& held,
+                       KeyStore* keys) {
+    if (const auto checked =
+            protocol::check_shown_fields(provider, state.hash(), statement, held.fields);
+        !checked) {
+        return std::string(checked.error().detail);
+    }
+    if (body.provable.empty()) {
+        return nlohmann::json();
+    }
+    if (keys == nullptr || !keys->unlocked() || !keys->vault_public_key()) {
+        return std::string("the console is locked: unlock it first");
+    }
+    const auto parts = held.parts
+                           ? protocol::decode_submission_parts(*held.parts)
+                           : Result<protocol::SubmissionParts>(fail(Errc::malformed, "no parts"));
+    if (!parts || !parts->vault) {
+        return std::string("this registration commits to provable values without their openings "
+                           "in the vault: its shown fields cannot be checked against them");
+    }
+    try {
+        const auto key = keys->open_vault_key();
+        const client::Vault vault =
+            client::open_vault_file(*parts->vault, state.ledger_id(), record, &key);
+        const protocol::RangeOpenings verified =
+            client::vault_openings(provider, state.ledger_id(), record, body, vault, {});
+        nlohmann::json openings = nlohmann::json::array();
+        for (std::size_t i = 0; i < body.provable.size(); ++i) {
+            const protocol::ProvableValue& p = body.provable[i];
+            const protocol::RangeOpening& o = verified.openings[i];
+            const auto shown = std::ranges::find(held.fields, p.name, &protocol::RecordField::name);
+            const std::string* text = shown != held.fields.end() ? shown->value.as_text() : nullptr;
+            if (text == nullptr || client::provable_value_x(p.encoding, *text) != o.x) {
+                return "the provable commitment of " + p.name + " does not match the value shown";
+            }
+            openings.push_back(
+                {{"field", o.name}, {"salt", to_base64url(o.salt)}, {"x", std::to_string(o.x)}});
+        }
+        return openings;
+    } catch (const client::UsageError& e) {
+        return e.message;
+    } catch (const client::ActionError& e) {
+        return e.message;
+    } catch (const std::exception&) {
+        return std::string("the registration's vault data could not be opened");
+    }
 }
 
 /// The approver of each approval a held statement keeps.
@@ -676,6 +736,7 @@ http::Response Console::approvals_route(const http::Request& request) const {
                 return;
             }
             const protocol::Statement& st = parsed->statement;
+            mine = actor && st.actor_id && *st.actor_id == *actor;
             summary = describe_statement(st, state);
             summary.update(provenance_summary(state, st));
             // A new post-quantum key of the ledger's: a step of preparing it
@@ -692,8 +753,10 @@ http::Response Console::approvals_route(const http::Request& request) const {
             }
             if (const auto* g = std::get_if<protocol::RecordRegisterBody>(&st.body)) {
                 // What the page shows of a registration: its terms or public
-                // metadata, its files by name, and whether its fields are
-                // shown (the page reads those from the bytes).
+                // metadata, its files by name, whether its fields are shown
+                // (the page reads those from the bytes), and, when its fields
+                // are shown, the openings of any provable commitments so both
+                // the console and the page verify them against those fields.
                 summary.update(registration_terms(*g));
                 nlohmann::json files = nlohmann::json::array();
                 for (const protocol::Attachment& a : g->attachments) {
@@ -702,12 +765,24 @@ http::Response Console::approvals_route(const http::Request& request) const {
                 }
                 summary["files"] = std::move(files);
                 summary["fields_shown"] = !held->fields.empty();
+                if (!held->fields.empty()) {
+                    auto checked = held_provable_openings(*services_.provider, state, parsed->id,
+                                                          st, *g, *held, services_.keys);
+                    if (auto* bad = std::get_if<std::string>(&checked)) {
+                        summary = nlohmann::json();
+                        why_not = std::move(*bad);
+                        return;
+                    }
+                    if (nlohmann::json& openings = std::get<nlohmann::json>(checked);
+                        !openings.is_null()) {
+                        summary["openings"] = std::move(openings);
+                    }
+                }
             } else if (const auto* call = std::get_if<protocol::ContractCallBody>(&st.body)) {
                 // The consents a call cites, which the page counts in the bytes.
                 summary["consents"] = call->consents.size();
             }
             const protocol::ActorState* by = st.actor_id ? state.actor(*st.actor_id) : nullptr;
-            mine = actor && st.actor_id && *st.actor_id == *actor;
             if (by != nullptr && by->is_organization()) {
                 summary["by_organization"] = true;
             }
@@ -796,6 +871,15 @@ http::Response Console::approvals_route(const http::Request& request) const {
         if (st.actor_id && *st.actor_id == *actor) {
             problem = "you signed this statement: you count through it, not by approving it";
             return;
+        }
+        if (const auto* g = std::get_if<protocol::RecordRegisterBody>(&st.body);
+            g != nullptr && !held->fields.empty()) {
+            auto checked = held_provable_openings(*services_.provider, state, parsed->id, st, *g,
+                                                  *held, services_.keys);
+            if (auto* bad = std::get_if<std::string>(&checked)) {
+                problem = std::move(*bad);
+                return;
+            }
         }
         // As the ledger would take it now, whatever its approvals.
         if (auto taken = state.validate_held(*services_.provider, *parsed, now); !taken) {

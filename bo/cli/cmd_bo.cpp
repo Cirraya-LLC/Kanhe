@@ -2,9 +2,9 @@
 // Copyright 2026 Cirraya
 
 // Bo commands: checking and building Bo source, and the
-// language packs it is read with; building the deploy of `contract deploy
-// --bo`. Built only with the Bo compiler (kanhe::bo: GCC 16, for C++26
-// reflection and contracts).
+// language packs it is read with; building the deploy file of `kanhe contract
+// deploy FILE.boc`. Built only with the Bo compiler (kanhe::bo: GCC 16, for
+// C++26 reflection and contracts).
 
 #include <algorithm>
 #include <cstdint>
@@ -520,8 +520,8 @@ std::string functions_text(const std::map<std::string, protocol::FunctionKind>& 
     return out;
 }
 
-/// What a build holds, as `bo build --json` and `contract deploy --bo
-/// --json` show it.
+/// What a build holds, as `bo build --json` (for `kanhe contract deploy
+/// FILE.boc`) shows it.
 Json build_json(const protocol::ContractDeployBody& body, const bo::SourceBundle& bundle,
                 std::size_t comments, const crypto::HashAlg hash) {
     const auto code_hash = unwrap(provider().digest(hash, body.code), "hashing the code");
