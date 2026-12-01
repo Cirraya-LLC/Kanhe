@@ -272,8 +272,8 @@ run archive list --ledger trust --json | json 'len(d), d[0]["ledger_id"], d[0]["
 run archive list --ledger trust | contains 'Member School' || fail "archive list in words"
 run archive show "${MEMBER_ID:0:12}" --ledger trust --json > shown.json
 json 'd["bundles"][0]["token"], d["bundles"][0]["record"], d["address"]' < shown.json |
-    contains -Fx "$TOKEN $CERT /a/$MEMBER_ID" || fail "archive show: $(cat shown.json)"
-run archive show "$MEMBER_ID" --ledger trust | contains "$TOKEN" || fail "archive show in words"
+    contains -Fx -- "$TOKEN $CERT /a/$MEMBER_ID" || fail "archive show: $(cat shown.json)"
+run archive show "$MEMBER_ID" --ledger trust | contains -F -- "$TOKEN" || fail "archive show in words"
 expect_exit 2 archive show ffff --ledger trust
 
 # --- Served by the trust node: the kept evidence verifies ------------------------------
