@@ -125,13 +125,31 @@ std::vector<protocol::Distrust> distrust_options(const Args& args) {
 std::string script_file_status(const crypto::Provider& provider, crypto::HashAlg hash,
                                const std::filesystem::path& root,
                                const protocol::ScriptFile& file) {
-    const std::filesystem::path full = root / file.path;
+    std::filesystem::path base = root;
+    while (base.has_relative_path() && base.filename().empty()) {
+        base = base.parent_path();
+    }
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(full, ec)) {
+    if (std::filesystem::is_symlink(std::filesystem::symlink_status(base, ec))) {
+        return "symlink";
+    }
+    std::filesystem::path current = base;
+    for (const std::filesystem::path& part : std::filesystem::path(file.path)) {
+        current /= part;
+        const auto st = std::filesystem::symlink_status(current, ec);
+        if (ec) {
+            return "missing";
+        }
+        if (std::filesystem::is_symlink(st)) {
+            return "symlink";
+        }
+    }
+    const auto st = std::filesystem::symlink_status(current, ec);
+    if (ec || !std::filesystem::is_regular_file(st)) {
         return "missing";
     }
-    const Bytes content = read_file(full);
-    const auto digest = unwrap(provider.digest(hash, content), "hashing " + full.string());
+    const Bytes content = read_file(current);
+    const auto digest = unwrap(provider.digest(hash, content), "hashing " + current.string());
     return content.size() == file.size && std::ranges::equal(digest.bytes(), file.digest)
                ? "same"
                : "changed";

@@ -57,8 +57,10 @@
 namespace kanhe::node {
 
 /// A server holds at most this many statements per ledger, each, with what
-/// came with it, at most this large; what became of one is kept this long.
+/// came with it, at most this large; what became of one is kept this long
+/// (at most `max_done_statements` at once, newest kept).
 inline constexpr std::size_t max_held_statements = 1000;
+inline constexpr std::size_t max_done_statements = 2000;
 inline constexpr std::size_t max_held_statement = std::size_t{1} << 20;
 inline constexpr protocol::Timestamp held_history = protocol::Timestamp{30} * 86'400'000;
 
@@ -157,10 +159,11 @@ using HeldChange = PendingChange;
 [[nodiscard]] Status apply_held_changes(const std::filesystem::path& ledger_directory,
                                         std::span<const HeldChange> changes);
 
-/// The names (as HeldChange names them) of every held and done statement's
-/// file, for a cluster's snapshot.
+/// The names (as HeldChange names them) of every held statement's file, and
+/// with `include_done` every done statement's too (for a cluster's snapshot
+/// or an `all` poll).
 [[nodiscard]] std::vector<std::string>
-held_file_names(const std::filesystem::path& ledger_directory);
+held_file_names(const std::filesystem::path& ledger_directory, bool include_done = true);
 
 /// The statements held, or (`done`) what became of others, in id order;
 /// files that do not decode are left out. Any thread: files change
@@ -170,8 +173,21 @@ held_statements(const std::filesystem::path& ledger_directory, bool done = false
 [[nodiscard]] std::optional<HeldStatement>
 held_statement(const std::filesystem::path& ledger_directory, const protocol::Id& id,
                bool done = false);
-/// How many statements are held.
+/// How many statements are held, and how many finished ones are kept.
 [[nodiscard]] std::size_t held_count(const std::filesystem::path& ledger_directory);
+[[nodiscard]] std::size_t done_count(const std::filesystem::path& ledger_directory);
+
+/// Signs and verifies an approver's decline of a held statement
+/// (POST /v1/approvals/ID/decline): a tagged COSE_Sign1 by the approver's
+/// current key over {1: ledger_id, 2: statement_id, 3: approver_id}.
+[[nodiscard]] Result<Bytes> sign_decline(const crypto::Signer& signer,
+                                         const crypto::Provider& provider,
+                                         crypto::HashAlg ledger_hash, const protocol::Id& ledger,
+                                         const protocol::Id& statement,
+                                         const protocol::Id& approver);
+[[nodiscard]] Result<protocol::Id> verify_decline(const crypto::Provider& provider,
+                                                  const protocol::LedgerState& state,
+                                                  const protocol::Id& statement, ByteView encoded);
 
 /// The approval file (spec v0.20, section 5.1) for a statement held: its
 /// statement, the approvals kept, the rest of its submission, its fields
@@ -239,14 +255,21 @@ public:
     [[nodiscard]] std::vector<HeldChange> registered(const protocol::Id& id, std::uint64_t index,
                                                      protocol::Timestamp now) const;
 
-    /// The changes that are due at `now`: statements registered (by anyone),
-    /// lapsed, or no longer registrable; with `recheck` (the ledger changed
-    /// since the last sweep), kept approvals that stopped verifying,
-    /// dropped and listed; and what became of statements more than 30 days
-    /// ago, forgotten.
+    /// The changes that are due at `now` for open statements: those
+    /// registered (by anyone), lapsed, or no longer registrable; with
+    /// `recheck` (the ledger changed since the last sweep), kept approvals
+    /// that stopped verifying, dropped and listed. If `ready` is given,
+    /// open statements whose rules are met at `now` are placed there so the
+    /// caller can register them.
     [[nodiscard]] std::vector<HeldChange> sweep(const crypto::Provider& provider,
                                                 const protocol::LedgerState& state,
-                                                protocol::Timestamp now, bool recheck) const;
+                                                protocol::Timestamp now, bool recheck,
+                                                std::vector<HeldProgress>* ready = nullptr) const;
+
+    /// Forgets finished statements in `done/` older than 30 days or past
+    /// `max_done_statements` (evicting the oldest `ended_at` first). Needs
+    /// no ledger state.
+    [[nodiscard]] std::vector<HeldChange> prune_done(protocol::Timestamp now) const;
 
 private:
     std::filesystem::path directory_;

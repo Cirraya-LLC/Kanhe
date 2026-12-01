@@ -391,6 +391,9 @@ public:
     /// Cosignatures [start, start + count), at most 1000.
     [[nodiscard]] Result<std::vector<StoredCosignature>> cosignatures(std::uint64_t start,
                                                                       std::uint64_t count) const;
+    /// The distinct witness keys among the stored cosignatures, in first-seen
+    /// order, without reading the log again.
+    [[nodiscard]] Result<std::vector<crypto::PublicKey>> cosignature_witnesses() const;
 
     /// Stores a time-stamp authority's token (RFC 3161, DER) over the payload
     /// of a stored checkpoint of tree size `size`, once it verifies with its

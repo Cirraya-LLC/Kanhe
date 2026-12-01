@@ -37,6 +37,12 @@ namespace kanhe::client {
 /// "the new guardians".
 [[nodiscard]] std::string rule_source_text(const protocol::AppliedRule& rule);
 
+/// A decline hint left beside a held statement by one of its approvers.
+struct ApprovalDecline {
+    protocol::Id approver;
+    protocol::Timestamp at = 0;
+};
+
 /// A statement for approval, read and checked against this machine's view
 /// of the ledger at its clock.
 struct ApprovalReview {
@@ -61,6 +67,8 @@ struct ApprovalReview {
     std::vector<std::optional<std::string>> problems;
     /// The rules counted with the approvals that verify, and the signer.
     protocol::ApprovalTally tally;
+    /// Declines recorded beside the held statement, if any.
+    std::vector<ApprovalDecline> declines;
     bool signer_verified = false;
     protocol::Timestamp now = 0;
 };
@@ -90,8 +98,10 @@ void write_approval_file(const protocol::ApprovalFile& file, const std::filesyst
                                        std::uint64_t wait);
 
 /// A review's statement and approvals as a held statement lists them, from
-/// this machine's checks (node::held_json's shape).
-[[nodiscard]] nlohmann::json review_json(Session& session, const ApprovalReview& review);
+/// this machine's checks (node::held_json's shape). With `show_fields`
+/// false, the private fields shown in clear are omitted (for MCP agents).
+[[nodiscard]] nlohmann::json review_json(Session& session, const ApprovalReview& review,
+                                         bool show_fields = true);
 
 /// Signs an approval of the reviewed statement as the holder of `signer`,
 /// proving presence as `presence` says. Refused if the statement would be
@@ -129,5 +139,8 @@ protocol::Id submit_approved(Session& session, const protocol::ApprovalFile& fil
 
 /// Withdraws a held statement (at the server: an admin token).
 void withdraw_held(Session& session, const protocol::Id& id);
+
+/// Records an approver's decline of a held statement, signed with `signer`.
+void decline_held(Session& session, const protocol::Id& id, const crypto::Signer& signer);
 
 } // namespace kanhe::client

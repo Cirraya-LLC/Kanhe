@@ -115,6 +115,9 @@ void print_review(const Session& session, const client::ApprovalReview& review,
             presence_text(check != review.tally.approvals.end() ? check->presence : std::nullopt),
             format_time(a.approved_at));
     }
+    for (const client::ApprovalDecline& d : review.declines) {
+        std::println("declined:      {}, at {}", session.actor_name(d.approver), format_time(d.at));
+    }
     if (review.registered) {
         std::println("status:        REGISTERED at entry #{}", *review.registered);
     } else if (review.lapsed) {
@@ -230,6 +233,18 @@ int cmd_approval_list(const Args& args) {
         if (state == "open") {
             std::println("              needs {}; lapses {}", needs.empty() ? "none" : needs,
                          ms_time(item.value("lapses_at", nlohmann::json())));
+            if (const auto it = item.find("declines");
+                it != item.end() && it->is_array() && !it->empty()) {
+                std::string who;
+                for (const nlohmann::json& d : *it) {
+                    const std::string name =
+                        d.is_object() && d.contains("approver") && d["approver"].is_object()
+                            ? d["approver"].value("name", std::string("unknown"))
+                            : std::string("unknown");
+                    who += (who.empty() ? "" : ", ") + name;
+                }
+                std::println("              declined by {}", who);
+            }
         } else {
             std::println("              {} {}{}", state,
                          ms_time(item.value("ended_at", nlohmann::json())),
@@ -368,6 +383,24 @@ int cmd_approval_submit(const Args& args) {
         std::format("registered statement {} at entry #{} with {} approval{}", hex_id(registered),
                     session.state().statement_index(registered).value_or(0), kept.approvals.size(),
                     kept.approvals.size() == 1 ? "" : "s"));
+}
+
+int cmd_approval_decline(const Args& args) {
+    Session session(args);
+    const protocol::Id id = client::held_id(session, args.positional().front());
+    const auto signer = load_signer(args.need("as"), args);
+    const protocol::ActorState& me = session.actor_for(*signer);
+    client::decline_held(session, id, *signer);
+    if (args.json()) {
+        print_json({{"declined", true},
+                    {"statement_id", id_json(id)},
+                    {"approver", actor_ref(session, me.id)}});
+    } else {
+        std::println("declined statement {} as \"{}\" (a hint for its preparer; nothing is "
+                     "recorded on the ledger)",
+                     hex_id(id), me.display_name);
+    }
+    return exit_ok;
 }
 
 int cmd_approval_withdraw(const Args& args) {

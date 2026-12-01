@@ -20,10 +20,21 @@ namespace kanhe::client {
 
 namespace {
 
-bool hex_id(std::string_view name) {
-    return name.size() == 64 && std::ranges::all_of(name, [](char c) {
+bool hex_digits(std::string_view name, std::size_t length) {
+    return name.size() == length && std::ranges::all_of(name, [](char c) {
                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
            });
+}
+
+bool hex_id(std::string_view name) {
+    return hex_digits(name, 64);
+}
+
+bool hex_in(std::string_view path, std::string_view prefix, std::size_t digits,
+            std::string_view suffix) {
+    return path.starts_with(prefix) && path.ends_with(suffix) &&
+           path.size() == prefix.size() + digits + suffix.size() &&
+           hex_digits(path.substr(prefix.size(), digits), digits);
 }
 
 /// A file name of letters, digits, '.', '_', and '-', not starting with a
@@ -88,10 +99,20 @@ bool backup_path_allowed(std::string_view path) {
                std::ranges::all_of(index, [](char c) { return c >= '0' && c <= '9'; }) &&
                (index.size() == 1 || index.front() != '0');
     }
-    // Records' sealed data, cited consents, requests' keys, the access boxes.
+    // A kept source proof: sources/<record id>/<ledger id>.<source id>.cbor.
+    constexpr std::string_view sources = "sources/";
+    if (path.starts_with(sources) && path.ends_with(".cbor")) {
+        const std::string_view rest = path.substr(sources.size(), path.size() - sources.size() - 5);
+        return rest.size() == 64 + 1 + 64 + 1 + 64 && rest[64] == '/' && rest[129] == '.' &&
+               hex_id(rest.substr(0, 64)) && hex_id(rest.substr(65, 64)) &&
+               hex_id(rest.substr(130, 64));
+    }
+    // Records' sealed data, cited consents, statements held for approval,
+    // requests' keys, the access boxes.
     for (const std::string_view prefix :
-         {"vault/records/", "contracts/consents/", "vault/access/", "access/inbox/",
-          "access/outbox/", "access/receipts/", "access/requests/", "access/deliveries/"}) {
+         {"vault/records/", "contracts/consents/", "approvals/held/", "approvals/done/",
+          "vault/access/", "access/inbox/", "access/outbox/", "access/receipts/",
+          "access/requests/", "access/deliveries/"}) {
         if (path.starts_with(prefix)) {
             return id_in(path, prefix);
         }
@@ -107,7 +128,8 @@ bool backup_path_allowed(std::string_view path) {
     }
     return named_in(path, "console/keys/", ".sealed") || named_in(path, "console/slots/", ".p8") ||
            named_in(path, "console/peer-tokens/", ".token") || id_in(path, "console/witness/") ||
-           id_in(path, "console/access/");
+           id_in(path, "console/access/") || hex_in(path, "console/follow-ups/", 64, ".json") ||
+           hex_in(path, "console/certificates/", 32, ".csv");
 }
 
 std::vector<ledger::BackupFile> backup_files(const std::filesystem::path& dir, bool vault,
@@ -139,6 +161,19 @@ std::vector<ledger::BackupFile> backup_files(const std::filesystem::path& dir, b
     add(std::string(node::tokens_file));
     add_directory("contracts/consents/");
     add_directory("contracts/pending/");
+    add_directory("approvals/done/");
+    if (std::filesystem::is_directory(dir / "sources")) {
+        std::vector<std::string> records;
+        for (const auto& e : std::filesystem::directory_iterator(dir / "sources")) {
+            if (e.is_directory()) {
+                records.push_back(e.path().filename().string());
+            }
+        }
+        std::ranges::sort(records);
+        for (const std::string& r : records) {
+            add_directory("sources/" + r + "/");
+        }
+    }
     // The trust nodes this ledger belongs to, and their proofs (spec v0.16).
     add("trust/nodes.json");
     add_directory("trust/proofs/");
@@ -167,9 +202,11 @@ std::vector<ledger::BackupFile> backup_files(const std::filesystem::path& dir, b
             }
         }
         add_directory("vault/records/");
-        // Published records hold the fields they show, in the clear: with
+        // Published records and open held statements hold the fields they
+        // show, in the clear (and held statements their sealed parts): with
         // the private data.
         add_directory("published/");
+        add_directory("approvals/held/");
     }
     if (console) {
         add(std::string(node::peers_file));
@@ -185,7 +222,8 @@ std::vector<ledger::BackupFile> backup_files(const std::filesystem::path& dir, b
               "relay.sealed", "prf-salt", "activity.1.jsonl", "activity.jsonl"}) {
             add(std::string("console/") + name);
         }
-        for (const char* folder : {"keys/", "slots/", "peer-tokens/", "witness/", "access/"}) {
+        for (const char* folder : {"keys/", "slots/", "peer-tokens/", "witness/", "access/",
+                                   "follow-ups/", "certificates/"}) {
             add_directory(std::string("console/") + folder);
         }
     }
@@ -226,7 +264,8 @@ Result<ledger::BackupSummary> restore_into(std::istream& in, const std::filesyst
             const std::filesystem::path target = dir / f.path;
             std::error_code ec;
             std::filesystem::create_directories(target.parent_path(), ec);
-            for (const char* top : {"vault", "console", "access", "archive"}) {
+            for (const char* top :
+                 {"vault", "console", "access", "archive", "approvals", "sources"}) {
                 if (f.path.starts_with(top)) {
                     std::filesystem::permissions(dir / top, std::filesystem::perms::owner_all,
                                                  std::filesystem::perm_options::replace, ec);

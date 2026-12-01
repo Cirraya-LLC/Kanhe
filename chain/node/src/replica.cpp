@@ -426,25 +426,27 @@ Result<SyncReport> sync_replica(const Client& primary, ledger::Ledger& replica,
         }
     }
 
+    const auto latest_local = replica.latest_checkpoint();
+    const std::uint64_t latest_local_checkpoint_size =
+        latest_local ? latest_local->checkpoint.tree_size : 0;
+
     // Witness cosignatures, each checked against its witness's key, from a
-    // bounded number of witnesses.
-    auto have = replica.cosignatures();
-    if (!have) {
-        return std::unexpected(have.error());
+    // bounded number of witnesses. One over a checkpoint created mid-sync
+    // (past `latest_local_checkpoint_size`) waits for the next sync; one for
+    // an older or equal size the replica does not hold fails verification.
+    auto have_witnesses = replica.cosignature_witnesses();
+    if (!have_witnesses) {
+        return std::unexpected(have_witnesses.error());
     }
-    std::vector<crypto::PublicKey> witnesses;
-    for (const auto& c : *have) {
-        if (!std::ranges::contains(witnesses, c.witness)) {
-            witnesses.push_back(c.witness);
-        }
-    }
-    std::uint64_t start = options.from ? options.from->cosignatures : have->size();
+    std::vector<crypto::PublicKey> witnesses = std::move(*have_witnesses);
+    std::uint64_t start = options.from ? options.from->cosignatures : replica.cosignature_count();
     for (;;) {
         auto cosignatures =
             fetch_array(primary, std::format("/v1/cosignatures?start={}&count={}", start, batch));
         if (!cosignatures) {
             return std::unexpected(cosignatures.error());
         }
+        bool waiting = false;
         for (const cbor::Value& item : *cosignatures) {
             const cbor::Array* parts = item.as_array();
             if (parts == nullptr || parts->size() != 2 || (*parts)[0].as_bytes() == nullptr) {
@@ -454,19 +456,28 @@ Result<SyncReport> sync_replica(const Client& primary, ledger::Ledger& replica,
             if (!witness) {
                 return fail(Errc::verification_failed, "the primary sent a malformed cosignature");
             }
-            if (!std::ranges::contains(witnesses, *witness)) {
-                if (witnesses.size() >= max_witnesses) {
-                    continue;
-                }
-                witnesses.push_back(*witness);
+            const bool known_witness = std::ranges::contains(witnesses, *witness);
+            if (!known_witness && witnesses.size() >= max_witnesses) {
+                ++start;
+                continue;
             }
             if (auto s = replica.add_cosignature(*(*parts)[0].as_bytes(), *witness); !s) {
+                if (s.error().code == Errc::not_found) {
+                    const auto parsed = protocol::parse_cosignature(*(*parts)[0].as_bytes());
+                    if (parsed && parsed->checkpoint.tree_size > latest_local_checkpoint_size) {
+                        waiting = true;
+                        break;
+                    }
+                }
                 return fail(Errc::verification_failed, "the primary sent a cosignature that fails");
             }
+            if (!known_witness) {
+                witnesses.push_back(std::move(*witness));
+            }
             ++report.cosignatures;
+            ++start;
         }
-        start += cosignatures->size();
-        if (cosignatures->size() < batch) {
+        if (waiting || cosignatures->size() < batch) {
             break;
         }
     }
@@ -474,8 +485,8 @@ Result<SyncReport> sync_replica(const Client& primary, ledger::Ledger& replica,
 
     // Time-stamp tokens (v0.11), each checked as the primary kept it: over a
     // checkpoint the replica holds, verifying with its signing certificate.
-    // One over a checkpoint not copied yet waits for the next sync; a primary
-    // from before tokens answers 404 and keeps none.
+    // One over a newer checkpoint not copied yet waits for the next sync; a
+    // primary from before tokens answers 404 and keeps none.
     start = options.from ? options.from->timestamps : replica.timestamp_count();
     for (;;) {
         auto tokens =
@@ -499,7 +510,8 @@ Result<SyncReport> sync_replica(const Client& primary, ledger::Ledger& replica,
             }
             auto s =
                 replica.add_timestamp(*(*parts)[1].as_bytes(), checkpoint->checkpoint.tree_size);
-            if (!s && s.error().code == Errc::not_found) {
+            if (!s && s.error().code == Errc::not_found &&
+                checkpoint->checkpoint.tree_size > latest_local_checkpoint_size) {
                 waiting = true;
                 break;
             }
@@ -548,7 +560,8 @@ Result<SyncReport> sync_replica(const Client& primary, ledger::Ledger& replica,
                                                                *(*parts)[2].as_bytes()};
             auto s = replica.add_network_cosignature(*witness, cosignature,
                                                      checkpoint->checkpoint.tree_size);
-            if (!s && s.error().code == Errc::not_found) {
+            if (!s && s.error().code == Errc::not_found &&
+                checkpoint->checkpoint.tree_size > latest_local_checkpoint_size) {
                 waiting = true;
                 break;
             }

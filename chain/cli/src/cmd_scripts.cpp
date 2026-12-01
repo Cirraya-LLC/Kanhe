@@ -10,6 +10,7 @@
 #include <map>
 #include <optional>
 #include <print>
+#include <set>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -106,9 +107,35 @@ std::string script_path(const std::filesystem::path& relative, const std::string
     return path;
 }
 
+std::filesystem::path strip_trailing_slashes(std::filesystem::path path) {
+    while (path.has_relative_path() && path.filename().empty()) {
+        path = path.parent_path();
+    }
+    return path;
+}
+
+void refuse_symlink_under(const std::filesystem::path& root,
+                          const std::filesystem::path& relative) {
+    std::error_code ec;
+    const std::filesystem::path base = strip_trailing_slashes(root);
+    if (std::filesystem::is_symlink(std::filesystem::symlink_status(base, ec))) {
+        throw UsageError{"a script's --root cannot be a symbolic link: " + root.string()};
+    }
+    std::filesystem::path current = base;
+    for (const std::filesystem::path& part : relative) {
+        if (part.empty() || part == ".") {
+            continue;
+        }
+        current /= part;
+        if (std::filesystem::is_symlink(std::filesystem::symlink_status(current, ec))) {
+            throw UsageError{"a script's files cannot be symbolic links: " + current.string()};
+        }
+    }
+}
+
 /// The files the arguments name, by their paths below `root`: a directory
 /// adds every file under it, leaving out hidden ones (names starting with a
-/// dot).
+/// dot), and refuses symbolic links.
 std::map<std::string, std::filesystem::path> collect(const std::filesystem::path& root,
                                                      const std::vector<std::string>& given) {
     std::map<std::string, std::filesystem::path> out;
@@ -119,27 +146,34 @@ std::map<std::string, std::filesystem::path> collect(const std::filesystem::path
         }
     };
     for (const std::string& item : given) {
-        const std::filesystem::path relative(item);
+        const std::filesystem::path relative = strip_trailing_slashes(std::filesystem::path(item));
+        refuse_symlink_under(root, relative);
         const std::filesystem::path full = root / relative;
         std::error_code ec;
-        if (std::filesystem::is_directory(full, ec)) {
+        const auto full_st = std::filesystem::symlink_status(full, ec);
+        if (std::filesystem::is_directory(full_st)) {
             std::filesystem::recursive_directory_iterator it(full, ec);
             for (; !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
                 const std::string name = it->path().filename().string();
+                const auto st = it->symlink_status(ec);
                 if (name.starts_with(".")) {
-                    if (it->is_directory(ec)) {
+                    if (std::filesystem::is_directory(st)) {
                         it.disable_recursion_pending();
                     }
                     continue;
                 }
-                if (it->is_regular_file(ec)) {
+                if (std::filesystem::is_symlink(st)) {
+                    throw UsageError{"a script's files cannot be symbolic links: " +
+                                     it->path().string()};
+                }
+                if (std::filesystem::is_regular_file(st)) {
                     add(relative / it->path().lexically_relative(full), item);
                 }
             }
             if (ec) {
                 throw CommandError{"cannot read " + full.string() + ": " + ec.message()};
             }
-        } else if (std::filesystem::is_regular_file(full, ec)) {
+        } else if (std::filesystem::is_regular_file(full_st)) {
             add(relative, item);
         } else {
             throw UsageError{"no such file: " + full.string()};
@@ -261,17 +295,60 @@ int cmd_script_check(const Args& args) {
     const Listed s = find_script(session, args.positional().front());
     const std::filesystem::path root =
         args.positional().size() > 1 ? std::filesystem::path(args.positional()[1]) : ".";
+    const std::filesystem::path base = strip_trailing_slashes(root);
+    std::error_code ec;
+    const auto root_status = std::filesystem::symlink_status(base, ec);
+    if (ec || !std::filesystem::exists(root_status)) {
+        throw UsageError{"no such directory: " + root.string()};
+    }
     Json files = Json::array();
     std::size_t differ = 0;
+    std::set<std::string> approved;
     for (const protocol::ScriptFile& f : s.script.files) {
+        approved.insert(f.path);
         const std::string status =
-            script_file_status(session.provider(), session.state().hash(), root, f);
+            script_file_status(session.provider(), session.state().hash(), base, f);
         if (status != "same") {
             ++differ;
         }
         files.push_back({{"path", f.path}, {"status", status}});
         if (!args.json()) {
             std::println("{:<8} {}", status, f.path);
+        }
+    }
+    std::map<std::string, std::string> extras;
+    if (std::filesystem::is_symlink(root_status) || !std::filesystem::is_directory(root_status)) {
+        ++differ;
+    } else {
+        std::filesystem::recursive_directory_iterator it(base, ec);
+        for (; !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+            const std::string name = it->path().filename().string();
+            const auto st = it->symlink_status(ec);
+            if (name.starts_with(".")) {
+                if (std::filesystem::is_directory(st)) {
+                    it.disable_recursion_pending();
+                }
+                continue;
+            }
+            const std::string rel = it->path().lexically_relative(base).generic_string();
+            if (approved.contains(rel)) {
+                continue;
+            }
+            if (std::filesystem::is_symlink(st)) {
+                extras.emplace(rel, "symlink");
+            } else if (!std::filesystem::is_directory(st)) {
+                extras.emplace(rel, "extra");
+            }
+        }
+        if (ec) {
+            throw CommandError{"cannot read " + root.string() + ": " + ec.message()};
+        }
+        for (const auto& [path, status] : extras) {
+            ++differ;
+            files.push_back({{"path", path}, {"status", status}});
+            if (!args.json()) {
+                std::println("{:<8} {}", status, path);
+            }
         }
     }
     if (args.json()) {
@@ -283,9 +360,12 @@ int cmd_script_check(const Args& args) {
     } else if (differ == 0) {
         std::println("{} matches script {} {} as approved{}", root.string(), s.script.name,
                      s.script.version, s.record->revoked ? " (since withdrawn)" : "");
-    } else {
+    } else if (extras.empty()) {
         std::println("{} of {} files differ from script {} {} as approved", differ,
                      s.script.files.size(), s.script.name, s.script.version);
+    } else {
+        std::println("{} difference{} from script {} {} as approved ({} unlisted)", differ,
+                     differ == 1 ? "" : "s", s.script.name, s.script.version, extras.size());
     }
     return differ == 0 ? exit_ok : exit_not_verified;
 }

@@ -15,10 +15,13 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
+#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 #include <utility>
@@ -29,6 +32,7 @@
 
 #include <kanhe/client/public_witness.hpp>
 #include <kanhe/client/public_witnesses.hpp>
+#include <kanhe/core/cbor.hpp>
 #include <kanhe/core/protocol/evidence.hpp>
 #include <kanhe/core/protocol/log.hpp>
 #include <kanhe/core/protocol/statement.hpp>
@@ -41,6 +45,7 @@
 #include <kanhe/node/responses.hpp>
 #include <kanhe/node/server.hpp>
 #include <kanhe/node/tokens.hpp>
+#include <kanhe/node/trust.hpp>
 
 #include "support/ledger_world.hpp"
 
@@ -794,4 +799,252 @@ TEST_CASE("re-attestation never moves a witness the member uses", "[node][archiv
     std::filesystem::remove_all(trust);
     std::filesystem::remove_all(witness_dir);
     std::filesystem::remove_all(other_dir);
+}
+
+TEST_CASE("creating an archive locks before cleaning up a half-made directory and keeps the lock "
+          "inode",
+          "[node][archive][security]") {
+    Member m;
+    auto api = m.api();
+    Running server(*api);
+    const auto trust = fresh_directory("trust-lock");
+    ledger::SystemClock clock;
+
+    const auto archive_dir = node::archive_path(trust, m.id);
+    std::filesystem::create_directories(archive_dir);
+    {
+        std::ofstream marker(archive_dir / "leftover", std::ios::binary);
+        marker << "partial";
+    }
+    auto held_lock = ledger::DirectoryLock::acquire(archive_dir);
+    REQUIRE(held_lock);
+    struct ::stat before{};
+    REQUIRE(::stat((archive_dir / "lock").c_str(), &before) == 0);
+
+    auto pending = std::async(std::launch::async, [&] {
+        return node::ArchivedLedger::create(trust, m.id, source_of(server), clock, provider());
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    CHECK(pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout);
+    // Still locked: neither the leftover file nor the lock inode was touched.
+    CHECK(std::filesystem::exists(archive_dir / "leftover"));
+    struct ::stat during{};
+    REQUIRE(::stat((archive_dir / "lock").c_str(), &during) == 0);
+    CHECK(during.st_ino == before.st_ino);
+
+    {
+        auto release = std::move(*held_lock);
+    }
+    auto created = pending.get();
+    REQUIRE(created);
+    CHECK_FALSE(std::filesystem::exists(archive_dir / "leftover"));
+    CHECK(std::filesystem::exists(archive_dir / "archive.json"));
+    struct ::stat after{};
+    REQUIRE(::stat((archive_dir / "lock").c_str(), &after) == 0);
+    CHECK(after.st_ino == before.st_ino);
+    std::filesystem::remove_all(trust);
+}
+
+TEST_CASE("published refresh stops after repeated fetch errors without dropping kept bundles, and "
+          "backups cap archive size",
+          "[node][archive][security]") {
+    Member m;
+    auto api = m.api();
+    Forwarding forwarding(*api);
+    Running server(forwarding);
+    const auto trust = fresh_directory("trust-caps");
+    ledger::SystemClock clock;
+
+    auto created = node::ArchivedLedger::create(trust, m.id, source_of(server), clock, provider());
+    REQUIRE(created);
+    auto& archive = created->first;
+    REQUIRE(archive->published_bundle(m.token));
+
+    // Publish 10 more records, then fail every /c/ fetch: refresh stops at
+    // max_consecutive_published_errors and marks the pass incomplete so the
+    // bundle already kept is not deleted.
+    m.change([&](ledger::Ledger& l) {
+        for (int i = 0; i < 10; ++i) {
+            const auto r = m.submit(l, Member::document());
+            REQUIRE(node::publish_record(m.dir, r, {}, m.entropy, m.clock));
+        }
+        REQUIRE(l.checkpoint(*m.log_key));
+    });
+    std::atomic<std::size_t> fetches{0};
+    forwarding.instead =
+        [&](const node::http::Request& req) -> std::optional<node::http::Response> {
+        if (req.path.starts_with("/c/")) {
+            fetches.fetch_add(1);
+            return node::error_response(500, "internal", "broken bundle");
+        }
+        return std::nullopt;
+    };
+    auto synced = archive->sync();
+    REQUIRE(synced);
+    CHECK(fetches.load() == node::max_consecutive_published_errors);
+    CHECK_FALSE(synced->published.listed);
+    CHECK(archive->published_bundle(m.token).has_value());
+
+    // An archive file exceeding max_archive_backup_bytes fails backup
+    // collection on its stat size before reading it into memory.
+    const auto huge = archive->directory() / "kept.json";
+    {
+        std::ofstream f(huge, std::ios::binary);
+        REQUIRE(f);
+    }
+    std::filesystem::resize_file(huge, node::max_archive_backup_bytes + 1);
+    const auto backup = node::archive_backup_files(trust, clock, provider());
+    REQUIRE_FALSE(backup);
+    CHECK(backup.error().code == Errc::limit_exceeded);
+    std::filesystem::remove_all(trust);
+}
+
+TEST_CASE("a replica waits for a checkpoint cosigned mid-sync and rejects one for a missing older "
+          "size",
+          "[node][archive][replica]") {
+    Member m;
+    const KeyPair witness = key("mid-sync witness");
+    std::uint64_t first_size = 0;
+    m.change([&](ledger::Ledger& l) {
+        const auto latest = l.latest_checkpoint();
+        REQUIRE(latest);
+        first_size = latest->checkpoint.tree_size;
+        const auto cosigned =
+            protocol::cosign_checkpoint(witness, provider(), latest->checkpoint, t0 / 1000);
+        REQUIRE(cosigned);
+        REQUIRE(l.add_cosignature(cosigned->encoded, witness.public_key()));
+    });
+
+    auto api = m.api();
+    Forwarding forwarding(*api);
+    Running server(forwarding);
+    const auto primary = server.client(std::string(archive_token));
+    const auto dir = fresh_directory("mid-sync-replica");
+    ledger::SystemClock clock;
+    auto fs = ledger::PosixFileSystem::open_directory(dir);
+    REQUIRE(fs);
+    auto replica = node::create_replica(primary, *fs, clock, provider(), m.id);
+    REQUIRE(replica);
+
+    // Right before /v1/cosignatures is served, the primary checkpoints again
+    // and adds a cosignature for the newer size.
+    std::uint64_t second_size = 0;
+    std::atomic<bool> raced{false};
+    forwarding.instead =
+        [&](const node::http::Request& req) -> std::optional<node::http::Response> {
+        if (req.path.starts_with("/v1/cosignatures") && !raced.exchange(true)) {
+            m.change([&](ledger::Ledger& l) {
+                m.submit(l, Member::document());
+                const auto next_cp = l.checkpoint(*m.log_key);
+                REQUIRE(next_cp);
+                second_size = next_cp->checkpoint.tree_size;
+                const auto cosigned = protocol::cosign_checkpoint(
+                    witness, provider(), next_cp->checkpoint, t0 / 1000 + 10);
+                REQUIRE(cosigned);
+                REQUIRE(l.add_cosignature(cosigned->encoded, witness.public_key()));
+            });
+        }
+        return std::nullopt;
+    };
+
+    node::SyncOptions options;
+    options.vault = false;
+    options.from = node::AttestationCursors{};
+    const auto first = node::sync_replica(primary, *replica, dir, {}, options);
+    INFO((first ? std::string() : std::string(first.error().detail)));
+    REQUIRE(first);
+    CHECK(replica->size() == first_size);
+    CHECK(first->cosignatures == 1);
+    CHECK(first->next.cosignatures == 1);
+    CHECK(replica->cosignature_count() == 1);
+
+    // Next sync picks up the newer checkpoint and its cosignature.
+    options.from = first->next;
+    const auto second = node::sync_replica(primary, *replica, dir, {}, options);
+    INFO((second ? std::string() : std::string(second.error().detail)));
+    REQUIRE(second);
+    CHECK(replica->size() == second_size);
+    CHECK(second->cosignatures == 1);
+    CHECK(second->next.cosignatures == 2);
+    CHECK(replica->cosignature_count() == 2);
+
+    // A cosignature for an older size that has no checkpoint fails verification.
+    auto bogus_cp = replica->latest_checkpoint()->checkpoint;
+    bogus_cp.tree_size = 1;
+    const auto bogus = protocol::cosign_checkpoint(witness, provider(), bogus_cp, t0 / 1000 + 20);
+    REQUIRE(bogus);
+    const auto payload = cbor::encode(cbor::Value::array({cbor::Value::array(
+        {cbor::Value::bytes(bogus->encoded), protocol::encode_public_key(witness.public_key())})}));
+    REQUIRE(payload);
+    forwarding.instead =
+        [&](const node::http::Request& req) -> std::optional<node::http::Response> {
+        if (req.path.starts_with("/v1/cosignatures")) {
+            node::http::Response r;
+            r.status = 200;
+            r.content_type = "application/cbor";
+            r.body = *payload;
+            return r;
+        }
+        return std::nullopt;
+    };
+    options.from = second->next;
+    const auto bad = node::sync_replica(primary, *replica, dir, {}, options);
+    REQUIRE_FALSE(bad);
+    CHECK(bad.error().code == Errc::verification_failed);
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("archive links and trust files reject malformed URLs and non-numeric fields",
+          "[node][archive][security]") {
+    const auto ledger_id = protocol::Id::from_bytes(Bytes(32, 0xab));
+    REQUIRE(ledger_id);
+    const std::string hex = to_hex(ledger_id->bytes());
+
+    CHECK(node::valid_archive_link("https://archive.example.org/a/" + hex, *ledger_id));
+    CHECK(node::valid_archive_link("http://127.0.0.1:8080/a/" + hex, *ledger_id));
+    CHECK_FALSE(
+        node::valid_archive_link("https://user:pass@archive.example.org/a/" + hex, *ledger_id));
+    CHECK_FALSE(node::valid_archive_link("https://archive.example.org:99999/a/" + hex, *ledger_id));
+    CHECK_FALSE(node::valid_archive_link("https://[::1/a/" + hex, *ledger_id));
+    CHECK_FALSE(node::valid_archive_link("https://archive.example.org/x\n/a/" + hex, *ledger_id));
+    CHECK_FALSE(
+        node::valid_archive_link("https://archive.example.org/a/" + hex + "?x=1", *ledger_id));
+
+    const auto dir = fresh_directory("trust-json");
+    std::filesystem::create_directories(dir / "trust");
+    auto write_json = [&](const std::filesystem::path& p, std::string_view text) {
+        std::ofstream out(p, std::ios::binary);
+        REQUIRE(out);
+        out << text;
+        REQUIRE(out);
+    };
+
+    for (const std::string& bad_archives :
+         {std::string(R"({"version": "1", "archives": []})"),
+          std::string(R"({"version": -1, "archives": []})"), std::string(R"({"archives": []})"),
+          std::string(R"({"version": 1, "archives": [{"url": 123, "added": 1}]})"),
+          "{\"version\": 1, \"archives\": [{\"url\": \"https://archive.example.org/a/" + hex +
+              "\", \"added\": \"now\"}]}",
+          "{\"version\": 1, \"archives\": [{\"url\": \"https://user@archive.example.org/a/" + hex +
+              "\", \"added\": 1}]}"}) {
+        INFO(bad_archives);
+        write_json(dir / "trust" / "archives.json", bad_archives);
+        const auto loaded = node::load_archive_links(dir);
+        REQUIRE_FALSE(loaded);
+        CHECK(loaded.error().code == Errc::malformed);
+    }
+
+    for (const std::string& bad_nodes :
+         {std::string(R"({"version": "1", "nodes": []})"),
+          std::string(R"({"version": 1, "nodes": [{"name": "n", "ledger_id": ")") + hex +
+              R"(", "url": "https://user@node.example.org", "added": 1}]})",
+          std::string(R"({"version": 1, "nodes": [{"name": "n", "ledger_id": ")") + hex +
+              R"(", "url": "https://node.example.org", "added": "x"}]})"}) {
+        INFO(bad_nodes);
+        write_json(dir / "trust" / "nodes.json", bad_nodes);
+        const auto loaded = node::load_trust_nodes(dir);
+        REQUIRE_FALSE(loaded);
+        CHECK(loaded.error().code == Errc::malformed);
+    }
+    std::filesystem::remove_all(dir);
 }

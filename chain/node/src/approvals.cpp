@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <set>
 #include <string>
 #include <system_error>
 #include <type_traits>
@@ -11,6 +12,8 @@
 
 #include <kanhe/core/bytes.hpp>
 #include <kanhe/core/cbor.hpp>
+#include <kanhe/core/cose.hpp>
+#include <kanhe/core/protocol/id_map.hpp>
 #include <kanhe/core/protocol/presence.hpp>
 #include <kanhe/node/approvals.hpp>
 #include <kanhe/verifier/report.hpp>
@@ -198,6 +201,83 @@ std::vector<HeldChange> finish(const protocol::Id& id, HeldStatement held, HeldS
     changes.push_back({held_name(id, false), std::nullopt});
     return changes;
 }
+
+/// Evicts expired or oldest finished entries in `done/` when `changes` adds
+/// new ones past `max_done_statements`.
+void cap_done(const std::filesystem::path& ledger_directory, protocol::Timestamp now,
+              std::vector<HeldChange>& changes) {
+    std::size_t added = 0;
+    std::set<protocol::IdKey> touched;
+    for (const HeldChange& c : changes) {
+        if (const auto parsed = parse_held_name(c.name); parsed && parsed->first) {
+            touched.insert(protocol::key_of(parsed->second));
+            if (c.file) {
+                ++added;
+            }
+        }
+    }
+    if (added == 0 || done_count(ledger_directory) + added <= max_done_statements) {
+        return;
+    }
+    std::vector<std::pair<protocol::Timestamp, protocol::Id>> kept;
+    for (const auto& [id, done] : held_statements(ledger_directory, true)) {
+        if (touched.contains(protocol::key_of(id))) {
+            continue;
+        }
+        if (done.ended_at < now && now - done.ended_at > held_history) {
+            changes.push_back({held_name(id, true), std::nullopt});
+        } else {
+            kept.emplace_back(done.ended_at, id);
+        }
+    }
+    if (kept.size() + added <= max_done_statements) {
+        return;
+    }
+    std::ranges::sort(kept, [](const auto& a, const auto& b) {
+        return a.first != b.first ? a.first < b.first : before(a.second, b.second);
+    });
+    const std::size_t evict = std::min(kept.size(), kept.size() + added - max_done_statements);
+    for (std::size_t i = 0; i < evict; ++i) {
+        changes.push_back({held_name(kept[i].second, true), std::nullopt});
+    }
+}
+
+/// Fast structural check (no signature verification) of whether the kept
+/// approvals and verified signer could satisfy every rule of `statement`.
+bool may_meet_rules(const protocol::LedgerState& state, const protocol::Statement& st,
+                    const HeldStatement& held) {
+    const auto rules = state.approval_rules(st);
+    if (rules.empty()) {
+        return true;
+    }
+    std::vector<std::pair<protocol::Id, bool>> kept;
+    kept.reserve(held.approvals.size());
+    for (const KeptApproval& k : held.approvals) {
+        if (const auto approver = approver_of(k.encoded)) {
+            kept.emplace_back(*approver, k.user_verified);
+        }
+    }
+    for (const protocol::AppliedRule& applied : rules) {
+        const protocol::ApprovalRule& rule = applied.rule;
+        std::uint64_t count = 0;
+        for (const auto& [approver, verified] : kept) {
+            if (std::ranges::contains(rule.approvers, approver) &&
+                (rule.without_presence || verified)) {
+                ++count;
+            }
+        }
+        if (st.actor_id && std::ranges::contains(rule.approvers, *st.actor_id) &&
+            (held.signer_verified || rule.without_presence)) {
+            ++count;
+        }
+        if (count < rule.needed) {
+            return false;
+        }
+    }
+    return true;
+}
+
+constexpr std::string_view decline_content_type = "application/vnd.kanhe.decline+cbor";
 
 /// The kept approvals parsed, in their order; those that do not parse are
 /// left out.
@@ -539,7 +619,7 @@ cbor::Value held_changes_value(std::span<const HeldChange> changes) {
 
 Result<std::vector<HeldChange>> decode_held_changes(const cbor::Value& value) {
     const cbor::Array* list = value.as_array();
-    if (list == nullptr || list->size() > 8 * max_held_statements) {
+    if (list == nullptr || list->size() > 8 * (max_held_statements + max_done_statements)) {
         return malformed("changes to held statements are a list");
     }
     std::vector<HeldChange> out;
@@ -596,9 +676,13 @@ Status apply_held_changes(const std::filesystem::path& ledger_directory,
     return {};
 }
 
-std::vector<std::string> held_file_names(const std::filesystem::path& ledger_directory) {
+std::vector<std::string> held_file_names(const std::filesystem::path& ledger_directory,
+                                         bool include_done) {
     std::vector<std::string> out;
     for (const bool done : {false, true}) {
+        if (done && !include_done) {
+            continue;
+        }
         const std::filesystem::path dir =
             approvals_directory(ledger_directory) / (done ? "done" : "held");
         std::error_code ec;
@@ -660,6 +744,101 @@ std::size_t held_count(const std::filesystem::path& ledger_directory) {
         n += id_of_file(it->path().filename().string()) ? 1U : 0U;
     }
     return n;
+}
+
+std::size_t done_count(const std::filesystem::path& ledger_directory) {
+    std::size_t n = 0;
+    std::error_code ec;
+    for (auto it = std::filesystem::directory_iterator(
+             approvals_directory(ledger_directory) / "done", ec);
+         !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+        n += id_of_file(it->path().filename().string()) ? 1U : 0U;
+    }
+    return n;
+}
+
+Result<Bytes> sign_decline(const crypto::Signer& signer, const crypto::Provider& provider,
+                           crypto::HashAlg ledger_hash, const protocol::Id& ledger,
+                           const protocol::Id& statement, const protocol::Id& approver) {
+    auto kid = protocol::key_id(provider, ledger_hash, signer.public_key());
+    if (!kid) {
+        return std::unexpected(kid.error());
+    }
+    auto payload = cbor::encode(cbor::Value::map({{key(1), cbor::Value::bytes(ledger.bytes())},
+                                                  {key(2), cbor::Value::bytes(statement.bytes())},
+                                                  {key(3), cbor::Value::bytes(approver.bytes())}}));
+    if (!payload) {
+        return std::unexpected(payload.error());
+    }
+    cose::SignOptions options;
+    options.protected_header = {
+        {cbor::Value::integer(cose::label_content_type),
+         cbor::Value::text(std::string(decline_content_type))},
+        {cbor::Value::integer(cose::label_kid), cbor::Value::bytes(kid->bytes())}};
+    return cose::sign(signer, *payload, options);
+}
+
+Result<protocol::Id> verify_decline(const crypto::Provider& provider,
+                                    const protocol::LedgerState& state,
+                                    const protocol::Id& statement, ByteView encoded) {
+    if (encoded.empty() || encoded.size() > protocol::max_approval_size) {
+        return fail(Errc::limit_exceeded, "a decline is at most 24,576 bytes encoded");
+    }
+    auto message = cose::parse(encoded);
+    if (!message) {
+        return std::unexpected(message.error());
+    }
+    const cbor::Value* type = message->protected_header.find(cose::label_content_type);
+    if (type == nullptr || type->as_text() == nullptr || *type->as_text() != decline_content_type ||
+        !message->payload || !message->unprotected_header.as_map()->empty()) {
+        return malformed("not a signed decline");
+    }
+    auto value = cbor::decode(*message->payload);
+    if (!value) {
+        return std::unexpected(value.error());
+    }
+    const cbor::Map* map = value->as_map();
+    if (map == nullptr || map->size() != 3) {
+        return malformed("a decline's payload is {1: ledger, 2: statement, 3: approver}");
+    }
+    const cbor::Value* ledger_field = value->find(1);
+    const cbor::Value* statement_field = value->find(2);
+    const cbor::Value* approver_field = value->find(3);
+    if (ledger_field == nullptr || statement_field == nullptr || approver_field == nullptr) {
+        return malformed("a decline's payload is {1: ledger, 2: statement, 3: approver}");
+    }
+    auto ledger_id = id_value(*ledger_field);
+    auto statement_id = id_value(*statement_field);
+    auto approver = id_value(*approver_field);
+    if (!ledger_id || !statement_id || !approver) {
+        return malformed("a decline's ids are 32-byte digests");
+    }
+    if (*ledger_id != state.ledger_id()) {
+        return fail(Errc::rejected, "the decline is for another ledger");
+    }
+    if (*statement_id != statement) {
+        return fail(Errc::rejected, "the decline is for another statement");
+    }
+    const protocol::ActorState* actor = state.actor(*approver);
+    if (actor == nullptr) {
+        return fail(Errc::not_found, "the declining actor is not registered");
+    }
+    if (actor->revoked) {
+        return fail(Errc::rejected, "the declining actor has been revoked");
+    }
+    const cbor::Value* kid_field = message->protected_header.find(cose::label_kid);
+    if (kid_field == nullptr) {
+        return malformed("a decline carries its signing key's id");
+    }
+    auto kid = id_value(*kid_field);
+    auto expected_kid = protocol::key_id(provider, state.hash(), actor->key);
+    if (!kid || !expected_kid || *kid != *expected_kid) {
+        return fail(Errc::verification_failed, "the decline is not by this actor's current key");
+    }
+    if (auto s = cose::verify(provider, *message, actor->key); !s) {
+        return fail(Errc::verification_failed, "the decline's signature does not verify");
+    }
+    return *approver;
 }
 
 Result<Bytes> held_approval_file(const crypto::Provider& provider, crypto::HashAlg hash,
@@ -815,6 +994,7 @@ Result<HeldProgress> ApprovalDesk::approve(const crypto::Provider& provider,
     if (const auto index = state.statement_index(id)) {
         out.verdict = HeldProgress::Verdict::ready;
         out.changes = finish(id, held, HeldState::registered, now, *index, std::nullopt);
+        cap_done(directory_, now, out.changes);
         out.held = std::move(held);
         return out;
     }
@@ -892,7 +1072,10 @@ Result<std::vector<HeldChange>> ApprovalDesk::withdraw(const protocol::Id& id,
     if (!found) {
         return fail(Errc::not_found, "no statement is held for approval with this id");
     }
-    return finish(id, std::move(*found), HeldState::withdrawn, now, std::nullopt, std::nullopt);
+    auto changes =
+        finish(id, std::move(*found), HeldState::withdrawn, now, std::nullopt, std::nullopt);
+    cap_done(directory_, now, changes);
+    return changes;
 }
 
 Result<std::vector<HeldChange>> ApprovalDesk::decline(const crypto::Provider& provider,
@@ -908,6 +1091,14 @@ Result<std::vector<HeldChange>> ApprovalDesk::decline(const crypto::Provider& pr
     auto statement = protocol::parse_statement(provider, held.statement, state.hash());
     if (!statement) {
         return std::unexpected(statement.error());
+    }
+    if (statement->statement.actor_id == std::optional<protocol::Id>(approver)) {
+        return fail(Errc::rejected, "the statement's signer cannot decline its own statement");
+    }
+    for (const KeptApproval& k : held.approvals) {
+        if (approver_of(k.encoded) == std::optional<protocol::Id>(approver)) {
+            return fail(Errc::rejected, "this approver approved the statement already");
+        }
     }
     const auto rules = state.approval_rules(statement->statement);
     if (std::ranges::none_of(rules, [&](const protocol::AppliedRule& r) {
@@ -930,12 +1121,15 @@ std::vector<HeldChange> ApprovalDesk::registered(const protocol::Id& id, std::ui
     if (!found) {
         return {};
     }
-    return finish(id, std::move(*found), HeldState::registered, now, index, std::nullopt);
+    auto changes = finish(id, std::move(*found), HeldState::registered, now, index, std::nullopt);
+    cap_done(directory_, now, changes);
+    return changes;
 }
 
 std::vector<HeldChange> ApprovalDesk::sweep(const crypto::Provider& provider,
                                             const protocol::LedgerState& state,
-                                            protocol::Timestamp now, bool recheck) const {
+                                            protocol::Timestamp now, bool recheck,
+                                            std::vector<HeldProgress>* ready) const {
     std::vector<HeldChange> changes;
     auto add = [&](std::vector<HeldChange> more) {
         changes.insert(changes.end(), std::make_move_iterator(more.begin()),
@@ -950,13 +1144,16 @@ std::vector<HeldChange> ApprovalDesk::sweep(const crypto::Provider& provider,
             add(finish(id, std::move(held), HeldState::lapsed, now, std::nullopt, std::nullopt));
             continue;
         }
-        if (!recheck) {
+        if (!recheck && ready == nullptr) {
             continue;
         }
         auto parsed = protocol::parse_statement(provider, held.statement, state.hash());
         if (!parsed) {
             add(finish(id, std::move(held), HeldState::dropped, now, std::nullopt,
                        std::string("the statement does not parse")));
+            continue;
+        }
+        if (!recheck && !may_meet_rules(state, parsed->statement, held)) {
             continue;
         }
         if (auto s = state.validate_held(provider, *parsed, now); !s) {
@@ -969,10 +1166,52 @@ std::vector<HeldChange> ApprovalDesk::sweep(const crypto::Provider& provider,
                 changes.push_back({held_name(id, false), std::move(*file)});
             }
         }
+        if (ready != nullptr && may_meet_rules(state, parsed->statement, held)) {
+            std::vector<protocol::SignedApproval> kept = parse_kept(held);
+            std::ranges::sort(kept, [](const auto& a, const auto& b) {
+                return before(a.approval.approver, b.approval.approver);
+            });
+            if (auto tally = state.check_approvals(provider, *parsed, kept, now);
+                tally && (tally->none() || tally->met(now))) {
+                HeldProgress progress;
+                progress.verdict = HeldProgress::Verdict::ready;
+                progress.id = id;
+                progress.tally = std::move(*tally);
+                if (!progress.tally.none()) {
+                    for (const protocol::SignedApproval& a : kept) {
+                        if (std::ranges::any_of(progress.tally.approvals, [&](const auto& c) {
+                                return c.approver == a.approval.approver;
+                            })) {
+                            progress.approvals.push_back(a.encoded);
+                        }
+                    }
+                }
+                progress.held = std::move(held);
+                ready->push_back(std::move(progress));
+            }
+        }
     }
+    cap_done(directory_, now, changes);
+    return changes;
+}
+
+std::vector<HeldChange> ApprovalDesk::prune_done(protocol::Timestamp now) const {
+    std::vector<HeldChange> changes;
+    std::vector<std::pair<protocol::Timestamp, protocol::Id>> kept;
     for (const auto& [id, done] : held_statements(directory_, true)) {
         if (done.ended_at < now && now - done.ended_at > held_history) {
             changes.push_back({held_name(id, true), std::nullopt});
+        } else {
+            kept.emplace_back(done.ended_at, id);
+        }
+    }
+    if (kept.size() > max_done_statements) {
+        std::ranges::sort(kept, [](const auto& a, const auto& b) {
+            return a.first != b.first ? a.first < b.first : before(a.second, b.second);
+        });
+        const std::size_t evict = kept.size() - max_done_statements;
+        for (std::size_t i = 0; i < evict; ++i) {
+            changes.push_back({held_name(kept[i].second, true), std::nullopt});
         }
     }
     return changes;

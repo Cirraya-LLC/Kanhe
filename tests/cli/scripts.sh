@@ -158,10 +158,11 @@ contains 'score: differs (recorded "999", recomputed "710")' out.txt || fail "bo
 contains "RECOMPUTATION DIFFERS: 1 field differs" out.txt || fail "the verdict, differs"
 [ "$(run record recompute wrong.cbor --script-dir src --run "python3 run.py" \
     --source book.cbor --json | json 'd["recomputed"]' || true)" = False ]
-# The auditor's own command line: split into words, run without a shell, in the directory,
-# with a minimal environment (no KANHE_* variable reaches it).
+# The auditor's own command line: split into words, run without a shell, in a
+# clean temporary directory holding only the approved files, with a minimal
+# environment (no KANHE_* variable reaches it).
 E="$(run record recompute score-fields.cbor --script-dir src --source book.cbor --json \
-    --run "python3 -c 'import json, os; print(json.dumps({\"score\": sorted(os.environ), \"note\": os.getcwd()}))'")" ||
+    --run "python3 -c 'import json, os; print(json.dumps({\"score\": sorted(os.environ), \"note\": [os.getcwd(), sorted(os.listdir(\".\"))]}))'")" ||
     true
 [ "$(echo "$E" | json 'd["differ"]')" = 2 ] || fail "both differ: $E"
 echo "$E" | python3 -c '
@@ -169,17 +170,40 @@ import json, os, sys
 d = {f["name"]: f["recomputed"] for f in json.load(sys.stdin)["fields"]}
 assert not [n for n in d["score"] if n.startswith("KANHE_")], d["score"]
 assert "LC_ALL" in d["score"] and "TZ" in d["score"] and "PATH" in d["score"], d["score"]
-assert d["note"] == os.path.realpath("src"), d["note"]
-' || fail "a minimal environment, in the directory: $E"
+cwd, entries = d["note"]
+assert cwd != os.path.realpath("src"), cwd
+assert not os.path.exists(cwd), cwd
+assert entries == ["model", "run.py"], entries
+' || fail "a minimal environment, in a clean temporary directory: $E"
 expect_exit 1 record recompute score-fields.cbor --script-dir src --source book.cbor \
     --run "python3 run.py > out.json"
 contains "without a shell" out.txt || fail "no shell"
 [ ! -e src/out.json ] && [ ! -e out.json ] || fail "nothing redirected"
-# Refused: files not as approved, a source missing or not named, a timeout, a failure,
-# nothing disclosed, evidence that does not verify.
+# Refused: files not as approved, unlisted files or symlinks, a source missing or not named,
+# a timeout, a failure, nothing disclosed, evidence that does not verify.
 expect_exit 2 record recompute score-fields.cbor --script-dir changed --run "python3 run.py" \
     --source book.cbor
 contains "as approved: model/weights.json changed, run.py missing" out.txt || fail "the files"
+rm -rf dirty && cp -R src dirty
+printf 'raise SystemExit(99)\n' > dirty/json.py
+ln -s /etc/hosts dirty/hosts-link
+expect_exit 3 script check "$SCRIPT" dirty
+contains "extra    json.py" out.txt || fail "extra file named"
+contains "symlink  hosts-link" out.txt || fail "symlink named"
+[ "$(run script check "$SCRIPT" dirty --json | json '[(f["path"], f["status"]) for f in d["files"] if f["status"] != "same"]' || true)" = \
+    "[('hosts-link', 'symlink'), ('json.py', 'extra')]" ] || fail "extra and symlink in json"
+run record recompute score-fields.cbor --script-dir dirty --run "python3 run.py" \
+    --source book.cbor > out.txt
+contains "Recomputed: every field compared matches" out.txt || fail "extra json.py not copied"
+rm -f dirty/run.py && ln -s "$WORK/src/run.py" dirty/run.py
+expect_exit 3 script check "$SCRIPT" dirty
+contains "symlink  run.py" out.txt || fail "symlinked approved file in check"
+expect_exit 2 record recompute score-fields.cbor --script-dir dirty --run "python3 run.py" \
+    --source book.cbor
+contains "run.py symlink" out.txt || fail "symlinked approved file refused in recompute"
+expect_exit 1 script approve risk-model 3.3 model run.py --root dirty --as alice.key \
+    --presence-key "$UKEY"
+contains "symbolic link" out.txt || fail "script approve refuses symlinks"
 expect_exit 1 record recompute score-fields.cbor --script-dir src --run "python3 run.py"
 contains "no --source for the source ${BOOK:0:12} (on this ledger)" out.txt ||
     fail "the missing source named"

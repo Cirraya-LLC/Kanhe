@@ -73,6 +73,7 @@ int cmd_delegation_revoke(const Args& args);
 int cmd_approval_list(const Args& args);
 int cmd_approval_show(const Args& args);
 int cmd_approval_give(const Args& args);
+int cmd_approval_decline(const Args& args);
 int cmd_approval_submit(const Args& args);
 int cmd_approval_withdraw(const Args& args);
 

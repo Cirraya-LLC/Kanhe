@@ -308,6 +308,17 @@ bank_mcp < close-requests.jsonl
 line 1 | contains "give 'out'" || fail "a consent kept nowhere"
 [ "$(result 2 ".get('home_answer')")" = None ] || fail "not sent"
 [ -s close-bank.cbor ] || fail "the consent's evidence"
+# An existing file or a path outside --files fails before any consent is committed.
+BANK_ENTRIES="$(run status --ledger bank --json | json 'd["entries"]')"
+{
+    call 1 kanhe_consent_contract_call "{\"home\":\"factory\",\"call\":\"$CALL2\",\"send\":false,\"out\":\"close-bank.cbor\"}"
+    call 2 kanhe_consent_contract_call "{\"home\":\"factory\",\"call\":\"$CALL2\",\"send\":false,\"out\":\"../outside.cbor\"}"
+} > bad-out-requests.jsonl
+bank_mcp < bad-out-requests.jsonl
+line 1 | contains 'exists already' || fail "existing out refused"
+line 2 | contains '"isError":true' || fail "outside --files refused"
+[ "$(run status --ledger bank --json | json 'd["entries"]')" = "$BANK_ENTRIES" ] ||
+    fail "no consent committed when out is refused"
 call 1 kanhe_call_contract "{\"instance\":\"$AGREEMENT\",\"function\":\"close\",\"arguments\":\"$CLOSE\",\"consents\":[\"close-bank.cbor\"]}" \
     | run mcp --ledger ledger --as agent.key > responses.txt 2> /dev/null
 [ "$(result 1 "['recorded']")" = True ] || fail "closed"
@@ -484,6 +495,16 @@ call 1 kanhe_show_approval "{\"statement\":\"${HELD:0:12}\"}" |
     run mcp --ledger ledger --as drafter.key > responses.txt 2> /dev/null
 [ "$(result 1 "['missing']")" = "[1]" ] || fail "shown, checked here"
 [ "$(result 1 "['summary']")" != "" ] || fail "what it does"
+[ "$(result 1 ".get('fields')")" = None ] || fail "no fields returned to MCP"
+# Even when a held statement keeps --show-fields for human approvers, MCP omits them.
+SHOWN="$(run record issue --ledger ledger --as drafter.key --type example.form/1 \
+    --field secret=confidential-draft --for-approval --show-fields --json | json 'd["statement_id"]')"
+call 1 kanhe_show_approval "{\"statement\":\"$SHOWN\"}" |
+    run mcp --ledger ledger --as drafter.key > responses.txt 2> /dev/null
+[ "$(result 1 "['fields_shown']")" = True ] || fail "fields_shown noted"
+[ "$(result 1 ".get('fields')")" = None ] || fail "kept fields omitted for MCP"
+if contains 'confidential-draft' responses.txt; then fail "plaintext field leaked through MCP"; fi
+run approval withdraw "$SHOWN" --ledger ledger > /dev/null
 # Alice approves it with her key alone, which this rule allows: registered.
 run approval give "$HELD" --ledger ledger --as alice.key --yes --json | json 'd["registered"]' |
     contains -x True || fail "approved by a person"

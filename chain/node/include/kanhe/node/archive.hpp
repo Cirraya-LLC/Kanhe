@@ -83,8 +83,15 @@ inline constexpr std::chrono::seconds min_sync_interval{10};
 inline constexpr std::chrono::seconds max_sync_interval{30LL * 86'400};
 inline constexpr std::chrono::seconds min_attest_interval{60};
 inline constexpr std::chrono::seconds max_attest_interval{3650LL * 86'400};
-/// At most this many published records a member lists to its archive.
+/// At most this many published records a member lists to its archive, and at
+/// most this many bytes of published bundles an archive keeps per member.
 inline constexpr std::size_t max_archived_published = 100'000;
+inline constexpr std::size_t max_archived_published_bytes = std::size_t{1} << 30;
+/// Bounds on one published-records refresh pass (time and consecutive errors)
+/// and on the total archive bytes included in a ledger backup.
+inline constexpr std::chrono::seconds max_published_refresh_pass{60};
+inline constexpr std::size_t max_consecutive_published_errors = 8;
+inline constexpr std::size_t max_archive_backup_bytes = std::size_t{512} << 20;
 /// At most this many of its own attestations an archive remembers making.
 inline constexpr std::size_t max_own_attestations = 4096;
 

@@ -467,16 +467,13 @@ int cmd_credential_verify(const Args& args) {
     }();
     const auto addresses = unwrap(verifier::credential_addresses(credential), "the credential");
     const bool offline = args.has("offline");
+    const std::uint64_t min_witnesses =
+        args.has("min-witnesses") ? parse_number(*args.get("min-witnesses"), "--min-witnesses") : 0;
+    const std::uint64_t min_timestamps =
+        args.has("min-timestamps") ? parse_number(*args.get("min-timestamps"), "--min-timestamps")
+                                   : 0;
     verifier::CredentialOptions options;
-    if (const auto id = args.get("ledger-id")) {
-        options.verify.expected_ledger =
-            unwrap(protocol::to_id(unwrap(from_hex(*id), "--ledger-id")), "--ledger-id");
-    }
-    for (const std::string& path : args.all("witness")) {
-        options.verify.trusted_witnesses.push_back(load_public_key(path));
-    }
-    options.verify.trusted_timestamp_roots = load_certificates(args.all("tsa-root"));
-    options.verify.range_verifier = range_verifier();
+    options.verify = verify_options(args);
     const bool remote_ok = [&] {
         // An http:// address only when asked: tests and a local server.
         return !addresses.evidence.starts_with("http://") || args.has("allow-http");
@@ -500,9 +497,18 @@ int cmd_credential_verify(const Args& args) {
     }
     options.did_document = source("did-document", addresses.did_document, false);
     options.status_list = source("status-list", addresses.status_list, false);
-    const auto report = unwrap(
+    auto report = unwrap(
         verifier::verify_credential(shared_provider(), credential, as_bytes(*bundle), options),
         "verifying the credential");
+    if (report.evidence.trusted_cosignatures < min_witnesses) {
+        report.problems.push_back(std::format("{} trusted witness cosignatures, {} required",
+                                              report.evidence.trusted_cosignatures, min_witnesses));
+    }
+    if (report.evidence.trusted_timestamp_authorities < min_timestamps) {
+        report.problems.push_back(std::format("{} trusted time-stamp authorities, {} required",
+                                              report.evidence.trusted_timestamp_authorities,
+                                              min_timestamps));
+    }
     const bool pinned = options.verify.expected_ledger.has_value();
     if (args.json()) {
         print_json(verifier::credential_report_json(report, pinned));

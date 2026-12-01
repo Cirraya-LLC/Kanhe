@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -220,6 +221,75 @@ struct GivenSource {
     protocol::EvidenceReport report;
 };
 
+/// One approved script file read into memory and verified against its entry.
+struct VerifiedScriptFile {
+    std::string path;
+    Bytes content;
+    bool executable = false;
+};
+
+struct TempSandbox {
+    std::filesystem::path path;
+    explicit TempSandbox(std::filesystem::path p) : path(std::move(p)) {}
+    TempSandbox(const TempSandbox&) = delete;
+    TempSandbox& operator=(const TempSandbox&) = delete;
+    ~TempSandbox() {
+        if (!path.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    }
+};
+
+std::filesystem::path make_temp_sandbox() {
+    std::error_code ec;
+    std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+    if (ec || base.empty()) {
+        base = "/tmp";
+    }
+    std::string pattern = (base / "kanhe-recompute-XXXXXX").string();
+    char* made = ::mkdtemp(pattern.data());
+    if (made == nullptr) {
+        throw CommandError{"cannot create a temporary directory to run the script"};
+    }
+    std::filesystem::path dir(made);
+    std::filesystem::permissions(dir, std::filesystem::perms::owner_all,
+                                 std::filesystem::perm_options::replace, ec);
+    return dir;
+}
+
+std::pair<std::string, std::optional<VerifiedScriptFile>>
+read_verified_script_file(const crypto::Provider& provider, crypto::HashAlg hash,
+                          const std::filesystem::path& root, const protocol::ScriptFile& file) {
+    std::error_code ec;
+    if (std::filesystem::is_symlink(std::filesystem::symlink_status(root, ec))) {
+        return {"symlink", std::nullopt};
+    }
+    std::filesystem::path current = root;
+    for (const std::filesystem::path& part : std::filesystem::path(file.path)) {
+        current /= part;
+        const auto st = std::filesystem::symlink_status(current, ec);
+        if (ec) {
+            return {"missing", std::nullopt};
+        }
+        if (std::filesystem::is_symlink(st)) {
+            return {"symlink", std::nullopt};
+        }
+    }
+    const auto st = std::filesystem::symlink_status(current, ec);
+    if (ec || !std::filesystem::is_regular_file(st)) {
+        return {"missing", std::nullopt};
+    }
+    Bytes content = read_file(current);
+    const auto digest = unwrap(provider.digest(hash, content), "hashing " + current.string());
+    if (content.size() != file.size || !std::ranges::equal(digest.bytes(), file.digest)) {
+        return {"changed", std::nullopt};
+    }
+    const bool executable =
+        (st.permissions() & std::filesystem::perms::owner_exec) != std::filesystem::perms::none;
+    return {"same", VerifiedScriptFile{file.path, std::move(content), executable}};
+}
+
 } // namespace
 
 int cmd_record_recompute(const Args& args) {
@@ -231,11 +301,17 @@ int cmd_record_recompute(const Args& args) {
         throw UsageError{std::format("--timeout is 1 to {} seconds", max_timeout)};
     }
     const std::filesystem::path given_directory = args.need("script-dir");
+    std::filesystem::path check_directory = given_directory;
+    while (check_directory.has_relative_path() && check_directory.filename().empty()) {
+        check_directory = check_directory.parent_path();
+    }
     std::error_code ec;
-    if (!std::filesystem::is_directory(given_directory, ec)) {
+    const auto dir_status = std::filesystem::symlink_status(check_directory, ec);
+    if (ec || std::filesystem::is_symlink(dir_status) ||
+        !std::filesystem::is_directory(dir_status)) {
         throw UsageError{"--script-dir: no such directory: " + given_directory.string()};
     }
-    const std::filesystem::path directory = std::filesystem::absolute(given_directory);
+    const std::filesystem::path directory = std::filesystem::absolute(check_directory);
     const std::uint64_t min_witnesses =
         args.has("min-witnesses") ? parse_number(*args.get("min-witnesses"), "--min-witnesses") : 0;
     const std::uint64_t min_timestamps =
@@ -292,14 +368,19 @@ int cmd_record_recompute(const Args& args) {
                            " discloses none of the record's fields (kanhe export --disclose)"};
     }
 
-    // Its files in the directory, each as approved.
+    // Read each approved file once into memory (refusing symlinks) and verify
+    // its size and digest before materializing anything.
     Json files = Json::array();
+    std::vector<VerifiedScriptFile> verified_files;
+    verified_files.reserve(script.script.files.size());
     std::string differ;
     for (const protocol::ScriptFile& f : script.script.files) {
-        const std::string status = script_file_status(provider, report->hash, directory, f);
+        auto [status, loaded] = read_verified_script_file(provider, report->hash, directory, f);
         files.push_back({{"path", f.path}, {"status", status}});
-        if (status != "same") {
+        if (status != "same" || !loaded) {
             differ += (differ.empty() ? "" : ", ") + f.path + " " + status;
+        } else {
+            verified_files.push_back(std::move(*loaded));
         }
     }
     if (!differ.empty()) {
@@ -368,14 +449,51 @@ int cmd_record_recompute(const Args& args) {
     const std::string input_text =
         input.dump(-1, ' ', false, Json::error_handler_t::replace) + "\n";
 
-    // Run it in the directory, without a shell, with a minimal environment.
+    // Materialize only the verified script files into a fresh private
+    // temporary directory, and run the program there without a shell and with
+    // a minimal environment, so unapproved files in --script-dir cannot be
+    // imported or executed.
+    const TempSandbox sandbox(make_temp_sandbox());
+    for (const VerifiedScriptFile& f : verified_files) {
+        if (!protocol::valid_script_path(f.path)) {
+            throw CommandError{"the script contains an invalid path: " + f.path};
+        }
+        const std::filesystem::path target = (sandbox.path / f.path).lexically_normal();
+        const std::filesystem::path inside = target.lexically_relative(sandbox.path);
+        if (inside.empty() || inside.is_absolute() || *inside.begin() == "..") {
+            throw CommandError{"the script contains a path outside its root: " + f.path};
+        }
+        std::filesystem::create_directories(target.parent_path(), ec);
+        if (ec) {
+            throw CommandError{"cannot prepare the temporary script directory: " + ec.message()};
+        }
+        write_file(target, f.content, true);
+        if (f.executable) {
+            std::filesystem::permissions(target, std::filesystem::perms::owner_all,
+                                         std::filesystem::perm_options::replace, ec);
+        }
+    }
     std::string executable = command.front();
     if (executable.find('/') != std::string::npos &&
         !std::filesystem::path(executable).is_absolute()) {
-        executable = (directory / executable).lexically_normal().string();
+        const std::string normalized =
+            std::filesystem::path(executable).lexically_normal().generic_string();
+        if (!protocol::valid_script_path(normalized) ||
+            std::ranges::none_of(script.script.files, [&](const protocol::ScriptFile& f) {
+                return f.path == normalized;
+            })) {
+            throw CommandError{"--run names " + command.front() +
+                               ", which is not one of the script's approved files"};
+        }
+        const std::filesystem::path resolved = (sandbox.path / normalized).lexically_normal();
+        const std::filesystem::path inside = resolved.lexically_relative(sandbox.path);
+        if (inside.empty() || inside.is_absolute() || *inside.begin() == "..") {
+            throw CommandError{"--run names a path outside the script's directory"};
+        }
+        executable = resolved.string();
     }
     node::ChildOptions child_options;
-    child_options.directory = directory;
+    child_options.directory = sandbox.path;
     child_options.environment = minimal_environment();
     auto child = node::ChildProcess::start(
         executable, std::vector<std::string>(command.begin() + 1, command.end()), child_options);

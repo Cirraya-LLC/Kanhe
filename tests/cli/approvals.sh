@@ -274,6 +274,17 @@ G="$(at chan-machine approval give "$FOURTH" --as chan2.key --presence-key "$(uk
     --json)"
 [ "$(echo "$G" | json 'd["held"]["missing"]')" = "[1]" ] || fail "approved again: $G"
 
+# --- Declined: by a named approver, shown to the preparer ---------------------------------
+expect_exit 2 at clerk-machine approval decline "$FOURTH" --as clerk.key
+expect_exit 2 at chan-machine approval decline "$FOURTH" --as pat.key
+expect_exit 2 at chan-machine approval decline "$FOURTH" --as chan2.key
+at chan-machine approval decline "${FOURTH:0:12}" --as lee.key |
+    contains "declined statement $FOURTH"
+at clerk-machine approval list | contains "declined by Lee Ka Yan"
+at clerk-machine approval show "$FOURTH" | contains "declined: *Lee Ka Yan"
+[ "$(at clerk-machine approval show "$FOURTH" --json | json 'd["declines"][0]["approver"]["name"]')" = \
+    "Lee Ka Yan" ] || fail "decline in json"
+
 # --- Withdrawn: by an admin ---------------------------------------------------------------
 expect_exit 2 at clerk-machine approval withdraw "$FOURTH"
 KANHE_TOKEN="$(cat ops.token)" at clerk-machine approval withdraw "${FOURTH:0:12}" |
@@ -288,6 +299,7 @@ expect_exit 2 at chan-machine approval give "$FOURTH" --as lee.key --presence-ke
 run record issue --help | contains -- "--for-approval \[FILE\]"
 run actor revoke --help | contains -- "--show-fields"
 run approval give --help | contains -- "--presence-key"
+run approval decline --help | contains -- "--as KEY"
 run approval list --help | contains -- "--mine"
 run approval submit --help | contains "approval files"
 run delegation grant --help | contains -- "--approvals-without-presence"

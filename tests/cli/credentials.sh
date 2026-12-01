@@ -167,6 +167,17 @@ run credential verify diploma.jwt --offline --evidence evidence.cbor --did-docum
     --status-list list.jwt --json | json 'd["verified"]' | contains -x True
 expect_exit 1 credential verify diploma.jwt --offline
 run credential verify again.jwt --offline --evidence evidence.cbor --json | json 'd["verified"]' | contains -x True
+expect_exit 3 credential verify diploma.jwt --offline --evidence evidence.cbor --min-witnesses 1
+contains "0 trusted witness cosignatures, 1 required" out.txt || fail "min-witnesses"
+expect_exit 3 credential verify diploma.jwt --offline --evidence evidence.cbor --min-timestamps 1
+contains "0 trusted time-stamp authorities, 1 required" out.txt || fail "min-timestamps"
+expect_exit 2 credential verify diploma.jwt --offline --evidence evidence.cbor \
+    --distrust classical@2020-01-01
+expect_exit 1 credential verify diploma.jwt --offline --evidence evidence.cbor --distrust ed25519
+run credential verify --help | contains -- "--witness-vkey"
+run credential verify --help | contains -- "--trust-node"
+run credential verify --help | contains -- "--distrust"
+run credential verify --help | contains -- "--range-context"
 
 # --- Lies are found out ----------------------------------------------------------------
 forge() { # FILE PYTHON-EXPRESSION-ON-d: the payload changed, the signature kept

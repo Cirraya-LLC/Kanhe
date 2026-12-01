@@ -48,15 +48,17 @@ load_trust_nodes(const std::filesystem::path& ledger_directory) {
         return std::unexpected(bytes.error());
     }
     const auto document = json::parse(bytes->begin(), bytes->end(), nullptr, false);
-    if (document.is_discarded() || !document.is_object() || document.value("version", 0) != 1 ||
-        !document.contains("nodes") || !document["nodes"].is_array()) {
+    if (document.is_discarded() || !document.is_object() || !document.contains("version") ||
+        !document["version"].is_number_unsigned() ||
+        document["version"].get<std::uint64_t>() != 1 || !document.contains("nodes") ||
+        !document["nodes"].is_array()) {
         return fail(Errc::malformed, "the trust nodes file is malformed");
     }
     std::vector<TrustNodeEntry> nodes;
     for (const auto& n : document["nodes"]) {
-        if (!n.is_object() || !n.value("name", json()).is_string() ||
-            !n.value("ledger_id", json()).is_string() || !n.value("url", json()).is_string() ||
-            !n.value("added", json()).is_number_unsigned()) {
+        if (!n.is_object() || !n.contains("name") || !n["name"].is_string() ||
+            !n.contains("ledger_id") || !n["ledger_id"].is_string() || !n.contains("url") ||
+            !n["url"].is_string() || !n.contains("added") || !n["added"].is_number_unsigned()) {
             return fail(Errc::malformed, "the trust nodes file is malformed");
         }
         const auto id_bytes = from_hex(n["ledger_id"].get<std::string>());
@@ -65,8 +67,12 @@ load_trust_nodes(const std::filesystem::path& ledger_directory) {
         if (!id) {
             return fail(Errc::malformed, "the trust nodes file is malformed");
         }
-        nodes.push_back({n["name"].get<std::string>(), *id, n["url"].get<std::string>(),
-                         n["added"].get<protocol::Timestamp>()});
+        const std::string url = n["url"].get<std::string>();
+        if (url.size() > 2048 || !Url::parse(url)) {
+            return fail(Errc::malformed, "the trust nodes file is malformed");
+        }
+        nodes.push_back(
+            {n["name"].get<std::string>(), *id, url, n["added"].get<protocol::Timestamp>()});
     }
     // As saving keeps it: at most 16, names and ledgers unique.
     std::set<std::string> names;
@@ -122,7 +128,7 @@ bool valid_archive_link(std::string_view url, const protocol::Id& ledger) {
     const std::size_t host = url.find("://") + 3;
     return web && url.size() <= 2048 && url.ends_with(suffix) &&
            url.size() > host + suffix.size() &&
-           url.find_first_of("?# \t\r\n") == std::string_view::npos;
+           url.find_first_of("?# \t\r\n") == std::string_view::npos && Url::parse(url).has_value();
 }
 
 Result<std::vector<ArchiveLink>> load_archive_links(const std::filesystem::path& ledger_directory) {
@@ -134,20 +140,24 @@ Result<std::vector<ArchiveLink>> load_archive_links(const std::filesystem::path&
         return std::unexpected(bytes.error());
     }
     const auto document = json::parse(bytes->begin(), bytes->end(), nullptr, false);
-    if (document.is_discarded() || !document.is_object() || document.value("version", 0) != 1 ||
-        !document.contains("archives") || !document["archives"].is_array() ||
-        document["archives"].size() > max_archive_links) {
+    if (document.is_discarded() || !document.is_object() || !document.contains("version") ||
+        !document["version"].is_number_unsigned() ||
+        document["version"].get<std::uint64_t>() != 1 || !document.contains("archives") ||
+        !document["archives"].is_array() || document["archives"].size() > max_archive_links) {
         return fail(Errc::malformed, "the archives file is malformed");
     }
     std::vector<ArchiveLink> archives;
     std::set<std::string> seen;
     for (const auto& a : document["archives"]) {
-        if (!a.is_object() || !a.value("url", json()).is_string() ||
-            !a.value("added", json()).is_number_unsigned() ||
-            !seen.insert(a["url"].get<std::string>()).second) {
+        if (!a.is_object() || !a.contains("url") || !a["url"].is_string() || !a.contains("added") ||
+            !a["added"].is_number_unsigned()) {
             return fail(Errc::malformed, "the archives file is malformed");
         }
-        archives.push_back({a["url"].get<std::string>(), a["added"].get<protocol::Timestamp>()});
+        const std::string url = a["url"].get<std::string>();
+        if (url.size() > 2048 || !Url::parse(url) || !seen.insert(url).second) {
+            return fail(Errc::malformed, "the archives file is malformed");
+        }
+        archives.push_back({url, a["added"].get<protocol::Timestamp>()});
     }
     return archives;
 }

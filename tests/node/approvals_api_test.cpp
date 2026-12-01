@@ -16,6 +16,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <future>
 #include <memory>
@@ -82,9 +83,9 @@ public:
         server_.stop();
         thread_.join();
     }
-    [[nodiscard]] node::Client client(const std::string& token) const {
+    [[nodiscard]] node::Client client(std::optional<std::string> token = std::nullopt) const {
         node::ClientOptions o;
-        o.bearer_token = token;
+        o.bearer_token = std::move(token);
         o.timeout = std::chrono::seconds(15);
         return node::Client(*node::Url::parse("http://127.0.0.1:" + std::to_string(server_.port())),
                             o);
@@ -258,11 +259,12 @@ struct Office {
         return signed_approval->encoded;
     }
 
-    std::unique_ptr<node::LedgerApi> api() {
+    std::unique_ptr<node::LedgerApi> api(bool public_read = false) {
         node::ApiOptions o;
         o.directory = dir;
         o.log_keys = {log_key};
         o.clock = &clock;
+        o.public_read = public_read;
         auto opened = node::LedgerApi::open(o, provider());
         REQUIRE(opened);
         return std::move(*opened);
@@ -633,4 +635,222 @@ TEST_CASE("a long poll of the held statements ends once one is held, and they ou
     CHECK(list["approvals"][0]["approvals"][0]["approver"]["name"] == "Lee Ka Yan");
     CHECK(post(staff, "/v1/approvals/" + id, office.approve(office.ho, statement.id)).status ==
           201);
+}
+
+TEST_CASE("held statements stay behind a token when public reads are on",
+          "[node][approvals][security]") {
+    Office office;
+    const auto api = office.api(true);
+    const Running running(*api);
+    const auto staff = running.client(office.staff);
+    const auto reader = running.client(office.reader);
+    const auto anonymous = running.client();
+    const auto wrong = running.client("not-a-token");
+
+    std::vector<protocol::RecordField> fields{
+        {"secret", office.entropy.bytes<16>(), cbor::Value::text("draft")}};
+    auto commitment = protocol::commit_fields(provider(), crypto::HashAlg::sha256, fields);
+    REQUIRE(commitment);
+    const auto statement =
+        office.sign(office.clerk.key, office.clerk.id, office.clerk_delegation,
+                    protocol::RecordRegisterBody{
+                        document_type,
+                        Bytes(commitment->root.bytes().begin(), commitment->root.bytes().end()),
+                        commitment->leaves.size(),
+                        {},
+                        std::nullopt,
+                        std::nullopt,
+                        {}});
+    const std::string id = hex_id(statement.id);
+    REQUIRE(hold(staff, hold_request(statement, commitment->fields)).status == 202);
+
+    // Public routes open under --public-read, but held statements and their
+    // fields still require a token.
+    CHECK(get(anonymous, "/v1/status").status == 200);
+    CHECK(get(anonymous, "/v1/approvals").status == 401);
+    CHECK(get(anonymous, "/v1/approvals?state=all").status == 401);
+    CHECK(get(anonymous, "/v1/approvals/" + id).status == 401);
+    CHECK(get(wrong, "/v1/approvals").status == 401);
+    CHECK(get(wrong, "/v1/approvals/" + id).status == 401);
+    CHECK(get(reader, "/v1/approvals").status == 200);
+    CHECK(get(reader, "/v1/approvals/" + id).status == 200);
+}
+
+TEST_CASE("an open held statement that already has its approvals is registered by the sweep",
+          "[node][approvals]") {
+    Office office;
+    const auto statement = office.record(office.clerk, office.clerk_delegation);
+    const std::string id = hex_id(statement.id);
+
+    // Simulate a server that wrote the completing approval to disk in held/
+    // and stopped before its writer registered the statement on the ledger.
+    {
+        auto fs = ledger::PosixFileSystem::open_directory(office.dir);
+        REQUIRE(fs);
+        auto l = ledger::Ledger::open(*fs, office.clock, provider());
+        REQUIRE(l);
+        const node::ApprovalDesk desk(office.dir);
+        node::HeldStatement candidate;
+        candidate.statement = statement.encoded;
+        l->read_state([&](const protocol::LedgerState& s) {
+            auto held = desk.hold(provider(), s, candidate, office.clock.now());
+            REQUIRE(held);
+            CHECK(held->verdict == node::HeldProgress::Verdict::waiting);
+            REQUIRE(node::apply_held_changes(office.dir, held->changes));
+
+            auto first =
+                desk.approve(provider(), s, statement.id, office.approve(office.chan, statement.id),
+                             office.clock.now());
+            REQUIRE(first);
+            CHECK(first->verdict == node::HeldProgress::Verdict::waiting);
+            REQUIRE(node::apply_held_changes(office.dir, first->changes));
+
+            auto second =
+                desk.approve(provider(), s, statement.id, office.approve(office.lee, statement.id),
+                             office.clock.now());
+            REQUIRE(second);
+            CHECK(second->verdict == node::HeldProgress::Verdict::ready);
+            REQUIRE(node::apply_held_changes(office.dir, second->changes));
+        });
+    }
+    CHECK(node::held_count(office.dir) == 1);
+
+    const auto api = office.api();
+    const Running running(*api);
+    const auto reader = running.client(office.reader);
+
+    REQUIRE(eventually([&] {
+        const auto s = listed(reader, id);
+        return s && (*s)["state"] == "registered";
+    }));
+    CHECK(node::held_count(office.dir) == 0);
+    CHECK(node::done_count(office.dir) == 1);
+    const auto finished = listed(reader, id);
+    REQUIRE(finished);
+    const auto entry_bytes = api->ledger().entry((*finished)["index"].get<std::uint64_t>());
+    REQUIRE(entry_bytes);
+    const auto entry = protocol::decode_log_entry(*entry_bytes);
+    REQUIRE(entry);
+    CHECK(entry->approvals.size() == 2);
+}
+
+TEST_CASE("an approver may decline over HTTP with a signed decline, and still approve later",
+          "[node][approvals]") {
+    Office office;
+    const auto api = office.api();
+    const Running running(*api);
+    const auto staff = running.client(office.staff);
+    const auto reader = running.client(office.reader);
+    const auto statement = office.record(office.clerk, office.clerk_delegation);
+    const std::string id = hex_id(statement.id);
+    REQUIRE(hold(staff, hold_request(statement)).status == 202);
+
+    auto signed_decline = [&](const Person& who, const KeyPair* signing = nullptr,
+                              std::optional<protocol::Id> ledger_override = std::nullopt) {
+        const KeyPair& with = signing != nullptr ? *signing : who.key;
+        auto d = node::sign_decline(with, provider(), crypto::HashAlg::sha256,
+                                    ledger_override.value_or(office.id), statement.id, who.id);
+        REQUIRE(d);
+        return std::move(*d);
+    };
+
+    // Needs submit scope, the approver's own key, the right ledger, and an
+    // approver named by a rule who is neither the signer nor already approved.
+    CHECK(post(reader, "/v1/approvals/" + id + "/decline", signed_decline(office.lee)).status ==
+          403);
+    CHECK(
+        post(staff, "/v1/approvals/" + id + "/decline", signed_decline(office.lee, &office.ho.key))
+            .status == 422);
+    CHECK(post(staff, "/v1/approvals/" + id + "/decline",
+               signed_decline(office.lee, nullptr, statement.id))
+              .status == 409);
+    CHECK(post(staff, "/v1/approvals/" + id + "/decline", signed_decline(office.clerk)).status ==
+          409);
+    CHECK(post(staff, "/v1/approvals/" + id + "/decline", signed_decline(office.pat)).status ==
+          409);
+
+    const auto declined =
+        post(staff, "/v1/approvals/" + id + "/decline", signed_decline(office.lee));
+    REQUIRE(declined.status == 200);
+    CHECK(body_json(declined)["declined"] == true);
+    const auto shown = listed(staff, id);
+    REQUIRE(shown);
+    REQUIRE((*shown)["declines"].size() == 1);
+    CHECK((*shown)["declines"][0]["approver"]["name"] == "Lee Ka Yan");
+
+    REQUIRE(post(staff, "/v1/approvals/" + id, office.approve(office.chan, statement.id)).status ==
+            202);
+    CHECK(post(staff, "/v1/approvals/" + id + "/decline", signed_decline(office.chan)).status ==
+          409);
+
+    // Approving after declining clears the decline and registers the statement.
+    const auto completed =
+        post(staff, "/v1/approvals/" + id, office.approve(office.lee, statement.id));
+    REQUIRE(completed.status == 201);
+    REQUIRE(eventually([&] {
+        const auto item = listed(staff, id);
+        return item && (*item)["state"] == "registered";
+    }));
+    const auto finished = listed(staff, id);
+    REQUIRE(finished);
+    CHECK((*finished)["declines"].empty());
+}
+
+TEST_CASE("pruning finished held statements drops old ones and caps the rest by end time",
+          "[node][approvals]") {
+    const auto dir = fresh_directory();
+    const auto done_dir = dir / "approvals" / "done";
+    std::filesystem::create_directories(done_dir);
+
+    auto id_for = [](std::size_t n) {
+        Bytes raw(32, 0);
+        raw[30] = static_cast<std::uint8_t>((n >> 8U) & 0xffU);
+        raw[31] = static_cast<std::uint8_t>(n & 0xffU);
+        auto parsed = protocol::Id::from_bytes(raw);
+        REQUIRE(parsed);
+        return *parsed;
+    };
+    auto write_done = [&](std::size_t n, protocol::Timestamp ended_at) {
+        node::HeldStatement held;
+        held.state = node::HeldState::withdrawn;
+        held.held_at = ended_at;
+        held.statement = Bytes{0x01};
+        held.ended_at = ended_at;
+        const auto encoded = node::encode_held_statement(held);
+        REQUIRE(encoded);
+        const auto id = id_for(n);
+        std::ofstream out(done_dir / (hex_id(id) + ".cbor"), std::ios::binary);
+        REQUIRE(out);
+        out.write(reinterpret_cast<const char*>(encoded->data()),
+                  static_cast<std::streamsize>(encoded->size()));
+        REQUIRE(out);
+    };
+
+    const protocol::Timestamp now = t0 + 40 * day;
+    // Two expired (>30d), plus max_done_statements + 3 recent entries with
+    // ascending ended_at.
+    write_done(0, t0);
+    write_done(1, t0 + 5 * day);
+    const std::size_t recent = node::max_done_statements + 3;
+    for (std::size_t i = 0; i < recent; ++i) {
+        write_done(10 + i, now - 10 * day + static_cast<protocol::Timestamp>(i) * 1000);
+    }
+    CHECK(node::done_count(dir) == recent + 2);
+    CHECK(node::held_file_names(dir, false).empty());
+    CHECK(node::held_file_names(dir, true).size() == recent + 2);
+
+    const node::ApprovalDesk desk(dir);
+    const auto changes = desk.prune_done(now);
+    CHECK(changes.size() == 5);
+    REQUIRE(node::apply_held_changes(dir, changes));
+    CHECK(node::done_count(dir) == node::max_done_statements);
+    // Both >30d entries and the three oldest recent entries (10, 11, 12) were evicted.
+    CHECK_FALSE(node::held_statement(dir, id_for(0), true));
+    CHECK_FALSE(node::held_statement(dir, id_for(1), true));
+    CHECK_FALSE(node::held_statement(dir, id_for(10), true));
+    CHECK_FALSE(node::held_statement(dir, id_for(11), true));
+    CHECK_FALSE(node::held_statement(dir, id_for(12), true));
+    CHECK(node::held_statement(dir, id_for(13), true).has_value());
+    CHECK(node::held_statement(dir, id_for(10 + recent - 1), true).has_value());
+    std::filesystem::remove_all(dir);
 }

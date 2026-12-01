@@ -1216,6 +1216,13 @@ private:
                 if (!send && !out_path) {
                     throw ToolError{"with 'send' false, give 'out' to keep the consent's evidence"};
                 }
+                std::optional<std::filesystem::path> out_file;
+                if (out_path) {
+                    out_file = in_files(*out_path);
+                    if (std::filesystem::exists(*out_file)) {
+                        throw ToolError{"'" + *out_path + "' exists already: name a new file"};
+                    }
+                }
                 ConsentOptions options;
                 options.days = optional_number(arguments, "days", 1, 30).value_or(7);
                 options.reference = optional_text(arguments, "reference");
@@ -1223,8 +1230,8 @@ private:
                 HeldTerms terms = held_call_terms(session, home, call, std::nullopt);
                 const GivenConsent given =
                     give_consent(session, *key_, terms.consent, options, args_);
-                if (out_path) {
-                    write_file(in_files(*out_path), given.bundle, false);
+                if (out_file) {
+                    write_file(*out_file, given.bundle, false);
                 }
                 json out = plain(consent_json(given.record, terms.consent, terms.arguments));
                 if (send) {
@@ -1421,7 +1428,7 @@ private:
                 const protocol::Id id = client::held_id(session, text_arg(arguments, "statement"));
                 const client::ApprovalReview review =
                     client::review_approval(session, client::fetch_held(session, id), true);
-                return client::review_json(session, review);
+                return client::review_json(session, review, false);
             });
 
         add("kanhe_verify_evidence",

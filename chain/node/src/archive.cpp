@@ -807,10 +807,30 @@ PublishedRefresh ArchivedLedger::Impl::refresh_published(const Client& server,
     const std::filesystem::path folder = directory / published_folder;
     std::error_code ec;
     std::filesystem::create_directories(folder, ec);
+    std::map<std::string, std::size_t, std::less<>> sizes;
+    std::size_t kept_bytes = 0;
+    for (const auto& [token, k] : kept) {
+        (void)k;
+        std::error_code size_ec;
+        const auto existing_size = std::filesystem::file_size(folder / (token + ".cbor"), size_ec);
+        if (!size_ec) {
+            const auto sz = static_cast<std::size_t>(existing_size);
+            sizes.emplace(token, sz);
+            kept_bytes += sz;
+        }
+    }
+    const auto deadline = std::chrono::steady_clock::now() + max_published_refresh_pass;
+    std::size_t consecutive_errors = 0;
     bool whole = true;
     bool wrote = false;
     for (const PublishedListing& l : *listing) {
         if (stop != nullptr && stop->load()) {
+            whole = false;
+            break;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            problem("refreshing the published records reached its 60 s pass limit; continuing "
+                    "next sync");
             whole = false;
             break;
         }
@@ -832,19 +852,26 @@ PublishedRefresh ArchivedLedger::Impl::refresh_published(const Client& server,
         auto fetched = server.request("GET", "/c/" + l.token);
         if (!fetched) {
             problem(std::format("fetching {}: {}", l.token, fetched.error().detail));
-            if (fetched.error().code == Errc::unavailable) {
+            if (fetched.error().code == Errc::unavailable ||
+                ++consecutive_errors >= max_consecutive_published_errors) {
                 whole = false;
                 break;
             }
             continue;
         }
         if (fetched->status == 404) {
+            consecutive_errors = 0;
             continue; // taken down since it was listed
         }
         if (fetched->status != 200) {
             problem(std::format("fetching {}: status {}", l.token, fetched->status));
+            if (++consecutive_errors >= max_consecutive_published_errors) {
+                whole = false;
+                break;
+            }
             continue;
         }
+        consecutive_errors = 0;
         ++out.fetched;
         protocol::VerifyOptions verify;
         verify.expected_ledger = member;
@@ -877,12 +904,24 @@ PublishedRefresh ArchivedLedger::Impl::refresh_published(const Client& server,
                 continue;
             }
         }
+        const auto size_it = sizes.find(l.token);
+        const std::size_t old_bytes = size_it == sizes.end() ? 0 : size_it->second;
+        const std::size_t new_bytes = fetched->body.size();
+        if (new_bytes > max_archived_published_bytes ||
+            kept_bytes - old_bytes > max_archived_published_bytes - new_bytes) {
+            problem("published records exceed this archive's 1 GiB limit: " + l.token +
+                    " not kept");
+            whole = false;
+            break;
+        }
         if (auto s = detail::write_file(folder / (l.token + ".cbor"), fetched->body, false, false);
             !s) {
             problem(std::format("keeping {}: {}", l.token, s.error().detail));
             continue;
         }
         wrote = true;
+        kept_bytes = kept_bytes - old_bytes + new_bytes;
+        sizes[l.token] = new_bytes;
         kept[l.token] = KeptBundle{l.token, l.record, size, report->checkpoint.timestamp};
         ++out.kept;
     }
@@ -977,42 +1016,50 @@ Result<std::pair<std::unique_ptr<ArchivedLedger>, ArchiveSyncReport>>
 ArchivedLedger::create(const std::filesystem::path& ledger, const protocol::Id& member,
                        const ArchiveSource& source, ledger::Clock& clock,
                        const crypto::Provider& provider) {
-    const std::filesystem::path root = archive_root(ledger);
-    const std::filesystem::path directory = archive_path(ledger, member);
-    std::error_code ec;
-    if (std::filesystem::exists(directory / state_file, ec)) {
-        return fail(Errc::rejected, "that ledger is archived here already");
-    }
     auto url = Url::parse(source.url);
     if (!url) {
         return fail(Errc::invalid_argument, "the source is the member's server: http(s)://HOST");
     }
+    const std::filesystem::path root = archive_root(ledger);
+    const std::filesystem::path directory = archive_path(ledger, member);
+    std::error_code ec;
     std::filesystem::create_directories(root, ec);
     std::filesystem::permissions(root, std::filesystem::perms::owner_all,
                                  std::filesystem::perm_options::replace, ec);
-    // A half-made archive (an add that stopped) is begun again.
-    std::filesystem::remove_all(directory, ec);
+    ec.clear();
     std::filesystem::create_directories(directory, ec);
     if (ec) {
         return fail(Errc::unavailable, "cannot create the archive's directory");
     }
     std::filesystem::permissions(directory, std::filesystem::perms::owner_all,
                                  std::filesystem::perm_options::replace, ec);
-    // Nothing is left behind unless it all works.
+    auto lock = ledger::DirectoryLock::acquire(directory);
+    if (!lock) {
+        return std::unexpected(lock.error());
+    }
+    if (std::filesystem::exists(directory / state_file, ec)) {
+        return fail(Errc::rejected, "that ledger is archived here already");
+    }
+    // A half-made archive (an add that stopped) is begun again, keeping the
+    // lock file's inode in place.
+    for (const auto& entry : std::filesystem::directory_iterator(directory, ec)) {
+        if (entry.path().filename() != "lock") {
+            std::filesystem::remove_all(entry.path(), ec);
+        }
+    }
+    ec.clear();
+    // Nothing is left behind if the first sync fails, cleaned up while `lock`
+    // is still held.
     struct Cleanup {
         std::filesystem::path directory;
-        bool keep = false;
+        bool active = true;
         ~Cleanup() {
-            if (!keep) {
+            if (active) {
                 std::error_code e;
                 std::filesystem::remove_all(directory, e);
             }
         }
     } cleanup{directory};
-    auto lock = ledger::DirectoryLock::acquire(directory);
-    if (!lock) {
-        return std::unexpected(lock.error());
-    }
     if (auto s = detail::write_file(directory / token_file, as_bytes(source.token + "\n"), true);
         !s) {
         return std::unexpected(s.error());
@@ -1052,7 +1099,7 @@ ArchivedLedger::create(const std::filesystem::path& ledger, const protocol::Id& 
     if (auto s = save_archive_state(directory, state); !s) {
         return std::unexpected(s.error());
     }
-    cleanup.keep = true;
+    cleanup.active = false;
     return std::pair{std::unique_ptr<ArchivedLedger>(new ArchivedLedger(std::move(impl))),
                      std::move(report)};
 }
@@ -1604,12 +1651,22 @@ archive_backup_files(const std::filesystem::path& ledger, ledger::Clock& clock,
     if (members.empty()) {
         return out;
     }
+    std::size_t total_bytes = 0;
     auto add = [&](const std::filesystem::path& file, const std::string& relative) -> Status {
+        std::error_code size_ec;
+        const auto on_disk = std::filesystem::file_size(file, size_ec);
+        if (!size_ec && on_disk > max_archive_backup_bytes - total_bytes) {
+            return fail(Errc::limit_exceeded, "archived ledgers exceed the 512 MiB backup limit");
+        }
         auto bytes = detail::read_file(file);
         if (!bytes) {
             return bytes.error().code == Errc::not_found ? Status{}
                                                          : Status(std::unexpected(bytes.error()));
         }
+        if (bytes->size() > max_archive_backup_bytes - total_bytes) {
+            return fail(Errc::limit_exceeded, "archived ledgers exceed the 512 MiB backup limit");
+        }
+        total_bytes += bytes->size();
         out.emplace_back(relative, std::move(*bytes));
         return {};
     };
@@ -1652,6 +1709,22 @@ archive_backup_files(const std::filesystem::path& ledger, ledger::Clock& clock,
         std::string whole;
         if (!std::filesystem::exists(directory / "statements", ec)) {
             // Restored and not opened since: its copy as it came.
+            std::uintmax_t pieces_size = 0;
+            for (std::size_t n = 0;; ++n) {
+                std::error_code piece_ec;
+                const auto p = backup_piece_path(directory, n);
+                if (!std::filesystem::exists(p, piece_ec)) {
+                    break;
+                }
+                const auto sz = std::filesystem::file_size(p, piece_ec);
+                if (!piece_ec) {
+                    pieces_size += sz;
+                    if (pieces_size > max_archive_backup_bytes - total_bytes) {
+                        return fail(Errc::limit_exceeded,
+                                    "archived ledgers exceed the 512 MiB backup limit");
+                    }
+                }
+            }
             auto joined = joined_backup(directory);
             if (!joined) {
                 continue;
@@ -1674,6 +1747,10 @@ archive_backup_files(const std::filesystem::path& ledger, ledger::Clock& clock,
             }
             whole = std::move(stream).str();
         }
+        if (whole.size() > max_archive_backup_bytes - total_bytes) {
+            return fail(Errc::limit_exceeded, "archived ledgers exceed the 512 MiB backup limit");
+        }
+        total_bytes += whole.size();
         for (std::size_t at = 0, n = 0; at < whole.size(); at += backup_piece, ++n) {
             const std::size_t length = std::min(backup_piece, whole.size() - at);
             out.emplace_back(base + std::string(backup_file) + std::to_string(n),

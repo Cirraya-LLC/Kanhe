@@ -328,3 +328,62 @@ TEST_CASE("a relay reads a mailbox fetch signed with a post-quantum log key", "[
         CHECK(kanhe::client::verify_relay_fetcher(provider(), *fetcher, log->public_key()));
     }
 }
+
+TEST_CASE("side-log indices select only the target checkpoint's attestations across reopen and "
+          "refresh",
+          "[ledger][renewal]") {
+    Archive a;
+    auto fs = ledger::PosixFileSystem::open_directory(a.dir);
+    REQUIRE(fs);
+    auto reader = ledger::Ledger::open(*fs, a.clock, provider());
+    REQUIRE(reader);
+    CHECK_FALSE(reader->renewal(a.exported, a.unattested));
+
+    const KeyPair second_witness = key("second renewal witness");
+    {
+        auto writer_fs = ledger::PosixFileSystem::open_directory(a.dir);
+        REQUIRE(writer_fs);
+        auto writer = ledger::Ledger::open(*writer_fs, a.clock, provider());
+        REQUIRE(writer);
+        std::optional<protocol::Checkpoint> mid_cp;
+        const auto checkpoints = writer->checkpoints(0, writer->checkpoint_count());
+        REQUIRE(checkpoints);
+        for (const auto& cp : *checkpoints) {
+            if (cp.checkpoint.tree_size == a.unattested) {
+                mid_cp = cp.checkpoint;
+            }
+        }
+        REQUIRE(mid_cp);
+        const auto cosig =
+            protocol::cosign_checkpoint(second_witness, provider(), *mid_cp, a.witnessed_at - 30);
+        REQUIRE(cosig);
+        REQUIRE(writer->add_cosignature(cosig->encoded, second_witness.public_key()));
+    }
+
+    // Refresh updates the in-memory attestation indices and witness list.
+    REQUIRE(reader->refresh(*fs, false));
+    const auto witnesses = reader->cosignature_witnesses();
+    REQUIRE(witnesses);
+    CHECK(witnesses->size() == 2);
+
+    const auto mid_renewal = reader->renewal(a.exported, a.unattested);
+    REQUIRE(mid_renewal);
+    CHECK(size_of(*mid_renewal) == a.unattested);
+    REQUIRE(mid_renewal->cosignatures.size() == 1);
+    CHECK(protocol::parse_cosignature(mid_renewal->cosignatures[0])->witness_time ==
+          std::optional<std::uint64_t>(a.witnessed_at - 30));
+
+    const auto latest_renewal = reader->renewal(a.exported, a.latest);
+    REQUIRE(latest_renewal);
+    CHECK(size_of(*latest_renewal) == a.latest);
+    REQUIRE(latest_renewal->cosignatures.size() == 1);
+    CHECK(protocol::parse_cosignature(latest_renewal->cosignatures[0])->witness_time ==
+          std::optional<std::uint64_t>(a.witnessed_at));
+
+    // Reopening from disk rebuilds the same attestation indices.
+    auto reopened = ledger::Ledger::open(*fs, a.clock, provider());
+    REQUIRE(reopened);
+    const auto reopened_mid = reopened->renewal(a.exported, a.unattested);
+    REQUIRE(reopened_mid);
+    CHECK(reopened_mid->cosignatures == mid_renewal->cosignatures);
+}

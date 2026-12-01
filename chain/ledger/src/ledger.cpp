@@ -368,6 +368,72 @@ struct Ledger::Impl {
     /// (witness, checkpoint) of every stored cosignature, built on first
     /// use: adding one need not read them all again. The writer's only.
     std::optional<std::set<Bytes>> cosigned;
+    /// Side-log record indices by checkpoint tree_size, and the distinct
+    /// witness keys seen, guarded by `log_mutex`: `renewal` reads only the
+    /// records for its target size, and `sync_replica` learns the known
+    /// witnesses without decoding the whole cosignature log.
+    std::map<std::uint64_t, std::vector<std::uint64_t>> cosignatures_by_size;
+    std::uint64_t indexed_cosignatures = 0;
+    std::optional<Error> cosignature_index_error;
+    std::vector<crypto::PublicKey> witness_keys;
+    std::map<std::uint64_t, std::vector<std::uint64_t>> timestamps_by_size;
+    std::uint64_t indexed_timestamps = 0;
+    std::optional<Error> timestamp_index_error;
+    std::map<std::uint64_t, std::vector<std::uint64_t>> network_cosignatures_by_size;
+    std::uint64_t indexed_network_cosignatures = 0;
+    std::optional<Error> network_cosignature_index_error;
+
+    void index_attestations() {
+        for (; indexed_cosignatures < cosignatures.count() && !cosignature_index_error;
+             ++indexed_cosignatures) {
+            auto bytes = cosignatures.read(indexed_cosignatures);
+            if (!bytes) {
+                cosignature_index_error = bytes.error();
+                break;
+            }
+            auto stored = decode_stored_cosignature(*bytes);
+            if (!stored) {
+                cosignature_index_error = stored.error();
+                break;
+            }
+            cosignatures_by_size[stored->cosignature.checkpoint.tree_size].push_back(
+                indexed_cosignatures);
+            if (!std::ranges::contains(witness_keys, stored->witness)) {
+                witness_keys.push_back(std::move(stored->witness));
+            }
+        }
+        for (; indexed_timestamps < timestamps.count() && !timestamp_index_error;
+             ++indexed_timestamps) {
+            auto bytes = timestamps.read(indexed_timestamps);
+            if (!bytes) {
+                timestamp_index_error = bytes.error();
+                break;
+            }
+            auto stored = decode_stored_timestamp(*bytes);
+            if (!stored) {
+                timestamp_index_error = stored.error();
+                break;
+            }
+            timestamps_by_size[stored->checkpoint.checkpoint.tree_size].push_back(
+                indexed_timestamps);
+        }
+        for (; indexed_network_cosignatures < network_cosignatures.count() &&
+               !network_cosignature_index_error;
+             ++indexed_network_cosignatures) {
+            auto bytes = network_cosignatures.read(indexed_network_cosignatures);
+            if (!bytes) {
+                network_cosignature_index_error = bytes.error();
+                break;
+            }
+            auto stored = decode_stored_network_cosignature(*provider, *bytes);
+            if (!stored) {
+                network_cosignature_index_error = stored.error();
+                break;
+            }
+            network_cosignatures_by_size[stored->checkpoint.checkpoint.tree_size].push_back(
+                indexed_network_cosignatures);
+        }
+    }
     /// Stored checkpoints checked against the log: a refresh that failed
     /// after reading new ones checks them next time.
     std::uint64_t checked_checkpoints = 0;
@@ -1450,6 +1516,7 @@ Result<Ledger> Ledger::open(FileSystem& fs, Clock& clock, const crypto::Provider
         }
         impl->adopt_checkpoint(std::move(*latest));
     }
+    impl->index_attestations();
     return Ledger(std::move(impl));
 }
 
@@ -1942,6 +2009,7 @@ Result<RefreshReport> Ledger::refresh(FileSystem& fs, bool recover) {
         return std::unexpected(network_cosignatures.error());
     }
     report.network_cosignatures = *network_cosignatures;
+    impl_->index_attestations();
     const std::uint64_t old_size = impl_->log.count();
     auto added = impl_->log.refresh(fs, statements_file, recover);
     if (!added) {
@@ -2221,6 +2289,14 @@ Result<std::vector<StoredCosignature>> Ledger::cosignatures(std::uint64_t start,
     return read_cosignatures(impl_->cosignatures, start, start + std::min(count, max_page));
 }
 
+Result<std::vector<crypto::PublicKey>> Ledger::cosignature_witnesses() const {
+    const std::shared_lock lock(impl_->log_mutex);
+    if (impl_->cosignature_index_error) {
+        return std::unexpected(*impl_->cosignature_index_error);
+    }
+    return impl_->witness_keys;
+}
+
 Status Ledger::add_cosignature(ByteView encoded, const crypto::PublicKey& witness) {
     impl_->drain(); // pipelined batches first
     if (std::ranges::any_of(impl_->state.log_keys(),
@@ -2297,7 +2373,15 @@ Status Ledger::add_cosignature(ByteView encoded, const crypto::PublicKey& witnes
         return std::unexpected(pending.error());
     }
     const std::unique_lock lock(impl_->log_mutex);
+    const std::uint64_t at = impl_->cosignatures.count();
     impl_->cosignatures.publish(*pending);
+    if (!impl_->cosignature_index_error && impl_->indexed_cosignatures == at) {
+        impl_->cosignatures_by_size[cosignature->checkpoint.tree_size].push_back(at);
+        if (!std::ranges::contains(impl_->witness_keys, witness)) {
+            impl_->witness_keys.push_back(witness);
+        }
+        impl_->indexed_cosignatures = at + 1;
+    }
     impl_->cosigned->insert(key);
     return {};
 }
@@ -2394,7 +2478,12 @@ Status Ledger::add_timestamp(ByteView token, std::uint64_t size) {
         return std::unexpected(pending.error());
     }
     const std::unique_lock lock(impl_->log_mutex);
+    const std::uint64_t at = impl_->timestamps.count();
     impl_->timestamps.publish(*pending);
+    if (!impl_->timestamp_index_error && impl_->indexed_timestamps == at) {
+        impl_->timestamps_by_size[size].push_back(at);
+        impl_->indexed_timestamps = at + 1;
+    }
     return {};
 }
 
@@ -2470,7 +2559,12 @@ Status Ledger::add_network_cosignature(const protocol::network::VerifierKey& wit
         return std::unexpected(pending.error());
     }
     const std::unique_lock lock(impl_->log_mutex);
+    const std::uint64_t at = impl_->network_cosignatures.count();
     impl_->network_cosignatures.publish(*pending);
+    if (!impl_->network_cosignature_index_error && impl_->indexed_network_cosignatures == at) {
+        impl_->network_cosignatures_by_size[size].push_back(at);
+        impl_->indexed_network_cosignatures = at + 1;
+    }
     return {};
 }
 
@@ -2974,20 +3068,29 @@ Result<protocol::Renewal> Ledger::renewal(std::uint64_t from,
     if (size && from > *size) {
         return fail(Errc::invalid_argument, "the size to renew from is above the renewal's size");
     }
-    // The rotations from the state, the rest from the log and what is kept
-    // beside it: one consistent view of both.
-    const std::shared_lock state_lock(impl_->state_mutex);
-    const std::shared_lock log_lock(impl_->log_mutex);
-    if (!impl_->latest_checkpoint) {
-        return fail(Errc::not_found, "the ledger has no checkpoint yet");
+    // Copy the organization's rotation indices and latest checkpoint size
+    // under `state_mutex` + `log_mutex`, then release `state_mutex` before
+    // doing any log reads or Merkle proof computation.
+    std::vector<std::uint64_t> rotations;
+    std::uint64_t latest = 0;
+    {
+        const std::shared_lock state_lock(impl_->state_mutex);
+        const std::shared_lock log_lock(impl_->log_mutex);
+        if (!impl_->latest_checkpoint) {
+            return fail(Errc::not_found, "the ledger has no checkpoint yet");
+        }
+        latest = impl_->latest_checkpoint->checkpoint.tree_size;
+        if (const protocol::ActorState* organization = impl_->state.actor(id())) {
+            rotations = organization->rotations;
+        }
     }
-    const std::uint64_t latest = impl_->latest_checkpoint->checkpoint.tree_size;
     if (!size && latest < from) {
         return fail(Errc::not_found,
                     "the ledger's latest checkpoint is smaller than the size to renew from");
     }
     const std::uint64_t target = size.value_or(latest);
 
+    const std::shared_lock log_lock(impl_->log_mutex);
     // The stored checkpoints of that size, oldest first.
     auto first = first_checkpoint_at_least(impl_->checkpoints, target);
     if (!first) {
@@ -3012,28 +3115,74 @@ Result<protocol::Renewal> Ledger::renewal(std::uint64_t from,
         return fail(Errc::not_found, "the ledger keeps no checkpoint of this size");
     }
 
-    auto cosignatures = read_cosignatures(impl_->cosignatures);
-    if (!cosignatures) {
-        return std::unexpected(cosignatures.error());
+    if (impl_->cosignature_index_error) {
+        return std::unexpected(*impl_->cosignature_index_error);
     }
-    auto stamps = read_timestamps(impl_->timestamps);
-    if (!stamps) {
-        return std::unexpected(stamps.error());
+    if (impl_->timestamp_index_error) {
+        return std::unexpected(*impl_->timestamp_index_error);
     }
-    auto network = read_network_cosignatures(*impl_->provider, impl_->network_cosignatures);
-    if (!network) {
-        return std::unexpected(network.error());
+    if (impl_->network_cosignature_index_error) {
+        return std::unexpected(*impl_->network_cosignature_index_error);
+    }
+
+    std::vector<StoredCosignature> cosignatures;
+    if (const auto it = impl_->cosignatures_by_size.find(target);
+        it != impl_->cosignatures_by_size.end()) {
+        cosignatures.reserve(it->second.size());
+        for (const std::uint64_t i : it->second) {
+            auto bytes = impl_->cosignatures.read(i);
+            if (!bytes) {
+                return std::unexpected(bytes.error());
+            }
+            auto stored = decode_stored_cosignature(*bytes);
+            if (!stored) {
+                return std::unexpected(stored.error());
+            }
+            cosignatures.push_back(std::move(*stored));
+        }
+    }
+    std::vector<StoredTimestamp> stamps;
+    if (const auto it = impl_->timestamps_by_size.find(target);
+        it != impl_->timestamps_by_size.end()) {
+        stamps.reserve(it->second.size());
+        for (const std::uint64_t i : it->second) {
+            auto bytes = impl_->timestamps.read(i);
+            if (!bytes) {
+                return std::unexpected(bytes.error());
+            }
+            auto stored = decode_stored_timestamp(*bytes);
+            if (!stored) {
+                return std::unexpected(stored.error());
+            }
+            stamps.push_back(std::move(*stored));
+        }
+    }
+    std::vector<StoredNetworkCosignature> network;
+    if (const auto it = impl_->network_cosignatures_by_size.find(target);
+        it != impl_->network_cosignatures_by_size.end()) {
+        network.reserve(it->second.size());
+        for (const std::uint64_t i : it->second) {
+            auto bytes = impl_->network_cosignatures.read(i);
+            if (!bytes) {
+                return std::unexpected(bytes.error());
+            }
+            auto stored = decode_stored_network_cosignature(*impl_->provider, *bytes);
+            if (!stored) {
+                return std::unexpected(stored.error());
+            }
+            network.push_back(std::move(*stored));
+        }
     }
     // Cosignatures and tokens attest one checkpoint's payload; a network
     // witness's, a size and its root (its note), whichever checkpoint of
     // that size it was asked with.
     auto cosigns = [&](const protocol::SignedCheckpoint& c) {
-        return std::ranges::any_of(*cosignatures, [&](const StoredCosignature& s) {
+        return std::ranges::any_of(cosignatures, [&](const StoredCosignature& s) {
             return s.cosignature.checkpoint == c.checkpoint;
         });
     };
     auto stamps_it = [&](const protocol::SignedCheckpoint& c) {
-        return std::ranges::any_of(*stamps, [&](const StoredTimestamp& t) {
+        return std::ranges::any_of(stamps, [&](const StoredTimestamp& t) {
             return t.checkpoint.checkpoint == c.checkpoint;
         });
     };
@@ -3047,7 +3196,7 @@ Result<protocol::Renewal> Ledger::renewal(std::uint64_t from,
             chosen = &*it;
         }
     }
-    if (chosen == nullptr && std::ranges::any_of(*network, notes)) {
+    if (chosen == nullptr && std::ranges::any_of(network, notes)) {
         chosen = &candidates.back();
     }
     if (chosen == nullptr) {
@@ -3066,8 +3215,7 @@ Result<protocol::Renewal> Ledger::renewal(std::uint64_t from,
     }
     // Every rotation of the organization's keys between the two sizes, as a
     // witness follows them (spec section 10).
-    const protocol::ActorState* organization = impl_->state.actor(id());
-    for (const std::uint64_t index : organization->rotations) {
+    for (const std::uint64_t index : rotations) {
         if (index < from) {
             continue;
         }
@@ -3089,17 +3237,17 @@ Result<protocol::Renewal> Ledger::renewal(std::uint64_t from,
         }
         out.rotations.push_back({index, std::move(*entry), std::move(*path)});
     }
-    for (const StoredCosignature& s : *cosignatures) {
+    for (const StoredCosignature& s : cosignatures) {
         if (s.cosignature.checkpoint == chosen->checkpoint) {
             out.cosignatures.push_back(s.encoded);
         }
     }
-    for (const StoredTimestamp& t : *stamps) {
+    for (const StoredTimestamp& t : stamps) {
         if (t.checkpoint.checkpoint == chosen->checkpoint) {
             out.timestamps.push_back(t.token);
         }
     }
-    for (const StoredNetworkCosignature& n : *network) {
+    for (const StoredNetworkCosignature& n : network) {
         if (notes(n) && !std::ranges::contains(out.network_cosignatures, n.cosignature)) {
             out.network_cosignatures.push_back(n.cosignature);
         }

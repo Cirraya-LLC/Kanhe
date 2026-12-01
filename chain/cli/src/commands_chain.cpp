@@ -582,6 +582,19 @@ std::vector<CommandSpec> chain_commands() {
          "rest of its submission), checks them against the ledger, leaves out (and names) any\n"
          "approval that would not count, and registers the statement once every rule is met.\n"
          "Whoever holds the statement and enough approvals may do this until its window ends."},
+        {{"approval", "decline"},
+         "Decline a statement held for approval",
+         "Approvals",
+         "ID",
+         1,
+         1,
+         with({ledger_option, as_option, passphrase_file_option}),
+         cmd_approval_decline,
+         "Leaves your decline beside a statement held at the server (--server) or in the ledger\n"
+         "directory, signed with your key (--as): a hint for its preparer, shown in approval\n"
+         "list and approval show. Nothing is recorded on the ledger, and you may still approve\n"
+         "it later if you change your mind.\n\n"
+         "  kanhe approval decline 7c41a0e2 --as lee.key --server URL"},
         {{"approval", "withdraw"},
          "Withdraw a statement held for approval",
          "Approvals",
@@ -1034,9 +1047,22 @@ std::vector<CommandSpec> chain_commands() {
                {"allow-http", "", "Fetch http:// addresses (tests and local servers only)"},
                {"ca-file", "FILE", "CA certificates (PEM) to trust when fetching"},
                {"witness", "PUBKEY", "Trust this witness's public key file", false, true},
+               {"witness-vkey", "VKEY",
+                "Trust this open network's witness, by its verifier key (spec v0.13); it counts "
+                "toward --min-witnesses",
+                false, true},
+               {"min-witnesses", "N", "Fail unless at least N trusted witnesses cosigned"},
                {"tsa-root", "FILE",
                 "Trust time-stamp authorities under this root certificate (PEM or DER)", false,
-                true}}),
+                true},
+               {"min-timestamps", "N",
+                "Fail unless at least N trusted time-stamp authorities stamped it"},
+               {"trust-node", "LEDGER=NAME",
+                "Believe this trust node's memberships, naming it NAME (spec v0.16)", false, true},
+               distrust_option,
+               {"range-context", "HEX",
+                "Require every range proof to carry this context, a fresh challenge you gave the "
+                "prover (1 to 64 bytes in hex; spec v0.22)"}}),
          cmd_credential_verify,
          "Checks the credential as a standard verifier would (the signature, the DID document,\n"
          "the status list), and then the record behind it: its evidence verifies, the record\n"

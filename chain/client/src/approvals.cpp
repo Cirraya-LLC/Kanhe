@@ -180,6 +180,36 @@ ApprovalReview review_approval(Session& session, protocol::ApprovalFile file, bo
     out.lapsed = std::ranges::any_of(
         out.tally.rules, [&](const protocol::RuleTally& r) { return out.now > r.lapses_at; });
     out.signer_verified = signer_verified(session, s);
+    if (held) {
+        if (session.remote()) {
+            const nlohmann::json list = list_held(session, std::nullopt, false, 0);
+            const std::string target_id = hex_id(s.id);
+            for (const nlohmann::json& item : list["approvals"]) {
+                if (listed_id(item) != target_id || !item.contains("declines") ||
+                    !item["declines"].is_array()) {
+                    continue;
+                }
+                for (const nlohmann::json& d : item["declines"]) {
+                    if (!d.is_object() || !d.contains("approver") || !d["approver"].is_object() ||
+                        !d["approver"].contains("id") || !d["approver"]["id"].is_string() ||
+                        !d.contains("at") || !d["at"].is_number_unsigned()) {
+                        continue;
+                    }
+                    const auto bytes = from_hex(d["approver"]["id"].get<std::string>());
+                    if (const auto approver =
+                            bytes ? protocol::to_id(*bytes)
+                                  : Result<protocol::Id>(std::unexpected(bytes.error()))) {
+                        out.declines.push_back({*approver, d["at"].get<protocol::Timestamp>()});
+                    }
+                }
+                break;
+            }
+        } else if (const auto stored = node::held_statement(session.directory(), s.id)) {
+            for (const node::HeldDecline& d : stored->declines) {
+                out.declines.push_back({d.approver, d.at});
+            }
+        }
+    }
     out.file = std::move(file);
     return out;
 }
@@ -274,13 +304,16 @@ void write_approval_file(const protocol::ApprovalFile& file, const std::filesyst
                true);
 }
 
-nlohmann::json review_json(Session& session, const ApprovalReview& review) {
+nlohmann::json review_json(Session& session, const ApprovalReview& review, bool show_fields) {
     const protocol::SignedStatement& s = review.file.statement;
     node::HeldStatement held;
     held.statement = s.encoded;
     held.fields = review.file.fields;
     held.note = review.file.note;
     held.signer_verified = review.signer_verified;
+    for (const ApprovalDecline& d : review.declines) {
+        held.declines.push_back({d.approver, d.at});
+    }
     for (const protocol::RuleTally& r : review.tally.rules) {
         held.lapses_at = held.lapses_at == 0 ? r.lapses_at : std::min(held.lapses_at, r.lapses_at);
     }
@@ -317,11 +350,13 @@ nlohmann::json review_json(Session& session, const ApprovalReview& review) {
         }
     }
     out["not_counted"] = std::move(problems);
-    nlohmann::json fields = nlohmann::json::array();
-    for (const protocol::RecordField& f : review.file.fields) {
-        fields.push_back({{"name", f.name}, {"value", verifier::display_value(f.value)}});
+    if (show_fields) {
+        nlohmann::json fields = nlohmann::json::array();
+        for (const protocol::RecordField& f : review.file.fields) {
+            fields.push_back({{"name", f.name}, {"value", verifier::display_value(f.value)}});
+        }
+        out["fields"] = std::move(fields);
     }
-    out["fields"] = std::move(fields);
     return out;
 }
 
@@ -514,6 +549,29 @@ void withdraw_held(Session& session, const protocol::Id& id) {
     unwrap(node::apply_held_changes(session.directory(),
                                     unwrap(desk.withdraw(id, session.now()), "withdrawing it")),
            "withdrawing it");
+}
+
+void decline_held(Session& session, const protocol::Id& id, const crypto::Signer& signer) {
+    const protocol::ActorState& me = session.actor_for(signer);
+    const Bytes encoded =
+        unwrap(node::sign_decline(signer, session.provider(), session.state().hash(),
+                                  session.state().ledger_id(), id, me.id),
+               "signing the decline");
+    if (session.remote()) {
+        static_cast<void>(session.request("POST", "/v1/approvals/" + hex_id(id) + "/decline",
+                                          encoded, "application/cose"));
+        return;
+    }
+    session.require_primary();
+    const protocol::Id approver =
+        unwrap(node::verify_decline(session.provider(), session.state(), id, encoded),
+               "verifying the decline");
+    const node::ApprovalDesk desk(session.directory());
+    unwrap(node::apply_held_changes(session.directory(),
+                                    unwrap(desk.decline(session.provider(), session.state(), id,
+                                                        approver, session.now()),
+                                           "declining it")),
+           "declining it");
 }
 
 } // namespace kanhe::client

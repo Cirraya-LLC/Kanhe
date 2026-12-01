@@ -250,6 +250,7 @@ enum class Endpoint {
     approvals_list,
     approval_file,
     approval_give,
+    approval_decline,
     approval_withdraw,
     /// A GET no other route answers, for the extensions' reads.
     extension_read,
@@ -499,10 +500,16 @@ struct LedgerApi::State {
     std::mutex approval_waiters_mutex;
     std::vector<ApprovalWaiter> approval_waiters;
     bool approval_polls_stopped = false;
-    /// tick()'s: when held statements were last swept. The writer's: the
-    /// ledger's size then (a sweep checks approvals again once it grew).
+    /// tick()'s: when held statements were last swept, and when finished
+    /// ones were last pruned. The writer's: the ledger's size then (a sweep
+    /// checks approvals again once it grew).
     steady::time_point approvals_swept{};
+    steady::time_point approvals_pruned{};
     std::uint64_t approvals_seen_size = 0;
+    /// Held statements whose registration is currently queued or committing,
+    /// so a sweep does not queue a second copy while the first is in flight.
+    std::mutex registering_held_mutex;
+    std::set<protocol::IdKey> registering_held;
 
     /// The keeper: its scans run on its own thread, a slice of runs at
     /// a time on worker threads, and each slice's calls go to the writer as
@@ -1388,10 +1395,12 @@ struct LedgerApi::State {
     std::optional<http::Response> authorize(const http::Request& r, Access access,
                                             std::string& principal, Scopes& scopes) const {
         // A public portal shows the log and proofs, never the vault's sealed
-        // records or the server's metrics, and runs no contracts on request
-        // (the due route's dry runs): those still need a read token.
+        // records, the statements held for approval, or the server's metrics,
+        // and runs no contracts on request (the due route's dry runs): those
+        // still need a read token.
         const bool token_only = r.path == "/metrics" || r.path.starts_with("/v1/vault/") ||
-                                r.path == "/v1/contracts/due";
+                                r.path == "/v1/contracts/due" || r.path == "/v1/approvals" ||
+                                r.path.starts_with("/v1/approvals/");
         if (access == Access::open ||
             ((access == Access::read || access == Access::read_or_archive) && options.public_read &&
              !token_only)) {
@@ -3176,6 +3185,31 @@ struct LedgerApi::State {
     /// the registration (201 and its log index). Once registered it is held
     /// no more.
     void register_held(const HeldProgress& progress, std::string principal, Done done) {
+        const protocol::IdKey key = protocol::key_of(progress.id);
+        {
+            const std::lock_guard lock(registering_held_mutex);
+            if (!registering_held.insert(key).second) {
+                finish(done, principal, json_response(202, waiting_json(progress)));
+                return;
+            }
+        }
+        struct RegisteringGuard {
+            State* api_state;
+            protocol::IdKey held_key;
+            RegisteringGuard(State* s, const protocol::IdKey& k) : api_state(s), held_key(k) {}
+            RegisteringGuard(const RegisteringGuard&) = delete;
+            RegisteringGuard& operator=(const RegisteringGuard&) = delete;
+            void clear() {
+                if (api_state != nullptr) {
+                    const std::lock_guard lock(api_state->registering_held_mutex);
+                    api_state->registering_held.erase(held_key);
+                    api_state = nullptr;
+                }
+            }
+            ~RegisteringGuard() { clear(); }
+        };
+        auto guard = std::make_shared<RegisteringGuard>(this, key);
+
         Submission submission{progress.held.statement, std::move(principal), std::move(done)};
         submission.approvals = progress.approvals;
         if (progress.held.parts) {
@@ -3205,21 +3239,23 @@ struct LedgerApi::State {
                     Sidecar{Sidecar::Kind::contract_consents, std::move(*encoded)};
             }
         }
-        submission.registered =
-            [this, id = progress.id](const Result<ledger::Registration>& registration) {
-                if (!registration) {
+        submission.registered = [this, id = progress.id,
+                                 guard](const Result<ledger::Registration>& registration) {
+            if (!registration) {
+                guard->clear();
+                return;
+            }
+            const std::uint64_t index = registration->index;
+            queue_locked([this, id, index, guard](const http::Response* refusal) {
+                guard->clear();
+                if (refusal != nullptr) {
                     return;
                 }
-                const std::uint64_t index = registration->index;
-                queue_locked([this, id, index](const http::Response* refusal) {
-                    if (refusal != nullptr) {
-                        return;
-                    }
-                    if (auto s = keep_held(desk->registered(id, index, clock->now())); !s) {
-                        event("approvals-failed", s.error().detail);
-                    }
-                });
-            };
+                if (auto s = keep_held(desk->registered(id, index, clock->now())); !s) {
+                    event("approvals-failed", s.error().detail);
+                }
+            });
+        };
         queue_submission(std::move(submission));
     }
 
@@ -3304,6 +3340,51 @@ struct LedgerApi::State {
         });
     }
 
+    /// POST /v1/approvals/ID/decline: a signed decline by one of the
+    /// statement's approvers.
+    void decline_http_request(const http::Request& r, std::string_view rest, std::string principal,
+                              Done& done) {
+        constexpr std::string_view suffix = "/decline";
+        const auto id = id_from(rest.substr(0, rest.size() - suffix.size()));
+        if (!id) {
+            finish(done, principal,
+                   error_response(400, "invalid_argument", "a statement id is 64 hex digits"));
+            return;
+        }
+        if (r.body.empty() || r.body.size() > protocol::max_approval_size) {
+            finish(done, principal,
+                   error_response(413, "limit_exceeded",
+                                  "send one signed decline (COSE_Sign1), at most 24,576 bytes"));
+            return;
+        }
+        queue_locked([this, id = *id, decline = r.body, principal = std::move(principal),
+                      done = std::move(done)](const http::Response* refusal) mutable {
+            if (refusal != nullptr) {
+                finish(done, principal, *refusal);
+                return;
+            }
+            Result<std::vector<HeldChange>> changes = fail(Errc::unavailable, "no state");
+            ledger->read_state([&](const protocol::LedgerState& s) {
+                auto approver = verify_decline(*provider, s, id, decline);
+                if (!approver) {
+                    changes = std::unexpected(approver.error());
+                    return;
+                }
+                changes = desk->decline(*provider, s, id, *approver, clock->now());
+            });
+            if (!changes) {
+                finish(done, principal, error_response(changes.error()));
+                return;
+            }
+            if (auto s = keep_held(*changes); !s) {
+                finish(done, principal, error_response(s.error()));
+                return;
+            }
+            event("approval-declined", hex(id));
+            finish(done, principal, json_response(200, {{"declined", true}}));
+        });
+    }
+
     /// A decline, from the node's own console: a hint for the preparer.
     void decline_request(const protocol::Id& id, const protocol::Id& approver, Done done) {
         queue_locked(
@@ -3384,10 +3465,11 @@ struct LedgerApi::State {
         return body;
     }
 
-    /// The held files' names, sizes, and times: what a long poll compares.
-    std::string held_fingerprint() const {
+    /// The held files' names, sizes, and times (`all`: done/ too): what a
+    /// long poll compares.
+    std::string held_fingerprint(bool all) const {
         std::string out;
-        for (const std::string& name : held_file_names(options.directory)) {
+        for (const std::string& name : held_file_names(options.directory, all)) {
             std::error_code ec;
             const auto path = approvals_directory(options.directory) / name;
             const auto size = std::filesystem::file_size(path, ec);
@@ -3421,8 +3503,9 @@ struct LedgerApi::State {
                 return;
             }
             const auto until = steady::now() + q.wait;
-            approval_waiters.push_back(
-                {std::move(q), std::move(principal), std::move(done), until, held_fingerprint()});
+            const bool all = q.all;
+            approval_waiters.push_back({std::move(q), std::move(principal), std::move(done), until,
+                                        held_fingerprint(all)});
         };
         if (ledger->outdated()) {
             queue_read(std::move(start));
@@ -3440,9 +3523,19 @@ struct LedgerApi::State {
             return;
         }
         const auto now = steady::now();
-        const std::string fingerprint = held_fingerprint();
+        const std::string open_fingerprint = held_fingerprint(false);
+        std::optional<std::string> all_fingerprint;
         for (auto it = approval_waiters.begin(); it != approval_waiters.end();) {
             const bool over = everyone || failed || now >= it->until;
+            const std::string& fingerprint = [&]() -> const std::string& {
+                if (!it->query.all) {
+                    return open_fingerprint;
+                }
+                if (!all_fingerprint) {
+                    all_fingerprint = held_fingerprint(true);
+                }
+                return *all_fingerprint;
+            }();
             if (!over && fingerprint == it->seen) {
                 ++it;
                 continue;
@@ -3460,8 +3553,10 @@ struct LedgerApi::State {
         }
     }
 
-    /// From tick(): every two seconds while anything is held or remembered,
-    /// the writer sweeps the held statements (on a cluster's leader only).
+    /// From tick(): every two seconds while anything is held, the writer
+    /// sweeps the open held statements (and registers any whose rules are
+    /// met); every ten minutes, expired or excess finished entries in done/
+    /// are pruned without locking the ledger state.
     void sweep_approvals() {
         if (replica || options.read_only || failed || (cluster && !cluster->leads())) {
             return;
@@ -3471,22 +3566,47 @@ struct LedgerApi::State {
             return;
         }
         approvals_swept = now;
-        if (held_file_names(options.directory).empty()) {
+        const bool has_open = held_count(options.directory) > 0;
+        const bool prune = now - approvals_pruned >= std::chrono::minutes(10);
+        if (prune) {
+            approvals_pruned = now;
+        }
+        const bool has_done = prune && done_count(options.directory) > 0;
+        if (!has_open && !has_done) {
             return;
         }
-        queue_locked([this](const http::Response* refusal) {
+        queue_locked([this, has_open, has_done](const http::Response* refusal) {
             if (refusal != nullptr) {
                 return;
             }
-            const std::uint64_t size = ledger->size();
-            const bool recheck = size != approvals_seen_size;
-            approvals_seen_size = size;
-            std::vector<HeldChange> changes;
-            ledger->read_state([&](const protocol::LedgerState& s) {
-                changes = desk->sweep(*provider, s, clock->now(), recheck);
-            });
-            if (auto s = keep_held(changes); !s) {
-                event("approvals-failed", s.error().detail);
+            const protocol::Timestamp time = clock->now();
+            std::vector<HeldProgress> ready;
+            if (has_open) {
+                const std::uint64_t size = ledger->size();
+                const bool recheck = size != approvals_seen_size;
+                approvals_seen_size = size;
+                std::vector<HeldChange> changes;
+                ledger->read_state([&](const protocol::LedgerState& s) {
+                    changes = desk->sweep(*provider, s, time, recheck, &ready);
+                });
+                if (auto s = keep_held(changes); !s) {
+                    event("approvals-failed", s.error().detail);
+                }
+            }
+            if (has_done) {
+                if (auto s = keep_held(desk->prune_done(time)); !s) {
+                    event("approvals-failed", s.error().detail);
+                }
+            }
+            for (const HeldProgress& item : ready) {
+                bool in_flight = false;
+                {
+                    const std::lock_guard lock(registering_held_mutex);
+                    in_flight = registering_held.contains(protocol::key_of(item.id));
+                }
+                if (!in_flight) {
+                    register_held(item, item.held.preparer, [](http::Response) {});
+                }
             }
         });
     }
@@ -4677,6 +4797,16 @@ struct LedgerApi::State {
             }
             found = post ? Routed{Endpoint::approvals_hold, Access::submit}
                          : Routed{Endpoint::approvals_list, Access::read};
+        } else if (path.starts_with("/v1/approvals/") && path.ends_with("/decline") &&
+                   path.size() > std::string_view("/v1/approvals/").size() +
+                                     std::string_view("/decline").size() &&
+                   path.find('/', std::string_view("/v1/approvals/").size()) ==
+                       path.size() - std::string_view("/decline").size()) {
+            if (!post) {
+                return method_not_allowed("POST");
+            }
+            rest = std::string_view("/v1/approvals/").size();
+            found = Routed{Endpoint::approval_decline, Access::submit, rest};
         } else if (match("/v1/approvals/")) {
             if (get) {
                 found = Routed{Endpoint::approval_file, Access::read, rest};
@@ -4958,6 +5088,7 @@ struct LedgerApi::State {
         case Endpoint::approvals_hold:
         case Endpoint::approvals_list:
         case Endpoint::approval_give:
+        case Endpoint::approval_decline:
         case Endpoint::approval_withdraw:
         case Endpoint::call_propose:
         case Endpoint::contract_consent:
@@ -5154,6 +5285,7 @@ struct LedgerApi::State {
                                    routed.endpoint == Endpoint::cluster_step_down;
         const bool approval_write = routed.endpoint == Endpoint::approvals_hold ||
                                     routed.endpoint == Endpoint::approval_give ||
+                                    routed.endpoint == Endpoint::approval_decline ||
                                     routed.endpoint == Endpoint::approval_withdraw;
         const bool writes =
             routed.endpoint == Endpoint::submit || routed.endpoint == Endpoint::make_checkpoint ||
@@ -5214,6 +5346,9 @@ struct LedgerApi::State {
             } else if (routed.endpoint == Endpoint::approval_give) {
                 give_request(r, std::string_view(r.path).substr(routed.rest), std::move(principal),
                              done);
+            } else if (routed.endpoint == Endpoint::approval_decline) {
+                decline_http_request(r, std::string_view(r.path).substr(routed.rest),
+                                     std::move(principal), done);
             } else if (routed.endpoint == Endpoint::approval_withdraw) {
                 withdraw_request(std::string_view(r.path).substr(routed.rest), std::move(principal),
                                  done);
