@@ -8,6 +8,8 @@
 #include <kanhe/core/cbor.hpp>
 #include <kanhe/core/protocol/approval_file.hpp>
 
+#include "reader.hpp"
+
 namespace kanhe::protocol {
 
 namespace {
@@ -57,7 +59,58 @@ Status check_approvals_for(const SignedStatement& statement,
     return {};
 }
 
+Status check_shown_openings_shape(const Statement& statement, std::span<const RecordField> fields,
+                                  std::span<const RangeOpening> openings) {
+    if (fields.empty()) {
+        return fail(Errc::rejected, "range openings in an approval file require shown fields");
+    }
+    const auto* registration = std::get_if<RecordRegisterBody>(&statement.body);
+    if (registration == nullptr || registration->provable.empty()) {
+        return fail(Errc::rejected,
+                    "only a registration with provable values carries range openings");
+    }
+    if (openings.size() != registration->provable.size()) {
+        return fail(Errc::rejected,
+                    "range openings must cover every provable value of the registration");
+    }
+    for (std::size_t i = 0; i < openings.size(); ++i) {
+        const ProvableValue& p = registration->provable[i];
+        const RangeOpening& o = openings[i];
+        if (o.name != p.name || o.salt.size() != range_salt_size) {
+            return fail(Errc::rejected,
+                        "a range opening does not match its provable value's name or salt size");
+        }
+        const auto shown = std::ranges::find(fields, p.name, &RecordField::name);
+        if (shown == fields.end()) {
+            return fail(Errc::rejected, "a provable value is missing from the shown fields");
+        }
+        const auto shown_x = provable_field_x(p.encoding, shown->value);
+        if (!shown_x || *shown_x != o.x) {
+            return fail(Errc::verification_failed,
+                        "a range opening does not match the value shown for its field");
+        }
+    }
+    return {};
+}
+
 } // namespace
+
+Status check_shown_openings(const crypto::Provider& provider, const Statement& statement,
+                            std::span<const RecordField> fields,
+                            std::span<const RangeOpening> openings) {
+    KANHE_CHECK(check_shown_openings_shape(statement, fields, openings));
+    const auto& registration = std::get<RecordRegisterBody>(statement.body);
+    for (std::size_t i = 0; i < openings.size(); ++i) {
+        KANHE_TRY(const Bytes expected,
+                  range_commitment(provider, openings[i].salt, openings[i].x));
+        if (expected != registration.provable[i].commitment) {
+            return fail(Errc::verification_failed,
+                        "a range opening does not match its provable commitment in the "
+                        "registration");
+        }
+    }
+    return {};
+}
 
 Result<Bytes> encode_submission_parts(const SubmissionParts& parts) {
     if (parts.empty()) {
@@ -238,6 +291,10 @@ Result<Bytes> encode_approval_file(const ApprovalFile& file) {
     if (file.note) {
         map.push_back({key(7), cbor::Value::text(*file.note)});
     }
+    if (!file.openings.empty()) {
+        KANHE_TRY(cbor::Value openings, range_openings_list_value(file.openings));
+        map.push_back({key(8), std::move(openings)});
+    }
     auto encoded = cbor::encode(cbor::Value::map(std::move(map)));
     if (!encoded) {
         return std::unexpected(encoded.error());
@@ -263,6 +320,12 @@ Result<Bytes> encode_approval_file(const ApprovalFile& file) {
     if (!file.fields.empty() && !std::holds_alternative<RecordRegisterBody>(s.statement.body)) {
         return fail(Errc::invalid_argument, "only a record's registration has fields to show");
     }
+    if (!file.openings.empty()) {
+        if (auto checked = check_shown_openings_shape(s.statement, file.fields, file.openings);
+            !checked) {
+            return std::unexpected(checked.error());
+        }
+    }
     return encoded;
 }
 
@@ -278,8 +341,8 @@ Result<ApprovalFile> decode_approval_file(const crypto::Provider& provider, Byte
     if (map == nullptr) {
         return malformed("an approval file is a map");
     }
-    if (!keys_within(*map, 1, 7)) {
-        return malformed("an approval file's keys are 1 to 7");
+    if (!keys_within(*map, 1, 8)) {
+        return malformed("an approval file's keys are 1 to 8");
     }
     const cbor::Value* version = value->find(1);
     if (version == nullptr || version->as_uint64() != std::optional<std::uint64_t>(1)) {
@@ -366,6 +429,14 @@ Result<ApprovalFile> decode_approval_file(const crypto::Provider& provider, Byte
             return malformed("an approval file's note (key 7) is 1 to 1,000 bytes of text");
         }
         file.note = *note->as_text();
+    }
+    if (const cbor::Value* openings = value->find(8)) {
+        KANHE_TRY(file.openings, range_openings_list_from(*openings));
+        if (auto checked = check_shown_openings(provider, file.statement.statement, file.fields,
+                                                file.openings);
+            !checked) {
+            return std::unexpected(checked.error());
+        }
     }
     return file;
 }

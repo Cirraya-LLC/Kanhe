@@ -184,7 +184,8 @@ public:
                         const std::optional<PresenceRequest>& presence = std::nullopt,
                         const SealVault& seal_vault = {}, std::span<const Bytes> consents = {},
                         const SealFiles& seal_files = {},
-                        std::span<const protocol::RecordField> fields = {});
+                        std::span<const protocol::RecordField> fields = {},
+                        std::span<const protocol::RangeOpening> openings = {});
 
     /// Builds and signs a statement as `submit` does, without registering
     /// it: to run a contract call first, or for a dry run.
@@ -200,7 +201,8 @@ public:
                                const std::optional<Bytes>& sealed = std::nullopt,
                                std::span<const Bytes> consents = {},
                                std::span<const node::SealedFile> files = {},
-                               std::span<const protocol::RecordField> fields = {});
+                               std::span<const protocol::RecordField> fields = {},
+                               std::span<const protocol::RangeOpening> openings = {});
     /// Registers a signed statement with the approvals it travels with
     /// (spec v0.20), in any order, and the rest of its submission: here, or
     /// through the server. The ledger checks them.
@@ -326,6 +328,7 @@ private:
                                    std::span<const Bytes> consents,
                                    std::span<const node::SealedFile> files,
                                    std::span<const protocol::RecordField> fields,
+                                   std::span<const protocol::RangeOpening> openings,
                                    const protocol::ApprovalTally& tally);
 
     [[nodiscard]] std::optional<protocol::Id> choose_delegation(const protocol::ActorState& actor,

@@ -466,35 +466,100 @@ Result<RangeProof> range_proof_from(const cbor::Value& value) {
 
 namespace {
 
-Status check_openings(const RangeOpenings& file) {
-    if (file.openings.empty() || file.openings.size() > max_provable_values) {
-        return fail(Errc::malformed, "a range openings file holds 1 to 64 openings");
+Status check_openings_list(std::span<const RangeOpening> openings) {
+    if (openings.empty()) {
+        return fail(Errc::malformed, "a range openings list holds 1 to 64 openings");
     }
-    for (const RangeOpening& o : file.openings) {
+    if (openings.size() > max_provable_values) {
+        return fail(Errc::limit_exceeded, "a range openings list holds at most 64 openings");
+    }
+    for (const RangeOpening& o : openings) {
         if (!valid_name(o.name) || o.salt.size() != range_salt_size) {
             return fail(Errc::malformed,
                         "a range opening is [name of 1 to 64 bytes, 32-byte salt, x]");
         }
     }
-    if (!names_ascending(std::span(file.openings))) {
-        return fail(Errc::malformed, "a range openings file's names are strictly ascending");
+    if (!names_ascending(openings)) {
+        return fail(Errc::malformed, "range openings' names are strictly ascending");
     }
     return {};
 }
 
+std::string_view trim_spaces(std::string_view text) {
+    while (!text.empty() && text.front() == ' ') {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() && text.back() == ' ') {
+        text.remove_suffix(1);
+    }
+    return text;
+}
+
+Result<std::int64_t> decimal_text_x(std::string_view raw, unsigned scale) {
+    const std::string_view trimmed = trim_spaces(raw);
+    if (trimmed.empty() || trimmed.size() > 64) {
+        return fail(Errc::malformed, "a shown field's number is empty or too long");
+    }
+    std::string cleaned;
+    cleaned.reserve(trimmed.size());
+    for (const char c : trimmed) {
+        if (c != ',') {
+            cleaned.push_back(c);
+        }
+    }
+    return number_x(scale, cbor::Value::text(std::move(cleaned)));
+}
+
 } // namespace
 
-Result<Bytes> encode_range_openings(const RangeOpenings& file) {
-    KANHE_CHECK(check_openings(file));
-    cbor::Array openings;
-    for (const RangeOpening& o : file.openings) {
-        openings.push_back(cbor::Value::array(
+Result<cbor::Value> range_openings_list_value(std::span<const RangeOpening> openings) {
+    KANHE_CHECK(check_openings_list(openings));
+    cbor::Array items;
+    items.reserve(openings.size());
+    for (const RangeOpening& o : openings) {
+        items.push_back(cbor::Value::array(
             {cbor::Value::text(o.name), cbor::Value::bytes(o.salt), cbor::Value::integer(o.x)}));
     }
+    return cbor::Value::array(std::move(items));
+}
+
+Result<std::vector<RangeOpening>> range_openings_list_from(const cbor::Value& list) {
+    KANHE_TRY(const cbor::Array* items, detail::as_array(list));
+    if (items->empty()) {
+        return fail(Errc::malformed, "a range openings list holds 1 to 64 openings");
+    }
+    if (items->size() > max_provable_values) {
+        return fail(Errc::limit_exceeded, "a range openings list holds at most 64 openings");
+    }
+    std::vector<RangeOpening> out;
+    out.reserve(items->size());
+    for (const cbor::Value& item : *items) {
+        const cbor::Array* parts = item.as_array();
+        const auto x =
+            parts != nullptr && parts->size() == 3 ? (*parts)[2].as_int64() : std::nullopt;
+        if (!x) {
+            return fail(Errc::malformed, "a range opening is [name, 32-byte salt, x within -2^63 "
+                                         "to 2^63 - 1]");
+        }
+        RangeOpening o;
+        KANHE_TRY(o.name, detail::as_text((*parts)[0]));
+        KANHE_TRY(o.salt, detail::as_bytes_value((*parts)[1]));
+        o.x = *x;
+        out.push_back(std::move(o));
+    }
+    KANHE_CHECK(check_openings_list(out));
+    return out;
+}
+
+Result<Bytes> encode_range_openings(const RangeOpenings& file) {
+    if (file.openings.empty() || file.openings.size() > max_provable_values) {
+        return fail(Errc::malformed, "a range openings file holds 1 to 64 openings");
+    }
+    KANHE_TRY(cbor::Value openings, range_openings_list_value(file.openings));
     KANHE_TRY(Bytes out,
               cbor::encode(cbor::Value::map({entry(1, cbor::Value::bytes(file.ledger.bytes())),
                                              entry(2, cbor::Value::bytes(file.record.bytes())),
-                                             entry(3, cbor::Value::array(std::move(openings)))})));
+                                             entry(3, std::move(openings))})));
     if (out.size() > max_range_openings_file) {
         return fail(Errc::limit_exceeded, "a range openings file is at most 65,536 bytes");
     }
@@ -511,32 +576,49 @@ Result<RangeOpenings> decode_range_openings(ByteView encoded) {
     KANHE_TRY(file.ledger, reader.need_id(1));
     KANHE_TRY(file.record, reader.need_id(2));
     KANHE_TRY(const cbor::Value* list, reader.need(3));
-    KANHE_TRY(const cbor::Array* items, detail::as_array(*list));
-    if (items->empty() || items->size() > max_provable_values) {
+    if (const cbor::Array* items = list->as_array();
+        items != nullptr && items->size() > max_provable_values) {
         return fail(Errc::malformed, "a range openings file holds 1 to 64 openings");
     }
-    for (const cbor::Value& item : *items) {
-        const cbor::Array* parts = item.as_array();
-        const auto x =
-            parts != nullptr && parts->size() == 3 ? (*parts)[2].as_int64() : std::nullopt;
-        if (!x) {
-            return fail(Errc::malformed, "a range opening is [name, 32-byte salt, x within -2^63 "
-                                         "to 2^63 - 1]");
-        }
-        RangeOpening o;
-        KANHE_TRY(o.name, detail::as_text((*parts)[0]));
-        KANHE_TRY(o.salt, detail::as_bytes_value((*parts)[1]));
-        o.x = *x;
-        file.openings.push_back(std::move(o));
-    }
+    KANHE_TRY(file.openings, range_openings_list_from(*list));
     KANHE_CHECK(reader.finish());
-    KANHE_CHECK(check_openings(file));
     return file;
 }
 
 // ---------------------------------------------------------------------------
 // Values, bounds, the commitment, the transcript, and the words
 // ---------------------------------------------------------------------------
+
+Result<std::int64_t> provable_field_x(const ProvableEncoding& encoding,
+                                      const cbor::Value& field_value) {
+    KANHE_CHECK(check_encoding(encoding));
+    switch (encoding.type) {
+    case ProvableEncoding::Type::number:
+        if (const std::string* text = field_value.as_text()) {
+            return decimal_text_x(*text, encoding.scale);
+        }
+        return number_x(encoding.scale, field_value);
+    case ProvableEncoding::Type::money:
+        if (const std::string* text = field_value.as_text()) {
+            std::string_view t = trim_spaces(*text);
+            if (t.size() >= 5 && t[3] == ' ' && valid_currency(t.substr(0, 3))) {
+                if (t.substr(0, 3) != encoding.currency) {
+                    return fail(Errc::malformed,
+                                "a shown field's currency differs from its provable value's");
+                }
+                t = trim_spaces(t.substr(4));
+            }
+            return decimal_text_x(t, encoding.scale);
+        }
+        return money_x(encoding, field_value);
+    case ProvableEncoding::Type::date:
+        if (const std::string* text = field_value.as_text()) {
+            return date_x(cbor::Value::text(std::string(trim_spaces(*text))));
+        }
+        return fail(Errc::malformed, "a provable date field is YYYY-MM-DD text");
+    }
+    return fail(Errc::malformed, "a provable value's encoding is not number, money, or date");
+}
 
 Result<std::int64_t> range_bound_x(const ProvableEncoding& encoding, const cbor::Value& bound) {
     switch (encoding.type) {

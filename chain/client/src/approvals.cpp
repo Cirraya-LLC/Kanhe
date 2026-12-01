@@ -180,6 +180,20 @@ ApprovalReview review_approval(Session& session, protocol::ApprovalFile file, bo
     out.lapsed = std::ranges::any_of(
         out.tally.rules, [&](const protocol::RuleTally& r) { return out.now > r.lapses_at; });
     out.signer_verified = signer_verified(session, s);
+    if (const auto* reg = std::get_if<protocol::RecordRegisterBody>(&st.body);
+        reg != nullptr && !file.fields.empty() && !reg->provable.empty()) {
+        if (file.openings.empty()) {
+            out.unverified_provable =
+                "this registration commits to provable values without their openings: its shown "
+                "fields cannot be checked against them";
+        } else if (const auto ok = protocol::check_shown_openings(session.provider(), st,
+                                                                  file.fields, file.openings);
+                   !ok) {
+            out.unverified_provable = std::string(ok.error().detail);
+        } else {
+            out.provable_checked = true;
+        }
+    }
     if (held) {
         if (session.remote()) {
             const nlohmann::json list = list_held(session, std::nullopt, false, 0);
@@ -350,6 +364,10 @@ nlohmann::json review_json(Session& session, const ApprovalReview& review, bool 
         }
     }
     out["not_counted"] = std::move(problems);
+    out["provable_checked"] = review.provable_checked;
+    out["unverified_provable"] = review.unverified_provable
+                                     ? nlohmann::json(*review.unverified_provable)
+                                     : nlohmann::json(nullptr);
     if (show_fields) {
         nlohmann::json fields = nlohmann::json::array();
         for (const protocol::RecordField& f : review.file.fields) {
@@ -380,6 +398,9 @@ protocol::SignedApproval approve(Session& session, const crypto::Signer& signer,
     if (review.lapsed) {
         throw ActionError{"this statement lapsed: its window has ended, and it can no longer be "
                           "registered"};
+    }
+    if (review.unverified_provable) {
+        throw ActionError{*review.unverified_provable};
     }
     if (s.statement.actor_id && *s.statement.actor_id == me.id) {
         throw ActionError{"you signed this statement: you count through it, not by approving it"};
@@ -506,6 +527,12 @@ protocol::ApprovalFile combine_approval_files(std::vector<protocol::ApprovalFile
                 throw ActionError{"the approval files show different fields"};
             }
             out.fields = std::move(f.fields);
+        }
+        if (!f.openings.empty()) {
+            if (!out.openings.empty() && out.openings != f.openings) {
+                throw ActionError{"the approval files carry different range openings"};
+            }
+            out.openings = std::move(f.openings);
         }
         if (!out.note) {
             out.note = std::move(f.note);

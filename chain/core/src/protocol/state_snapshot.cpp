@@ -379,6 +379,7 @@ Result<Bytes> LedgerState::encode() const {
         }
         out.indices(a.presence_updates);
         out.indices(a.guardian_updates);
+        out.indices(a.approver_updates);
     }
     out.u32(static_cast<std::uint32_t>(actors_by_kid_.size()));
     for (const auto& [kid, actor] : actors_by_kid_) {
@@ -565,6 +566,7 @@ LedgerState::decode(ByteView bytes,
         }
         a.presence_updates = in.indices();
         a.guardian_updates = in.indices();
+        a.approver_updates = in.indices();
         s.actors_.insert_or_assign(key, std::move(a));
     }
     for (std::uint32_t n = in.count(2 * id_size); n > 0 && in.ok(); --n) {

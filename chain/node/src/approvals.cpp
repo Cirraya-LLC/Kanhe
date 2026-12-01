@@ -190,6 +190,7 @@ std::vector<HeldChange> finish(const protocol::Id& id, HeldStatement held, HeldS
                                std::optional<std::string> reason) {
     held.parts.reset();
     held.fields.clear();
+    held.openings.clear();
     held.state = state;
     held.ended_at = now;
     held.index = index;
@@ -418,6 +419,17 @@ Result<Bytes> encode_held_statement(const HeldStatement& held) {
     if (held.reason) {
         map.push_back({key(15), cbor::Value::text(*held.reason)});
     }
+    if (!held.openings.empty()) {
+        if (held.fields.empty()) {
+            return fail(Errc::invalid_argument,
+                        "a held statement's range openings require shown fields");
+        }
+        auto openings = protocol::range_openings_list_value(held.openings);
+        if (!openings) {
+            return std::unexpected(openings.error());
+        }
+        map.push_back({key(16), std::move(*openings)});
+    }
     return cbor::encode(cbor::Value::map(std::move(map)));
 }
 
@@ -429,9 +441,9 @@ Result<HeldStatement> decode_held_statement(ByteView encoded) {
     const cbor::Map* map = value->as_map();
     if (map == nullptr || !std::ranges::all_of(*map, [](const cbor::MapEntry& e) {
             const auto k = e.key.as_uint64();
-            return k && *k >= 1 && *k <= 15;
+            return k && *k >= 1 && *k <= 16;
         })) {
-        return malformed("a held statement is a map of keys 1 to 15");
+        return malformed("a held statement is a map of keys 1 to 16");
     }
     HeldStatement held;
     const cbor::Value* statement = value->find(1);
@@ -550,6 +562,16 @@ Result<HeldStatement> decode_held_statement(ByteView encoded) {
         }
         held.reason = *reason->as_text();
     }
+    if (const cbor::Value* openings = value->find(16)) {
+        if (held.fields.empty()) {
+            return malformed("a held statement's range openings require shown fields");
+        }
+        auto decoded = protocol::range_openings_list_from(*openings);
+        if (!decoded) {
+            return std::unexpected(decoded.error());
+        }
+        held.openings = std::move(*decoded);
+    }
     return held;
 }
 
@@ -568,6 +590,17 @@ Result<Bytes> encode_hold_request(const HeldStatement& held) {
     if (held.note) {
         map.push_back({key(4), cbor::Value::text(*held.note)});
     }
+    if (!held.openings.empty()) {
+        if (held.fields.empty()) {
+            return fail(Errc::invalid_argument,
+                        "range openings in a hold request require shown fields");
+        }
+        auto openings = protocol::range_openings_list_value(held.openings);
+        if (!openings) {
+            return std::unexpected(openings.error());
+        }
+        map.push_back({key(5), std::move(*openings)});
+    }
     return cbor::encode(cbor::Value::map(std::move(map)));
 }
 
@@ -579,10 +612,10 @@ Result<HeldStatement> decode_hold_request(ByteView encoded) {
     const cbor::Map* map = value->as_map();
     if (map == nullptr || !std::ranges::all_of(*map, [](const cbor::MapEntry& e) {
             const auto k = e.key.as_uint64();
-            return k && *k >= 1 && *k <= 4;
+            return k && *k >= 1 && *k <= 5;
         })) {
         return malformed("send {1: signed statement, ? 2: submission parts, ? 3: fields, ? 4: "
-                         "note}");
+                         "note, ? 5: openings}");
     }
     HeldStatement held;
     const cbor::Value* statement = value->find(1);
@@ -609,6 +642,16 @@ Result<HeldStatement> decode_hold_request(ByteView encoded) {
             return std::unexpected(decoded.error());
         }
         held.note = std::move(*decoded);
+    }
+    if (const cbor::Value* openings = value->find(5)) {
+        if (held.fields.empty()) {
+            return malformed("range openings (key 5) require shown fields (key 3)");
+        }
+        auto decoded = protocol::range_openings_list_from(*openings);
+        if (!decoded) {
+            return std::unexpected(decoded.error());
+        }
+        held.openings = std::move(*decoded);
     }
     return held;
 }
@@ -858,6 +901,7 @@ Result<Bytes> held_approval_file(const crypto::Provider& provider, crypto::HashA
         file.parts = std::move(*parts);
     }
     file.fields = held.fields;
+    file.openings = held.openings;
     file.note = held.note;
     return protocol::encode_approval_file(file);
 }
@@ -904,6 +948,13 @@ Result<HeldProgress> ApprovalDesk::hold(const crypto::Provider& provider,
     if (!candidate.fields.empty()) {
         if (auto s =
                 protocol::check_shown_fields(provider, state.hash(), statement, candidate.fields);
+            !s) {
+            return std::unexpected(s.error());
+        }
+    }
+    if (!candidate.openings.empty()) {
+        if (auto s = protocol::check_shown_openings(provider, statement, candidate.fields,
+                                                    candidate.openings);
             !s) {
             return std::unexpected(s.error());
         }

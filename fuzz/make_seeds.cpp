@@ -1585,6 +1585,33 @@ void approval_seeds(const Seeds& seeds) {
     with_fields.parts = protocol::SubmissionParts{Bytes(40, 0x11), {}, {{0, Bytes(19, 0x22)}}};
     seeds.write("approval_fuzz", "approval-file-fields",
                 must(protocol::encode_approval_file(with_fields), "encode"));
+    {
+        const Bytes range_salt(32, 0x37);
+        const Bytes range_comm =
+            must(protocol::range_commitment(provider, range_salt, 1200), "range commitment");
+        const auto provable_shown = must(
+            protocol::sign_statement(
+                clerk, provider, hash,
+                statement(clerk_id, grant,
+                          protocol::RecordRegisterBody{
+                              "example.org.form/1",
+                              Bytes(commitment.root.bytes().begin(), commitment.root.bytes().end()),
+                              commitment.leaves.size(),
+                              {},
+                              std::nullopt,
+                              std::nullopt,
+                              {},
+                              {{"amount",
+                                {protocol::ProvableEncoding::Type::number, 0, ""},
+                                range_comm}}})),
+            "sign");
+        protocol::ApprovalFile with_openings;
+        with_openings.statement = provable_shown;
+        with_openings.fields = commitment.fields;
+        with_openings.openings = {{"amount", range_salt, 1200}};
+        seeds.write("approval_fuzz", "approval-file-openings",
+                    must(protocol::encode_approval_file(with_openings), "encode"));
+    }
     seeds.write("approval_fuzz", "submission-parts",
                 must(protocol::encode_submission_parts(*with_fields.parts), "encode"));
     // A hold request (POST /v1/approvals), and the held file it becomes with
@@ -1612,6 +1639,34 @@ void approval_seeds(const Seeds& seeds) {
                          {cbor::Value::text("held/" + to_hex(signed_record.id.bytes()) + ".cbor"),
                           cbor::Value::null()})})),
                      "encode"));
+    {
+        cbor::Array field_items;
+        for (const protocol::RecordField& f : commitment.fields) {
+            field_items.push_back(
+                must(cbor::decode(must(protocol::encode_field(f), "field")), "decode field"));
+        }
+        const cbor::Value openings_val =
+            must(protocol::range_openings_list_value(
+                     std::vector<protocol::RangeOpening>{{"amount", Bytes(32, 0x37), 1200}}),
+                 "openings");
+        seeds.write("held_fuzz", "hold-request-openings",
+                    must(cbor::encode(cbor::Value::map(
+                             {{cbor::Value::integer(1), cbor::Value::bytes(shown.encoded)},
+                              {cbor::Value::integer(3), cbor::Value::array(field_items)},
+                              {cbor::Value::integer(5), openings_val}})),
+                         "encode"));
+        seeds.write("held_fuzz", "held-openings",
+                    must(cbor::encode(cbor::Value::map(
+                             {{cbor::Value::integer(1), cbor::Value::bytes(shown.encoded)},
+                              {cbor::Value::integer(3), cbor::Value::array(std::move(field_items))},
+                              {cbor::Value::integer(6), cbor::Value::text("staff")},
+                              {cbor::Value::integer(7), cbor::Value::unsigned_integer(clock.now())},
+                              {cbor::Value::integer(8),
+                               cbor::Value::unsigned_integer(clock.now() + 7 * 86'400'000ULL)},
+                              {cbor::Value::integer(9), cbor::Value::boolean(false)},
+                              {cbor::Value::integer(16), openings_val}})),
+                         "encode"));
+    }
     const auto registered = must(ledger.submit(signed_record.encoded, approvals), "submit");
     clock.advance(1000);
     const Bytes entry = must(ledger.entry(registered.index), "entry");

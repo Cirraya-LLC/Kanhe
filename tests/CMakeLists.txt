@@ -54,6 +54,7 @@ add_executable(kanhe_tests
     core/protocol_v020_test.cpp
     core/protocol_v021_test.cpp
     core/protocol_v022_test.cpp
+    core/protocol_v023_test.cpp
     core/exchange_test.cpp
     core/vm_test.cpp
     crypto/openssl_test.cpp

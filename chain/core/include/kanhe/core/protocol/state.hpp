@@ -37,7 +37,7 @@ inline constexpr std::size_t max_delegation_depth = 16;
 /// The version of the rules a state is built by: raised whenever validation
 /// or application changes what a log replays to, so that a state written by
 /// earlier rules (a snapshot) is not taken for today's.
-inline constexpr std::uint32_t state_rules_version = 8;
+inline constexpr std::uint32_t state_rules_version = 9;
 
 // Ids in state objects are CompactIds: millions of objects.
 struct ActorState {
@@ -62,6 +62,9 @@ struct ActorState {
     /// The organization only: log indices of its guardian settings (spec
     /// v0.20), which its leaf lists with its key rotations.
     std::vector<std::uint64_t> guardian_updates;
+    /// Log indices of delegations whose approval rule names this actor, and
+    /// their revocations (spec v0.23).
+    std::vector<std::uint64_t> approver_updates;
 
     [[nodiscard]] bool is_organization() const noexcept { return !kind.has_value(); }
 };

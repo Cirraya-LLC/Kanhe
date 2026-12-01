@@ -539,8 +539,16 @@ class Book:
                                 "credentials": [], "history": [index]}
         elif creates == "delegation":
             self.delegations[sid] = {"scope": p[7][2], "parent": p.get(4), "revoked": False, "history": [index]}
+            for a in p[7][2].get(10, {}).get(2, []):
+                self.actors[a]["history"].append(index)
         elif creates == "record":
             self.records[sid] = {"history": [index]}
+        if p[1] == 6:
+            d_target = self.delegations.get(p[7][1])
+            if d_target is not None:
+                d_target["revoked"] = True
+                for a in d_target["scope"].get(10, {}).get(2, []):
+                    self.actors[a]["history"].append(index)
         for target in touches:
             obj = self.actors.get(target) or self.delegations.get(target) or self.records.get(target)
             obj["history"].append(index)

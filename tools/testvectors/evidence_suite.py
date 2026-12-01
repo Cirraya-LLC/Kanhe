@@ -346,9 +346,10 @@ class Forge:
         # The actors a rule names are registered in every bundle that holds
         # the grant (v0.20): replay checks them at the grant.
         named = list(scope[10][2]) if 10 in scope else []
-        d = self.add(5, self.key_of(by), by, {1: grantee, 2: scope}, under, creates=2, refs=[grantee, *named],
+        d = self.add(5, self.key_of(by), by, {1: grantee, 2: scope}, under, creates=2,
+                     touches=named, refs=[grantee, *named],
                      presence=presence, approvals=approvals)
-        self.delegations[d] = {"grantor": by, "parent": under, "grantee": grantee}
+        self.delegations[d] = {"grantor": by, "parent": under, "grantee": grantee, "named": named}
         return d
 
     def rotate_key(self, actor: bytes, new: Key, *, by=None, delegation=None, presence=None, approvals=()) -> bytes:
@@ -375,7 +376,9 @@ class Forge:
 
     def revoke_delegation(self, d: bytes, *, by=None, delegation=None) -> bytes:
         by = by or self.org
-        return self.add(6, self.key_of(by), by, {1: d, 2: "project over"}, delegation, touches=[d], refs=[d])
+        named = self.delegations[d].get("named", [])
+        return self.add(6, self.key_of(by), by, {1: d, 2: "project over"}, delegation,
+                        touches=[d, *named], refs=[d])
 
     def set_presence(self, person: bytes, credentials: list, approvals=()) -> bytes:
         return self.add(7, self.root, self.org, {1: person, 2: credentials}, touches=[person], refs=[person],
@@ -488,13 +491,28 @@ class Forge:
         return sorted(events)
 
     def involved(self, subject: bytes, size: int) -> list[bytes]:
-        """Section 11, step 7, with v0.20's additions: the organization,
-        every actor a guardian setting named, and the approver of every
-        approval an entry the bundle holds carries."""
+        """Section 11, step 7, with v0.20 and v0.23: the record (or instance
+        and its contract), related objects, the organization, every guardian,
+        and for every included statement (above genesis) its signer, delegation
+        chain, grantors, approvers, and any agent's responsible person."""
         out = self._involved(subject, size)
-        extra = [self.org, *self.guardians]
+        extra = [self.org]
+        def add_actor(actor_id: bytes):
+            extra.append(actor_id)
+            actor = self.actors.get(actor_id)
+            if actor is not None and actor["kind"] == AGENT and actor["responsible"] is not None:
+                extra.append(actor["responsible"])
+        for guardian in self.guardians:
+            add_actor(guardian)
         for i in self.needed(subject, size):
-            extra += self.info[i].get("approvers", [])
+            if i == 0 or self.info[i]["type"] is None:
+                continue
+            add_actor(self.info[i]["signer"])
+            for d in self.chain(i):
+                extra.append(d)
+                add_actor(self.delegations[d]["grantor"])
+            for approver in self.info[i].get("approvers", []):
+                add_actor(approver)
         return list(dict.fromkeys(out + extra))
 
     def _involved(self, subject: bytes, size: int) -> list[bytes]:
@@ -1974,6 +1992,67 @@ def approval_cases(suite: Suite) -> None:
               "Guardians guard the organization's statements; its root key is rotated without their approvals, "
               "and a record's bundle carries the rotation (the organization's history): replay refuses it.",
               "record", enc(f.bundle(r)), False, rule="5.2, 11 step 3", ledger_id=f.id)
+
+    # --- v0.23: transitive completeness & protected approver delegations -----------------------
+    f = Forge("Transitive Supporting Signer")
+    admin = f.actor(PERSON, "Admin", Key("v023 admin"))
+    d_admin = f.grant(admin, {1: [3]})
+    clerk = f.actor(PERSON, "Clerk", Key("v023 clerk"))
+    d_clerk = f.grant(clerk, {1: [16]})
+    f.rotate_key(clerk, Key("v023 clerk 2"), by=admin, delegation=d_admin)
+    r = f.record(clerk, delegation=d_clerk, fields={"note": "after admin rotation"})
+    rev_admin = f.revoke_actor(admin)
+    rev_d_admin = f.revoke_delegation(d_admin)
+    f.commit()
+    suite.add("supporting-signer-revoked-later",
+              "An administrator rotates a clerk's key under a delegation, the clerk registers a record, and later "
+              "both the administrator and their delegation are revoked: the complete bundle carries both "
+              "revocations and verifies.", "record", enc(f.bundle(r)), True, ledger_id=f.id,
+              facts={"complete": True})
+    suite.add("supporting-signer-revocation-left-out",
+              "An administrator rotates a clerk's key; later the administrator is revoked, and the bundle leaves "
+              "that revocation out: every included statement's signer is involved (v0.23).",
+              "record", enc(f.bundle(r, drop=[f.index[rev_admin]])), False, rule="11 step 7", ledger_id=f.id)
+    suite.add("supporting-delegation-revocation-left-out",
+              "An administrator rotates a clerk's key under a delegation; later that delegation is revoked, and "
+              "the bundle leaves the revocation out: every included statement's delegation chain is involved "
+              "(v0.23).", "record", enc(f.bundle(r, drop=[f.index[rev_d_admin]])), False, rule="11 step 7",
+              ledger_id=f.id)
+
+    f = Forge("Agent Approver Responsible")
+    owner_p = f.actor(PERSON, "Owner", Key("v023 owner"))
+    bot = f.actor(AGENT, "Reviewer Bot", Key("v023 bot"), responsible=owner_p, model="kanhe-test-1")
+    clerk = f.actor(PERSON, "Issuer", Key("v023 issuer"))
+    d_issue = f.grant(clerk, {1: [16], 10: {1: 1, 2: [bot], 3: WEEK, 4: True}})
+    r = f.record(clerk, delegation=d_issue, approvals=[(bot, None)])
+    rev_owner = f.revoke_actor(owner_p)
+    f.commit()
+    suite.add("agent-approver-responsible-revocation-left-out",
+              "An AI agent approves a registration under without_presence; later its responsible person is "
+              "revoked, and the bundle leaves that revocation out: an agent approver's responsible person is "
+              "involved (v0.23).", "record", enc(f.bundle(r, drop=[f.index[rev_owner]])), False,
+              rule="11 step 7", ledger_id=f.id)
+
+    f = Forge("Protected Approver Leaf")
+    admin = f.actor(PERSON, "HR Admin", Key("v023 hr admin"))
+    d_hr = f.grant(admin, {1: [3]})
+    approver_p = f.actor(PERSON, "Protected Signer", Key("v023 protected 1"))
+    other_grantee = f.actor(PERSON, "Grantee", Key("v023 grantee"))
+    d_protect = f.grant(other_grantee, {1: [16], 10: {1: 1, 2: [approver_p], 3: WEEK}})
+    d_plain = f.grant(approver_p, {1: [16]})
+    # Forged log: HR Admin rotates Protected Signer's key while d_protect stands!
+    f.rotate_key(approver_p, Key("v023 protected 2"), by=admin, delegation=d_hr)
+    r = f.record(approver_p, delegation=d_plain, fields={"note": "signed with hijacked key"})
+    f.commit()
+    suite.add("protected-approver-delegation-left-out",
+              "A delegation names an actor in its approval rule, an administrator rotates that actor's key, and "
+              "the bundle omits the delegation to hide the protection: the actor's state leaf lists the "
+              "delegation (v0.23), so completeness fails.",
+              "record", enc(f.bundle(r, drop=[f.index[d_protect]])), False, rule="9, 11 step 7", ledger_id=f.id)
+    suite.add("protected-approver-unauthorized-rotation",
+              "With the protecting delegation included as the actor's state leaf requires (v0.23), replay sees "
+              "that the actor was a protected approver and refuses the administrator's key rotation.",
+              "record", enc(f.bundle(r)), False, rule="5.1, 11 step 3", ledger_id=f.id)
 
 
 DESCRIPTION = (

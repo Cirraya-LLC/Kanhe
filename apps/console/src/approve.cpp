@@ -329,7 +329,8 @@ namespace {
 /// registration's sealed private data and files, or a call's consents), a
 /// registration's fields if they are shown to the approvers, and a note.
 Result<Bytes> hold_request(const Bytes& body, bool submission,
-                           std::vector<protocol::RecordField> fields, const std::string& note) {
+                           std::vector<protocol::RecordField> fields,
+                           std::vector<protocol::RangeOpening> openings, const std::string& note) {
     node::HeldStatement held;
     if (!submission) {
         held.statement = body;
@@ -374,6 +375,7 @@ Result<Bytes> hold_request(const Bytes& body, bool submission,
         }
     }
     held.fields = std::move(fields);
+    held.openings = std::move(openings);
     if (!note.empty()) {
         held.note = note;
     }
@@ -894,17 +896,20 @@ Console::sign_approval(const http::Request& request) const {
     const bool for_approval = prepared->for_approval;
     const protocol::Timestamp lapses_at = prepared->lapses_at;
     std::vector<protocol::RecordField> fields_shown;
+    std::vector<protocol::RangeOpening> openings_shown;
     if (for_approval && show_fields && prepared->draft && !prepared->draft->vault.fields.empty()) {
         if (auto commitment =
                 protocol::commit_fields(*services_.provider, hash, prepared->draft->vault.fields)) {
             fields_shown = std::move(commitment->fields);
+            openings_shown = prepared->draft->vault.openings;
         }
     }
     auto sent = [&](Signing signing) -> std::variant<Signing, http::Response> {
         if (!for_approval) {
             return signing;
         }
-        auto request_body = hold_request(signing.body, signing.submission, fields_shown, note);
+        auto request_body =
+            hold_request(signing.body, signing.submission, fields_shown, openings_shown, note);
         if (!request_body) {
             return error(500, "internal", "the statement could not be sent for approval");
         }

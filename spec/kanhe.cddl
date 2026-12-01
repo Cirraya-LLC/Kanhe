@@ -1,7 +1,7 @@
 ; SPDX-License-Identifier: Apache-2.0
 ; Copyright 2026 Cirraya
 ;
-; The Kanhe protocol (RFC 8610 CDDL). Specification revision v0.22 (draft); the
+; The Kanhe protocol (RFC 8610 CDDL). Specification revision v0.23 (draft); the
 ; wire protocol version (statement key 0) is 1.
 ;
 ; Revision history:
@@ -93,6 +93,13 @@
 ;         encoding and a SHA-256 commitment of its own; range openings
 ;         files; range proofs in a record's evidence bundle (key 12), of
 ;         system 1 (Longfellow ZK). Earlier objects remain valid.
+;   v0.23 transitive completeness and provable openings for approvers:
+;         completeness (step 7) involves every included statement's signer,
+;         delegation chain, grantors, and responsible people, and agent
+;         approvers' responsible people; an actor's state leaf also lists
+;         grants and revocations of delegations whose approval rule names it;
+;         approval-file key 8 carries range openings when fields are shown on
+;         a registration with provable values.
 ;
 ; Every structure is encoded as deterministic CBOR (RFC 8949 section 4.2.1) in
 ; the Kanhe profile: no floats, no indefinite lengths, no duplicate keys.
@@ -757,16 +764,15 @@ inclusion-proof = [
 ;      the bundle includes it, with its receipt): checks it as replay would
 ;      (log key, ledger, tree hash, its own index), verifies every state
 ;      proof against its state root (at most one per object), and for the
-;      record and each object involved in its events (the signer, an agent
-;      signer's accountable person, and every delegation in the chain with
-;      its grantor; for an instance, its contract; for a child, the events
-;      of its ancestors' included calls too, but no ancestor itself)
-;      requires a proof whose leaf equals that object's leaf in the replayed
-;      state. From v0.20 the involved objects also include the
+;      record, its related objects, for an instance its contract (no ancestor
+;      itself), and, from v0.23, for every included statement its signer, an
+;      agent signer's accountable person, and every delegation in the chain
+;      with its grantor (and an agent grantor's accountable person), plus the
 ;      organization, every actor a guardian setting in the bundle names, and
-;      the approver of every approval any included entry carries (whose
-;      histories are then included whole, and the approvers in them in
-;      turn). Then nothing was omitted: the report is complete.
+;      the approver of every approval any included entry carries (with an
+;      agent approver's accountable person), requires a proof whose leaf
+;      equals that object's leaf in the replayed state. Then nothing was
+;      omitted: the report is complete.
 ;      Without that commitment, a bundle cannot rule out omissions (such as
 ;      a later revocation).
 ;   8. to 10. anchors, membership proofs, and source proofs (spec section 11);
@@ -791,13 +797,14 @@ inclusion-proof = [
 ;   subtree of one object   HASH(0x00 || state-leaf)
 ;   any other subtree       HASH(0x01 || left || right)
 ; A leaf lists every log index that created or changed the object, as of the
-; commitment: for actors registration, key rotations, passkey changes, and
-; revocation; for delegations grant and revocation; for records every
-; statement about them. The organization's leaf is [1, ledger_id, [0, ...]],
-; with every rotation of its root key and of the log key (v0.4) and every
-; guardian setting (v0.20), so a complete bundle shows them all. Approving
-; changes no leaf, and a guardian setting is in the organization's leaf
-; only.
+; commitment: for actors registration, key rotations, passkey changes,
+; revocation, and (v0.23) the grant and revocation of every delegation whose
+; approval rule names the actor; for delegations grant and revocation; for
+; records every statement about them. The organization's leaf is
+; [1, ledger_id, [0, ...]], with every rotation of its root key and of the
+; log key (v0.4) and every guardian setting (v0.20), so a complete bundle
+; shows them all. Approving changes no leaf, and a guardian setting is in the
+; organization's leaf only.
 ; Contracts list their deploy and retire (v0.6); instances their creation
 ; and every call. A child (v0.7) starts with the call that created it, which
 ; its parent's history lists too.
@@ -1270,7 +1277,9 @@ submission-parts = { submission-part-entries }
 ; format version, any other key, a statement that does not decode or is a
 ; genesis, an approval that does not decode, is not for that statement and
 ; its ledger, or repeats an approver, fields for a statement that is not a
-; registration or that do not give its field root and field count, and
+; registration or that do not give its field root and field count, range
+; openings without shown fields, for a registration without provable values,
+; or not matching every provable commitment and its shown field, and
 ; submission parts the statement does not take.
 approval-file = {
   1 => 1,                      ; format version
@@ -1284,6 +1293,8 @@ approval-file = {
   ? 6 => [+ record-field],     ; a registration's fields, every one, in the
                                ; order of their leaves: shown to approvers
   ? 7 => tstr,                 ; a note for people, 1-1000 bytes
+  ? 8 => [1*64 range-opening], ; v0.23: only with key 6 on a registration with
+                               ; provable values, one per provable value
 }
 
 ; ---------------------------------------------------------------------------

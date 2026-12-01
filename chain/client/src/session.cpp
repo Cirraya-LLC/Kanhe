@@ -335,7 +335,8 @@ protocol::Id Session::submit(const crypto::Signer& signer, protocol::Body body,
                              const std::optional<PresenceRequest>& presence,
                              const SealVault& seal_vault, std::span<const Bytes> consents,
                              const SealFiles& seal_files,
-                             std::span<const protocol::RecordField> fields) {
+                             std::span<const protocol::RecordField> fields,
+                             std::span<const protocol::RangeOpening> openings) {
     const protocol::SignedStatement signed_statement =
         sign(signer, std::move(body), delegation, std::move(provenance), presence);
     std::optional<Bytes> sealed;
@@ -346,7 +347,7 @@ protocol::Id Session::submit(const crypto::Signer& signer, protocol::Body body,
     if (seal_files) {
         files = seal_files(signed_statement.id);
     }
-    return submit_signed(signed_statement, sealed, consents, files, fields);
+    return submit_signed(signed_statement, sealed, consents, files, fields, openings);
 }
 
 protocol::SignedStatement Session::sign(const crypto::Signer& signer, protocol::Body body,
@@ -417,7 +418,8 @@ protocol::Id Session::submit_signed(const protocol::SignedStatement& signed_stat
                                     const std::optional<Bytes>& sealed,
                                     std::span<const Bytes> consents,
                                     std::span<const node::SealedFile> files,
-                                    std::span<const protocol::RecordField> fields) {
+                                    std::span<const protocol::RecordField> fields,
+                                    std::span<const protocol::RangeOpening> openings) {
     // Approvals (v0.20): a statement whose rules its signer alone does not
     // meet is sent for approval, or refused with its rules in words.
     if (!state().statement_index(signed_statement.id)) {
@@ -430,7 +432,8 @@ protocol::Id Session::submit_signed(const protocol::SignedStatement& signed_stat
                 if (!approval_mode_.send) {
                     throw ActionError{needs_text(rules)};
                 }
-                return send_for_approval(signed_statement, sealed, consents, files, fields, tally);
+                return send_for_approval(signed_statement, sealed, consents, files, fields,
+                                         openings, tally);
             }
         }
     }
@@ -464,6 +467,7 @@ protocol::Id Session::send_for_approval(const protocol::SignedStatement& signed_
                                         std::span<const Bytes> consents,
                                         std::span<const node::SealedFile> files,
                                         std::span<const protocol::RecordField> fields,
+                                        std::span<const protocol::RangeOpening> openings,
                                         const protocol::ApprovalTally& tally) {
     const ApprovalMode& mode = approval_mode_;
     protocol::SubmissionParts parts;
@@ -473,11 +477,13 @@ protocol::Id Session::send_for_approval(const protocol::SignedStatement& signed_
         parts.files.emplace_back(f.index, f.sealed);
     }
     std::vector<protocol::RecordField> shown;
+    std::vector<protocol::RangeOpening> shown_openings;
     if (mode.show_fields) {
         if (fields.empty()) {
             throw UsageError{"only a record's registration has fields to show its approvers"};
         }
         shown.assign(fields.begin(), fields.end());
+        shown_openings.assign(openings.begin(), openings.end());
     }
     SentForApproval sent{signed_statement.id, std::nullopt, !shown.empty(), tally, nullptr};
     if (mode.file) {
@@ -491,6 +497,7 @@ protocol::Id Session::send_for_approval(const protocol::SignedStatement& signed_
             file.parts = parts;
         }
         file.fields = shown;
+        file.openings = shown_openings;
         file.note = mode.note;
         // Owner-only: it may hold fields in clear.
         write_file(path, unwrap(protocol::encode_approval_file(file), "writing the approval file"),
@@ -503,6 +510,7 @@ protocol::Id Session::send_for_approval(const protocol::SignedStatement& signed_
             held.parts = unwrap(protocol::encode_submission_parts(parts), "the submission's parts");
         }
         held.fields = shown;
+        held.openings = shown_openings;
         held.note = mode.note;
         if (remote_) {
             const Bytes body =

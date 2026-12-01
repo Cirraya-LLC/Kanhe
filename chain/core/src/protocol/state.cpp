@@ -1508,10 +1508,15 @@ Status LedgerState::apply(const crypto::Provider& provider, const SignedStatemen
                 delegation.granted_at_index = index;
                 delegations_.insert_or_assign(key_of(id), std::move(delegation));
                 changes_.push_back(key_of(id));
-                // Its approvers' keys are protected while it stands (v0.20).
+                // Its approvers' keys are protected while it stands (v0.20),
+                // and its grant and revocation are in their leaves (v0.23).
                 if (b.scope.approvals) {
                     for (const Id& approver : b.scope.approvals->approvers) {
                         ++named_approvers_[key_of(approver)];
+                        if (ActorState* a = actors_.find(key_of(approver))) {
+                            a->approver_updates.push_back(index);
+                            changes_.push_back(key_of(approver));
+                        }
                     }
                 }
                 return {};
@@ -1526,6 +1531,10 @@ Status LedgerState::apply(const crypto::Provider& provider, const SignedStatemen
                         const auto named = named_approvers_.find(key_of(approver));
                         if (named != named_approvers_.end() && --named->second == 0) {
                             named_approvers_.erase(named);
+                        }
+                        if (ActorState* a = actors_.find(key_of(approver))) {
+                            a->approver_updates.push_back(index);
+                            changes_.push_back(key_of(approver));
                         }
                     }
                 }

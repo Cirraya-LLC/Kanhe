@@ -140,8 +140,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         const auto again = protocol::decode_approval_file(provider, *written);
         require(again.has_value() && again->statement.id == file->statement.id &&
                 again->approvals.size() == file->approvals.size() &&
-                again->fields == file->fields && again->note == file->note &&
-                again->parts == file->parts);
+                again->fields == file->fields && again->openings == file->openings &&
+                again->note == file->note && again->parts == file->parts);
         require_same(protocol::encode_approval_file(*again), *written);
     }
     return 0;

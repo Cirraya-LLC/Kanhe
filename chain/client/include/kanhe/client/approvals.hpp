@@ -69,6 +69,12 @@ struct ApprovalReview {
     protocol::ApprovalTally tally;
     /// Declines recorded beside the held statement, if any.
     std::vector<ApprovalDecline> declines;
+    /// Whether shown fields on a registration with provable values were
+    /// verified against their provable commitments (spec v0.23).
+    bool provable_checked = false;
+    /// Set when `fields` are shown on a registration with provable values,
+    /// and their range openings are missing or do not match.
+    std::optional<std::string> unverified_provable;
     bool signer_verified = false;
     protocol::Timestamp now = 0;
 };

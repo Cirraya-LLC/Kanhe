@@ -113,6 +113,9 @@ struct HeldStatement {
     std::optional<Bytes> parts;
     /// A registration's fields, shown to approvers; kept only while held.
     std::vector<protocol::RecordField> fields;
+    /// Range openings for a registration's provable values when `fields` are
+    /// shown (spec v0.23); kept only while held.
+    std::vector<protocol::RangeOpening> openings;
     std::optional<std::string> note;
     /// Ascending by approver.
     std::vector<KeptApproval> approvals;

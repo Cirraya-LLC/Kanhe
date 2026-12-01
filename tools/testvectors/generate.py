@@ -6041,6 +6041,8 @@ def main() -> None:
         range_vectors.generate(args.openssl, args.range_helper)
     else:
         print("no --range-helper: left testvectors/protocol-v0.22.json as it is")
+    import v023_vectors
+    v023_vectors.generate()
     generate_vm_v1()
     import evidence_suite
     evidence_suite.generate(args.openssl, args.range_helper)

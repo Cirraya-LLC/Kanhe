@@ -559,48 +559,56 @@ def event_indices(ledger: rules.Ledger, subject) -> list:
 
 
 def involved_objects(ledger: rules.Ledger, subject) -> dict:
-    """Section 11, step 7: the record, or the instance and its contract, and
-    for each of its events the signer, an agent signer's responsible person,
-    and every delegation in the chain with its grantor. A child's ancestors
-    need no proof, but their included calls count as events. A claim's source
-    (v0.14) is involved, and its statements count as events too, the
-    registration that superseded it included. From v0.20, also the
-    organization, every guardian, and every approver of an included entry.
-    Returns {id: state kind}."""
+    """Section 11, step 7: the record, or the instance and its contract, its
+    related objects (whose statements must all be included), and from v0.23,
+    for every included statement (above genesis) its signer, an agent signer's
+    responsible person, and every delegation in its chain with its grantor
+    (and an agent grantor's responsible person), plus the organization, every
+    guardian, and every approver of an included entry (with an agent
+    approver's responsible person). Returns {id: state kind}."""
     events = event_indices(ledger, subject)
     if isinstance(subject, rules.Record):
         involved = {subject.id: statetree.RECORD}
     else:
         involved = {subject.id: statetree.INSTANCE, subject.contract: statetree.CONTRACT}
     # Its related objects (a claim's source, v0.14; its local sources and the
-    # scripts its events name, v0.18): their statements count as events too,
+    # scripts its events name, v0.18): their statements must all be included,
     # and bring in no further related objects.
     for record_id in related_records(ledger, subject, events):
         related = ledger.records.get(record_id)
         if related is None:
             fail("the bundle does not hold a record its record's events name")
+        for index in related.history:
+            if index not in ledger.applied:
+                fail("the bundle leaves out a statement of a record its record's events name")
         involved[record_id] = statetree.RECORD
         events = sorted(set(events) | set(related.history))
-    for index in events:
-        applied = ledger.applied[index]
-        signer = ledger.actors[applied.signer]
-        involved[signer.id] = statetree.ACTOR
-        if signer.kind == AGENT and signer.responsible is not None:
-            involved[signer.responsible] = statetree.ACTOR
+
+    def add_actor(actor_id: bytes):
+        involved.setdefault(actor_id, statetree.ACTOR)
+        actor = ledger.actors.get(actor_id)
+        if actor is not None and actor.kind == rules.AGENT and actor.responsible is not None:
+            involved.setdefault(actor.responsible, statetree.ACTOR)
+
+    def add_applied(applied: rules.Applied):
+        add_actor(applied.signer)
         for delegation_id in applied.chain:
-            involved[delegation_id] = statetree.DELEGATION
-            involved[ledger.delegations[delegation_id].grantor] = statetree.ACTOR
-    # v0.20: the organization, whose leaf lists every guardian setting; every
-    # actor a guardian setting the bundle includes names; and the approver of
-    # every approval any included entry carries, event or not.
+            involved.setdefault(delegation_id, statetree.DELEGATION)
+            add_actor(ledger.delegations[delegation_id].grantor)
+
+    for index in events:
+        add_applied(ledger.applied[index])
+    for index, applied in sorted(ledger.applied.items()):
+        if index > 0:
+            add_applied(applied)
     involved.setdefault(ledger.id, statetree.ACTOR)
     for setting in ledger.guardian_settings:
         if setting.body.rule is not None:
             for guardian in setting.body.rule.approvers:
-                involved.setdefault(guardian, statetree.ACTOR)
+                add_actor(guardian)
     for applied in ledger.applied.values():
         for result in applied.approvals:
-            involved.setdefault(result.approval.approver, statetree.ACTOR)
+            add_actor(result.approval.approver)
     return involved
 
 

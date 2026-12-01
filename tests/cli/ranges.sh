@@ -365,4 +365,85 @@ ISSUED="$(result 1 "['structuredContent']['record_id']")"
 [ ! -e agent2.cbor ] || fail "nothing written"
 sed -n 7p responses.txt | contains '"name":"kanhe_prove_range"' || fail "tools/list"
 
+# --- Approvals with provable values and shown fields (spec v0.23) ----------------------
+run key generate --out app1.key > /dev/null
+run key generate --out app2.key > /dev/null
+APP1="$(run actor add --as root.key --kind person --name "Approver One" --key app1.key | id_from)"
+APP2="$(run actor add --as root.key --kind person --name "Approver Two" --key app2.key | id_from)"
+run key generate --out clerk-v23.key > /dev/null
+CLERK23="$(run actor add --as root.key --kind person --name "Offer Clerk" --key clerk-v23.key | id_from)"
+run delegation grant --as root.key --to "$CLERK23" --allow record-register \
+    --record-types example.org.staff/1 --approvals 2 --approver "$APP1" --approver "$APP2" \
+    --approvals-without-presence --days 7 > /dev/null
+
+# File workflow: carries range openings (key 8), checked by `approval show` and `approval give`.
+run record issue --as clerk-v23.key --type example.org.staff/1 \
+    --field name="Lee Ka Yan" --field monthly_salary="HKD 42,000.00" \
+    --provable monthly_salary:money:HKD:2 \
+    --for-approval offer.kanheapproval --show-fields > /dev/null
+run approval show offer.kanheapproval | contains "field root and provable commitments" ||
+    fail "approval show verifies provable commitments"
+[ "$(run approval show offer.kanheapproval --json | json 'd["provable_checked"]')" = True ] ||
+    fail "provable_checked json"
+
+# Stripping key 8 (openings) while keeping shown fields makes `approval give` refuse.
+python3 - offer.kanheapproval stripped.kanheapproval <<'PY'
+import sys
+# Minimal deterministic CBOR decoder/encoder to drop map key 8 from offer.kanheapproval
+data = open(sys.argv[1], "rb").read()
+def read_item(b, i):
+    major = b[i] >> 5
+    info = b[i] & 0x1f
+    i += 1
+    if info < 24: n = info
+    elif info == 24: n, i = b[i], i + 1
+    elif info == 25: n, i = int.from_bytes(b[i:i+2], "big"), i + 2
+    elif info == 26: n, i = int.from_bytes(b[i:i+4], "big"), i + 4
+    elif info == 27: n, i = int.from_bytes(b[i:i+8], "big"), i + 8
+    else: raise ValueError("indefinite")
+    if major in (0, 1, 7): return (major, n), i
+    if major in (2, 3): return (major, b[i:i+n]), i + n
+    if major == 4:
+        arr = []
+        for _ in range(n):
+            v, i = read_item(b, i)
+            arr.append(v)
+        return (4, arr), i
+    if major == 5:
+        mp = []
+        for _ in range(n):
+            k, i = read_item(b, i)
+            v, i = read_item(b, i)
+            mp.append((k, v))
+        return (5, mp), i
+    if major == 6:
+        v, i = read_item(b, i)
+        return (6, (n, v)), i
+    raise ValueError(major)
+def head(major, n):
+    if n < 24: return bytes([(major << 5) | n])
+    for sz, info in ((1, 24), (2, 25), (4, 26), (8, 27)):
+        if n < (1 << (8 * sz)): return bytes([(major << 5) | info]) + n.to_bytes(sz, "big")
+def write_item(it):
+    m, v = it
+    if m in (0, 1, 7): return head(m, v)
+    if m in (2, 3): return head(m, len(v)) + v
+    if m == 4: return head(4, len(v)) + b"".join(write_item(x) for x in v)
+    if m == 5: return head(5, len(v)) + b"".join(write_item(k) + write_item(val) for k, val in v)
+    if m == 6: return head(6, v[0]) + write_item(v[1])
+root, end = read_item(data, 0)
+assert end == len(data) and root[0] == 5
+filtered = (5, [(k, v) for k, v in root[1] if k != (0, 8)])
+open(sys.argv[2], "wb").write(write_item(filtered))
+PY
+expect_exit 2 approval give stripped.kanheapproval --as app1.key --yes
+contains "without their openings" out.txt || fail "refuses shown fields without openings"
+
+# Honest file approves and registers cleanly.
+run approval give offer.kanheapproval --as app1.key --yes --out offer1.kanheapproval > /dev/null
+run approval give offer1.kanheapproval --as app2.key --yes --out offer2.kanheapproval > /dev/null
+APPROVED_REC="$(run approval submit offer2.kanheapproval --json | json 'd["statement_id"]')"
+[ "$(run record show "$APPROVED_REC" --json | json 'd["provable"][0]["field"]')" = monthly_salary ] ||
+    fail "approved record registered with provable value"
+
 echo "ranges: passed"

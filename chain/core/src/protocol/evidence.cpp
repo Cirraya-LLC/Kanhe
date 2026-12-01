@@ -178,6 +178,13 @@ std::vector<Id> involved_objects(const LedgerState& state, const Id& record,
             out.push_back(id);
         }
     };
+    auto add_actor = [&](const Id& id) {
+        add(id);
+        if (const ActorState* actor = state.actor(id);
+            actor != nullptr && actor->kind == ActorKind::agent && actor->responsible) {
+            add(*actor->responsible);
+        }
+    };
     add(record);
     if (const InstanceState* instance = state.instance(record)) {
         add(instance->contract);
@@ -189,11 +196,7 @@ std::vector<Id> involved_objects(const LedgerState& state, const Id& record,
         if (!statement.actor_id) {
             continue;
         }
-        add(*statement.actor_id);
-        if (const ActorState* actor = state.actor(*statement.actor_id);
-            actor != nullptr && actor->kind == ActorKind::agent && actor->responsible) {
-            add(*actor->responsible);
-        }
+        add_actor(*statement.actor_id);
         std::optional<Id> next = statement.delegation_id;
         for (std::size_t links = 0; next && links < 64; ++links) {
             add(*next);
@@ -201,12 +204,12 @@ std::vector<Id> involved_objects(const LedgerState& state, const Id& record,
             if (delegation == nullptr) {
                 break;
             }
-            add(delegation->grantor);
+            add_actor(delegation->grantor);
             next = delegation->parent;
         }
     }
     for (const Id& id : approvers) {
-        add(id);
+        add_actor(id);
     }
     return out;
 }
@@ -1752,9 +1755,9 @@ Result<EvidenceReport> detail::verify_bundle_as_given(const crypto::Provider& pr
     if (last != included.end()) {
         const crypto::Digest* state_root = &last->commitment->commitment.state_root;
         report.state_commitment = last->commitment->commitment;
-        // The related records' statements count as events too (each one
-        // included: the replayed state knows no other).
-        std::vector<Statement> events = own_events;
+        // The related records' statements must all be included, and from v0.23
+        // every included statement (above genesis) involves its signer,
+        // delegation chain, grantors, and responsible people.
         for (const Id& id : related) {
             const RecordState* r = state->record(id);
             if (r == nullptr) {
@@ -1762,12 +1765,17 @@ Result<EvidenceReport> detail::verify_bundle_as_given(const crypto::Provider& pr
                     "the bundle does not include a record its record's events name");
             }
             for (const std::uint64_t index : r->history.to_vector()) {
-                const Included* item = statement_at(index);
-                if (item == nullptr) {
+                if (statement_at(index) == nullptr) {
                     return verification_failure(
                         "the bundle leaves out a statement of a record its record's events name");
                 }
-                events.push_back(item->statement.statement);
+            }
+        }
+        std::vector<Statement> events;
+        events.reserve(included.size());
+        for (const Included& item : included) {
+            if (!item.commitment && item.index > 0) {
+                events.push_back(item.statement.statement);
             }
         }
         std::map<IdKey, const StateProof*> proven;

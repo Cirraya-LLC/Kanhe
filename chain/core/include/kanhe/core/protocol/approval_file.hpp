@@ -16,6 +16,7 @@
 #include <kanhe/core/crypto.hpp>
 #include <kanhe/core/error.hpp>
 #include <kanhe/core/protocol/approvals.hpp>
+#include <kanhe/core/protocol/ranges.hpp>
 #include <kanhe/core/protocol/record.hpp>
 #include <kanhe/core/protocol/statement.hpp>
 
@@ -74,6 +75,13 @@ struct SubmissionParts {
                                         const Statement& statement,
                                         std::span<const RecordField> fields);
 
+/// Whether `openings` open every provable commitment of the registration
+/// `statement` to the value shown in `fields` (spec v0.23, section 5.1).
+[[nodiscard]] Status check_shown_openings(const crypto::Provider& provider,
+                                          const Statement& statement,
+                                          std::span<const RecordField> fields,
+                                          std::span<const RangeOpening> openings);
+
 struct ApprovalFile {
     /// The signed statement, parsed under the file's ledger hash: its id is
     /// computed from the bytes, never taken from the file.
@@ -87,6 +95,9 @@ struct ApprovalFile {
     std::vector<RecordField> fields;
     /// A note for people, 1 to 1,000 bytes.
     std::optional<std::string> note;
+    /// Range openings for a registration's provable values when `fields` are
+    /// shown (spec v0.23, key 8); empty: none.
+    std::vector<RangeOpening> openings;
 };
 
 /// Writes an approval file, refusing what a reader would refuse.

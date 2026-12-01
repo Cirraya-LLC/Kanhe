@@ -532,6 +532,9 @@ class Ledger(contracts.ContractRules):
                 fail("a delegation chain holds at most 16 delegations")
         self.delegations[applied.id] = Delegation(id=applied.id, grantor=signer.id, grantee=grantee.id,
                                                   scope=scope, parent=parent, history=[applied.index])
+        if scope.approval_rule is not None:
+            for approver in scope.approval_rule.approvers:
+                self.actors[approver].history.append(applied.index)
 
     def _delegation_revoke(self, applied: Applied, signer: Actor, chain):
         delegation = self.delegations.get(applied.statement.fields["target"])
@@ -543,6 +546,9 @@ class Ledger(contracts.ContractRules):
             fail("the delegation is revoked already")
         delegation.revoked = True
         delegation.history.append(applied.index)
+        if delegation.scope.approval_rule is not None:
+            for approver in delegation.scope.approval_rule.approvers:
+                self.actors[approver].history.append(applied.index)
 
     def _actor_set_presence(self, applied: Applied, signer: Actor, chain):
         f = applied.statement.fields

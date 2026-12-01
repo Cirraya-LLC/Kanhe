@@ -166,6 +166,19 @@ held_provable_openings(const crypto::Provider& provider, const protocol::LedgerS
     if (body.provable.empty()) {
         return nlohmann::json();
     }
+    if (!held.openings.empty()) {
+        if (const auto checked =
+                protocol::check_shown_openings(provider, statement, held.fields, held.openings);
+            !checked) {
+            return std::string(checked.error().detail);
+        }
+        nlohmann::json openings = nlohmann::json::array();
+        for (const protocol::RangeOpening& o : held.openings) {
+            openings.push_back(
+                {{"field", o.name}, {"salt", to_base64url(o.salt)}, {"x", std::to_string(o.x)}});
+        }
+        return openings;
+    }
     if (keys == nullptr || !keys->unlocked() || !keys->vault_public_key()) {
         return std::string("the console is locked: unlock it first");
     }

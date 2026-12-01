@@ -131,11 +131,23 @@ inline constexpr std::size_t max_range_openings_file = 65536;
 /// Fails with Errc::malformed, or Errc::limit_exceeded for a larger file.
 [[nodiscard]] Result<Bytes> encode_range_openings(const RangeOpenings&);
 [[nodiscard]] Result<RangeOpenings> decode_range_openings(ByteView);
+/// A list of 1 to 64 range openings (`[1*64 range-opening]`), names of 1 to 64
+/// bytes strictly ascending and 32-byte salts, and back (for `range-openings`
+/// key 3 and `approval-file` key 8).
+[[nodiscard]] Result<cbor::Value> range_openings_list_value(std::span<const RangeOpening>);
+[[nodiscard]] Result<std::vector<RangeOpening>> range_openings_list_from(const cbor::Value&);
 
 /// v = x + 2^63.
 [[nodiscard]] constexpr std::uint64_t range_v(std::int64_t x) noexcept {
     return static_cast<std::uint64_t>(x) ^ (std::uint64_t{1} << 63);
 }
+/// A shown field's value read in `encoding`, as an issuer reads a field when
+/// committing to a provable value (section 6): an integer or decimal text
+/// (spaces trimmed, commas allowed) for a number, `[amount, currency, scale]`
+/// or decimal text with optional `"CCY "` prefix in the encoding's currency
+/// for money, or `"YYYY-MM-DD"` for a date.
+[[nodiscard]] Result<std::int64_t> provable_field_x(const ProvableEncoding&,
+                                                    const cbor::Value& field_value);
 /// A bound (claim value form) read in `encoding`, as section 11.3 reads it:
 /// refused (Errc::malformed, a message saying why) when not of the encoding's
 /// form, of another currency or scale, with too many decimals, or out of range.

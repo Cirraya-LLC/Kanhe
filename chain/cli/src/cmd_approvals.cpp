@@ -83,7 +83,17 @@ void print_review(const Session& session, const client::ApprovalReview& review,
         std::println("note:          {}", *review.file.note);
     }
     if (!review.file.fields.empty()) {
-        std::println("fields:        shown by its preparer, and they give the record's field root");
+        if (review.unverified_provable) {
+            std::println("fields:        shown by its preparer (give the record's field root; "
+                         "PROVABLE COMMITMENTS NOT VERIFIED: {})",
+                         *review.unverified_provable);
+        } else if (review.provable_checked) {
+            std::println("fields:        shown by its preparer, and they give the record's field "
+                         "root and provable commitments");
+        } else {
+            std::println("fields:        shown by its preparer, and they give the record's field "
+                         "root");
+        }
         for (const protocol::RecordField& f : review.file.fields) {
             std::println("  {}: {}", f.name, verifier::display_value(f.value));
         }

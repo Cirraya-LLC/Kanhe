@@ -3460,6 +3460,11 @@ Result<protocol::EvidenceBundle> Ledger::export_evidence(LogKeys log_keys,
                     need_actor(body.actor, index);
                 } else if constexpr (std::is_same_v<Body, protocol::DelegationGrantBody>) {
                     need_actor(body.grantee, index);
+                    if (body.scope.approvals) {
+                        for (const protocol::Id& approver : body.scope.approvals->approvers) {
+                            need_actor(approver, index);
+                        }
+                    }
                 } else if constexpr (std::is_same_v<Body, protocol::DelegationRevokeBody>) {
                     need_delegation(body.delegation);
                 } else if constexpr (std::is_same_v<Body, protocol::RecordEndorseBody> ||
@@ -3504,23 +3509,46 @@ Result<protocol::EvidenceBundle> Ledger::export_evidence(LogKeys log_keys,
                 return std::unexpected(parsed.error());
             }
             const protocol::Statement& statement = parsed->statement;
+            auto involve_actor = [&](const protocol::Id& actor_id) {
+                need_actor(actor_id, index);
+                found.push_back(actor_id);
+                if (const protocol::ActorState* a = state.actor(actor_id);
+                    a != nullptr && a->kind == protocol::ActorKind::agent && a->responsible) {
+                    const protocol::Id resp = *a->responsible;
+                    need_actor(resp, index);
+                    found.push_back(resp);
+                }
+            };
             if (statement.actor_id) {
-                need_actor(*statement.actor_id, index);
+                involve_actor(*statement.actor_id);
             }
             if (statement.delegation_id) {
                 need_delegation(*statement.delegation_id);
+                std::optional<protocol::Id> next = statement.delegation_id;
+                for (std::size_t links = 0; next && links < 64; ++links) {
+                    found.push_back(*next);
+                    const protocol::DelegationState* d = state.delegation(*next);
+                    if (d == nullptr) {
+                        break;
+                    }
+                    found.push_back(d->grantor);
+                    if (const protocol::ActorState* g = state.actor(d->grantor);
+                        g != nullptr && g->kind == protocol::ActorKind::agent && g->responsible) {
+                        found.push_back(*g->responsible);
+                    }
+                    next = d->parent;
+                }
             }
             // Its approvers (v0.20): registered, with their keys and
-            // credentials as of it, and involved.
+            // credentials as of it, and involved (with an agent approver's
+            // responsible person, v0.23).
             for (const protocol::Id& approver : protocol::approvers_of(*entry)) {
-                need_actor(approver, index);
-                found.push_back(approver);
+                involve_actor(approver);
             }
             if (const auto* set = std::get_if<protocol::LedgerSetGuardiansBody>(&statement.body);
                 set != nullptr && set->guardians) {
                 for (const protocol::Id& guardian : set->guardians->approvers) {
-                    need_actor(guardian, index);
-                    found.push_back(guardian);
+                    involve_actor(guardian);
                 }
             }
             visit_body(statement, index);

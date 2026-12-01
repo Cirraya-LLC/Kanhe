@@ -440,12 +440,12 @@ protocol::Id issue_record(Session& session, const crypto::Signer& signer,
             return files;
         };
     }
-    // Its fields go to its approvers too if the approval mode shows them
-    // (spec v0.20).
+    // Its fields (and provable openings, spec v0.23) go to its approvers too
+    // if the approval mode shows them (spec v0.20).
     const protocol::Id id = session.submit(
         signer, body, request.delegation, request.provenance, request.presence,
         [&](const protocol::Id& record) { return seal_vault(ledger, record, vault, vault_key); },
-        {}, seal_files, vault.fields);
+        {}, seal_files, vault.fields, vault.openings);
     if (kept_vault != nullptr) {
         *kept_vault = std::move(vault);
     }
