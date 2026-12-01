@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       seconds:
-        description: Seconds to run each fuzz target (empty: two hours shared; capped to fit the job timeout)
+        description: "Seconds to run each fuzz target (empty: two hours shared; capped to fit the job timeout)"
         default: ""
 
 permissions:
