@@ -23,7 +23,7 @@ Like a spreadsheet, the chain knows nothing of what you keep in it: a certificat
 record you define in the console, and the [examples](examples/) show how other things are
 built.
 
-> **Alpha: pre-release software.** The protocol specification (revision v0.19) is a draft and may change,
+> **Alpha: pre-release software.** The protocol specification (revision v0.22) is a draft and may change,
 > and so may interfaces and file formats; ledgers and evidence made with this version may need
 > to be made again with a later one. The code has not been audited yet; see
 > [Security](#security) for how to report a vulnerability and the known open items.
@@ -949,8 +949,9 @@ kanhe export RECORD --disclose taken --vault-key vault.key --out evidence.cbor
 ```
 
 The ledger id must be given on first use of an `http://` URL. Commands that administer the server's
-own files and keys (`init`, `serve`, `token`, `replica`, `backup`, `vault`, `peer`, `access`, `mcp`)
-run where the ledger is.
+own files and keys or its peers and trust nodes (`init`, `serve`, `token`, `replica`, `backup`,
+`vault`, `peer`, `access`, `relay`, `archive`, `cluster init` and `join`, `contract send` and
+`fetch`, `keeper due`, `record source`, `trust node` and `archive`) run where the ledger is.
 
 ## Clusters and failover
 
@@ -1239,11 +1240,14 @@ of these things, and every one of them can be changed or written anew.
 
 | Example | What it shows |
 |---|---|
+| [day-student](examples/day-student/) | A school's offices: a student's application signed by four offices in turn while the form keeps changing, each version its own deploy so work started on an older form finishes as started; private fields, with security shown only name and class |
 | [lending](examples/lending/) | Two people: a camera lent and brought back, the borrower's consent on his own ledger, private details in a record, the history verified offline. No server |
 | [supply-agreement](examples/supply-agreement/) | Trade: an agreement signed once a supplier's manager and a bank's AI agent (through MCP) consent; a registrar; SM2 and SM3 |
 | [receivable-financing](examples/receivable-financing/) | Supply-chain finance: a receivable pledged to a bank, a second pledge refused, released, sold, and paid; a regulator as witness |
+| [supply-chain-privacy](examples/supply-chain-privacy/) | Supply-chain privacy: a tier-1 supplier's order to its own supplier with fields disclosed one by one so the tier-2 supplier never learns who the customer is, while the bank sees everything and lends against the pledged receivable |
 | [multi-tier-split](examples/multi-tier-split/) | Supply-chain finance: a receivable split down a supply chain across six organizations, a part pledged after its chain is verified offline |
 | [shipment](examples/shipment/) | A chain of custody: goods kept cold handed from a shipper to a carrier, a transit warehouse, and a consignee; a driver signs each handover in person, a data logger (a device) posts readings, a keeper marks the shipment late, a charge per day late, a QR code at delivery, a delivery notice an executor sends and answers, an insurer's claim; SM2 and SM3 |
+| [events](examples/events/) | Custom vocabulary: a concert ticket in the words of the organizer's own vocabulary pack (`events.vocab`, in three languages with standard terms), deployed with the pack embedded so anyone verifies it without the file |
 | [idc-hosting](examples/idc-hosting/) | Services: a server rented and billed each month, on the `services` and `commerce` packs; the provider's ledger on a three-member cluster with its keeper; an executor with two webhooks (a control panel, a billing system); a notice answered by an AI agent through MCP and a payment answered by hand; suspended when overdue, resumed when paid, terminated and its address reclaimed |
 
 The scripts run in the test suite (`ctest -R demo_`), so they keep working.
@@ -1279,10 +1283,8 @@ What the chain does not do yet, as of this version (the Bo language's own are in
   a cluster refuses peers' access requests and receipts for now (it would not replicate them).
 - **Credentials** are secured with JOSE; SD-JWT VC, which the EU's digital identity wallet asks
   for, is planned.
-- **Long-term evidence:** the web console has no screen for a ledger's long-term status yet
-  (`kanhe status` and `GET /v1/status` show it), and renewing the hash (if SHA-256 or SM3 ever
-  weakens; [spec section 11.2](spec/README.md#112-hash-renewal-informative)) is described, not
-  built.
+- **Long-term evidence:** renewing the hash (if SHA-256 or SM3 ever weakens;
+  [spec section 11.2](spec/README.md#112-hash-renewal-informative)) is described, not built.
 - **`KANHE_CLOCK_OFFSET`** is for demonstrations and tests only (`serve` refuses it without
   `--allow-clock-offset`); a ledger keeps the later times it recorded.
 
@@ -1329,7 +1331,7 @@ cmake --build --preset gcc-debug
 ctest --preset gcc-debug
 ```
 
-Other presets: `gcc-release`, `gcc-asan` (the Bo compiler's tests with AddressSanitizer + UndefinedBehaviorSanitizer), `clang-debug`, `clang-asan` (AddressSanitizer + UndefinedBehaviorSanitizer), and `clang-fuzz` (libFuzzer targets).
+Other presets: `gcc-release`, `gcc-asan` (the Bo compiler's tests with AddressSanitizer + UndefinedBehaviorSanitizer), `clang-debug`, `clang-asan` (AddressSanitizer + UndefinedBehaviorSanitizer), `clang-tsan` (ThreadSanitizer), and `clang-fuzz` (libFuzzer targets).
 
 The Bo compiler (`bo/`) needs GCC 16 for C++26 static reflection and contracts. `KANHE_BO`
 chooses: `AUTO` (the default) builds it when the compiler can, `ON` (the GCC presets) requires

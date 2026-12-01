@@ -27,8 +27,8 @@ Each example is a directory with:
 
 ## Running one
 
-Every script needs a `kanhe` built with the Bo compiler (GCC 16: the `gcc-*` presets,
-the release build, and the Docker image have it):
+Every script needs `kanhe` and the `bo` compiler beside it (GCC 16 builds `bo`: the `gcc-*`
+presets, the release packages, and the Docker image have both):
 
 ```sh
 cmake --preset gcc-release && cmake --build --preset gcc-release --target kanhe bo kanhe-console kanhe-index
@@ -36,7 +36,7 @@ examples/lending/lending.sh build/gcc-release/bin/kanhe                  # in a 
 examples/lending/lending.sh build/gcc-release/bin/kanhe ./lending-demo   # keep the ledgers
 ```
 
-The scripts are also tests: `ctest -R demo_` runs every one (`demo_lending`,
+The scripts are also tests: `ctest -R demo_` runs every one (`demo_day_student`, `demo_lending`,
 `demo_supply_agreement`, `demo_receivable_financing`, `demo_supply_chain_privacy`, `demo_multi_tier_split`,
 `demo_events`, `demo_shipment`, `demo_idc_hosting`), so they keep working as Kanhe changes. The shipment also needs SoftHSM,
 which stands in for its driver's hardware key (`brew install softhsm`, or `apt install

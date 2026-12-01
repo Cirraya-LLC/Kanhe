@@ -2,7 +2,7 @@
 # Copyright 2026 Cirraya
 
 # The core alone (KANHE_CORE_ONLY, Windows so far): its tests and the
-# OpenSSL backend's.
+# OpenSSL and Longfellow backends'.
 if(KANHE_CORE_ONLY)
     file(GLOB core_tests CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/core/*_test.cpp)
     add_executable(kanhe_core_tests ${core_tests} crypto/openssl_test.cpp
@@ -10,6 +10,11 @@ if(KANHE_CORE_ONLY)
     target_link_libraries(kanhe_core_tests PRIVATE
         kanhe::core kanhe::crypto_openssl kanhe::verifier
         Catch2::Catch2WithMain nlohmann_json::nlohmann_json OpenSSL::Crypto)
+    if(TARGET kanhe_crypto_longfellow)
+        target_sources(kanhe_core_tests PRIVATE crypto/longfellow_range_test.cpp)
+        target_link_libraries(kanhe_core_tests PRIVATE kanhe::crypto_longfellow)
+        target_compile_definitions(kanhe_core_tests PRIVATE KANHE_TEST_RANGE_PROOFS=1)
+    endif()
     target_include_directories(kanhe_core_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/chain/core/src)
     target_compile_definitions(kanhe_core_tests PRIVATE
@@ -473,3 +478,4 @@ foreach(arguments IN LISTS bench_smoke)
     add_test(NAME bench_${name}${mode} COMMAND kanhe-bench ${arguments})
     set_tests_properties(bench_${name}${mode} PROPERTIES LABELS bench)
 endforeach()
+set_tests_properties(bench_search PROPERTIES LABELS "bench;apps")

@@ -11,11 +11,12 @@ Where each component ends up:
 
 - **The programs**: `kanhe` (the command line and ledger server), `bo` (the contract
   compiler), `kanhe-console` (the web console), and `kanhe-index` (the search index), in each
-  release's packages; the Docker image carries `kanhe` and `kanhe-index`.
-- **Browser verifier**: `kanhe-verify.html`, the self-contained page that
-  `tools/wasm/build.sh` builds (and its module, `kanhe-verifier.js`). The page lists these
-  components, their notices, and the full MIT and Apache 2.0 license texts itself, under
-  "Third-party software in this page".
+  release's packages; the Docker image carries `kanhe`, `bo`, and `kanhe-index`.
+- **Browser verifier and console browser checks**: `kanhe-verify.html`, the self-contained page
+  that `tools/wasm/build.sh` builds (and its module, `kanhe-verifier.js`), and
+  `kanhe-console.mjs` and `kanhe-console.wasm`, the WebAssembly checks embedded into
+  `kanhe-console` in release builds. The verifier page lists these components, their notices, and
+  the full MIT and Apache 2.0 license texts itself, under "Third-party software in this page".
 - **Build and test only**: used to build, test, fuzz, or generate test vectors; not part of
   anything Kanhe distributes.
 
@@ -23,17 +24,17 @@ Where each component ends up:
 
 | Component | Version | License | Source | Ships in |
 | --- | --- | --- | --- | --- |
-| OpenSSL (libcrypto, libssl) | 3.5 or later, from the system (the Docker image: Debian trixie's `libssl3t64`) | Apache-2.0 | <https://github.com/openssl/openssl> | the programs (linked dynamically) |
-| OpenSSL (libcrypto only) | 3.5.9 | Apache-2.0 | <https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz> | Browser verifier (compiled in) |
-| JSON for Modern C++ (nlohmann/json) | 3.12.0 | MIT | <https://github.com/nlohmann/json> | the programs, browser verifier (header-only, compiled in) |
+| OpenSSL (libcrypto, libssl) | 3.5 or later (Linux and Docker: from the system, Debian trixie's `libssl3t64` in the Docker image; macOS packages: Homebrew's `openssl@3`) | Apache-2.0 | <https://github.com/openssl/openssl> | the programs (linked dynamically on Linux and in the Docker image; linked statically in the macOS release packages) |
+| OpenSSL (libcrypto only) | 3.5.9 | Apache-2.0 | <https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz> | Browser verifier, and `kanhe-console`'s embedded browser checks in release builds (compiled in) |
+| JSON for Modern C++ (nlohmann/json) | 3.12.0 | MIT | <https://github.com/nlohmann/json> | the programs, browser verifier, and `kanhe-console`'s embedded browser checks in release builds (header-only, compiled in) |
 | Asio (standalone) | 1.38.2 | BSL-1.0 | <https://github.com/chriskohlhoff/asio> | `kanhe`, `kanhe-console`, `kanhe-index` (header-only, compiled in) |
 | NuRaft | 3.0.0 | Apache-2.0 | <https://github.com/eBay/NuRaft> | `kanhe`, `kanhe-console`, `kanhe-index` (linked statically) |
 | SQLite (amalgamation) | 3.54.1 | Public domain (notice below) | <https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip> | `kanhe-index`, `kanhe-console` (linked statically): the search index |
-| Longfellow ZK | commit `1c0662989b919fe7b53a209a0a96f61f0e1b45c7` (2026-10-31) | Apache-2.0 | <https://github.com/google/longfellow-zk> | `kanhe`, `kanhe-console`, `kanhe-index` (linked statically), browser verifier (compiled in): zero-knowledge range proofs; also `kanhe-range`, a helper for the test vectors that the packages do not ship |
+| Longfellow ZK | commit `1c0662989b919fe7b53a209a0a96f61f0e1b45c7` (2026-10-31) | Apache-2.0 | <https://github.com/google/longfellow-zk> | `kanhe`, `kanhe-console`, `kanhe-index` (linked statically), browser verifier and `kanhe-console`'s embedded browser checks in release builds (compiled in): zero-knowledge range proofs; also `kanhe-range`, a helper for the test vectors that the packages do not ship |
 | QR Code generator library (C++) | 1.8.0 | MIT | <https://github.com/nayuki/QR-Code-generator> | `kanhe`, `kanhe-console` (linked statically): printed certificates' QR codes |
 | p11-kit's PKCS #11 header (`pkcs11.h`) | from the system's p11-kit, at build time | Permissive (notice below) | <https://github.com/p11-glue/p11-kit> | `kanhe`, `kanhe-console`, `kanhe-index`, when built with PKCS #11 support (the Docker image is); the header's types and constants only |
-| GCC runtime (libstdc++, libgcc) | GCC 16 | GPL-3.0-or-later WITH GCC-exception-3.1 | <https://gcc.gnu.org/> | the programs in the Docker image (linked statically); other builds link the system's C++ runtime dynamically |
-| Emscripten runtime and system libraries | 6.0.10 | MIT (or NCSA); musl libc: MIT; LLVM libc++, libc++abi, libunwind, compiler-rt: Apache-2.0 WITH LLVM-exception; dlmalloc: CC0-1.0 | <https://github.com/emscripten-core/emscripten> | Browser verifier (compiled in) |
+| GCC runtime (libstdc++, libgcc) | GCC 16 | GPL-3.0-or-later WITH GCC-exception-3.1 | <https://gcc.gnu.org/> | the programs in the Linux and macOS release packages and the Docker image (linked statically); other source builds link the system's C++ runtime dynamically |
+| Emscripten runtime and system libraries | 6.0.10 | MIT (or NCSA); musl libc: MIT; LLVM libc++, libc++abi, libunwind, compiler-rt: Apache-2.0 WITH LLVM-exception; dlmalloc: CC0-1.0 | <https://github.com/emscripten-core/emscripten> | Browser verifier, and `kanhe-console`'s embedded browser checks in release builds (compiled in) |
 | Debian trixie (slim) base image and its packages (`ca-certificates`, `libssl3t64`) | trixie | Various, per package (`/usr/share/doc/*/copyright` in the image) | <https://www.debian.org/> | The Docker image only |
 
 ## Build and test only
@@ -72,9 +73,10 @@ itself; its full text is in [`LICENSE`](LICENSE) and at
 - **JSON for Modern C++** contains parts of Abseil, Copyright 2018 The Abseil Authors, under the
   Apache License 2.0.
 
-The LLVM runtime libraries in the browser verifier (libc++, libc++abi, libunwind, compiler-rt)
-are under the Apache License 2.0 with LLVM Exceptions, which waives the license's notice
-conditions for portions embedded in compiled code; they are listed for completeness.
+The LLVM runtime libraries in the browser verifier and `kanhe-console`'s embedded browser checks
+(libc++, libc++abi, libunwind, compiler-rt) are under the Apache License 2.0 with LLVM Exceptions,
+which waives the license's notice conditions for portions embedded in compiled code; they are
+listed for completeness.
 
 ### MIT License
 
@@ -181,15 +183,16 @@ PURPOSE.
 
 ### GCC runtime library exception
 
-The Docker image's programs link GCC's C++ runtime (libstdc++ and libgcc) statically. They
-are licensed under the GNU General Public License version 3 or later with the GCC Runtime
-Library Exception 3.1, which permits distributing the compiled program under terms of the
-distributor's choice (<https://www.gnu.org/licenses/gcc-exception-3.1.html>).
+The programs in the Linux and macOS release packages and the Docker image link GCC's C++ runtime
+(libstdc++ and libgcc) statically. They are licensed under the GNU General Public License version
+3 or later with the GCC Runtime Library Exception 3.1, which permits distributing the compiled
+program under terms of the distributor's choice
+(<https://www.gnu.org/licenses/gcc-exception-3.1.html>).
 
 ### CC0-1.0 (public domain)
 
-Hedley (in JSON for Modern C++) and dlmalloc (in the browser verifier's Emscripten runtime)
-are dedicated to the public domain under CC0-1.0
+Hedley (in JSON for Modern C++) and dlmalloc (in the Emscripten runtime of the browser verifier
+and `kanhe-console`'s embedded browser checks) are dedicated to the public domain under CC0-1.0
 (<https://creativecommons.org/publicdomain/zero/1.0/>).
 
 ### SQLite (public domain)

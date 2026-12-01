@@ -139,7 +139,12 @@ echo "ci-local: ${jobs[*]} on $( [ "$tree" = head ] && git -C "$root" rev-parse 
 status=0
 prebuilt=()
 [ -n "${CI_LOCAL_IMAGE:-}" ] && prebuilt=(-e CI_LOCAL_PREBUILT=1)
-"$engine" run --rm --cpus "$cpus" --memory "$memory" -v "$work:/mnt:ro" -v "$logs:/logs" \
+seccomp=()
+case " ${jobs[*]} " in
+    *" tsan "*) seccomp=(--security-opt seccomp=unconfined) ;;
+esac
+"$engine" run --rm --cpus "$cpus" --memory "$memory" \
+    ${seccomp[@]+"${seccomp[@]}"} -v "$work:/mnt:ro" -v "$logs:/logs" \
     ${prebuilt[@]+"${prebuilt[@]}"} "$image" /mnt/run.sh "${jobs[@]}" || status=$?
 echo "ci-local: logs in $logs"
 exit $status

@@ -16,8 +16,8 @@ kanhe init --ledger ledger --org "Demo Org" --root-key root.key --log-key log.ke
 # The executor service's sample: a contract whose `ask` asks for a notice,
 # the executor's actor (it answers notify requests on that contract only),
 # its token, and its config with one connector, all in its own volume.
-kanhe contract deploy --bo /deploy/executor/notices.bo --ledger ledger --as root.key --json \
-    > /tmp/deployed.json
+bo build /deploy/executor/notices.bo --out /tmp/notices.boc
+kanhe contract deploy /tmp/notices.boc --ledger ledger --as root.key --json > /tmp/deployed.json
 CONTRACT="$(sed -n 's/^    "id": "\([0-9a-f]*\)".*/\1/p' /tmp/deployed.json | head -n 1)"
 cd /members/executor
 kanhe key generate --no-passphrase --out executor.key

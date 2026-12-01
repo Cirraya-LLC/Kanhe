@@ -74,6 +74,7 @@
             "inherits": "clang-asan",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+                "KANHE_BUILD_TESTS": "OFF",
                 "KANHE_BUILD_FUZZERS": "ON"
             }
         }

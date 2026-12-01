@@ -34,12 +34,9 @@ set(KANHE_PUBLIC_WITNESSES "" CACHE STRING
 set(KANHE_BO "AUTO" CACHE STRING "Build the Bo compiler: AUTO, ON, or OFF")
 set_property(CACHE KANHE_BO PROPERTY STRINGS AUTO ON OFF)
 # Zero-knowledge range proofs (Longfellow ZK): their helper program,
-# kanhe-range, and in the browser, the verifier's checks of them; not in the
-# core alone, so far.
-include(CMakeDependentOption)
-cmake_dependent_option(KANHE_RANGE_PROOFS
-    "Build zero-knowledge range proofs (Longfellow ZK) and kanhe-range" ON
-    "NOT KANHE_CORE_ONLY" OFF)
+# kanhe-range, and in the browser, the verifier's checks of them.
+option(KANHE_RANGE_PROOFS
+    "Build zero-knowledge range proofs (Longfellow ZK) and kanhe-range" ON)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -50,20 +47,17 @@ include(KanheDependencies)
 # The chain: the protocol's implementation.
 add_subdirectory(chain/core)
 add_subdirectory(chain/crypto/openssl)
+if(KANHE_RANGE_PROOFS)
+    add_subdirectory(chain/crypto/longfellow)
+endif()
 add_subdirectory(chain/verifier)
 if(EMSCRIPTEN)
     # The browser verifier needs no ledger node and no command line; nor do
     # the console's checks in the browser. It checks range proofs.
-    if(KANHE_RANGE_PROOFS)
-        add_subdirectory(chain/crypto/longfellow)
-    endif()
     add_subdirectory(chain/verifier/wasm)
     add_subdirectory(apps/console/wasm)
 elseif(NOT KANHE_CORE_ONLY)
     add_subdirectory(chain/crypto/pkcs11)
-    if(KANHE_RANGE_PROOFS)
-        add_subdirectory(chain/crypto/longfellow)
-    endif()
     add_subdirectory(chain/ledger)
     add_subdirectory(chain/node)
     # The chain's client library, shared by its command line and the console.
@@ -93,7 +87,7 @@ if(KANHE_BUILD_FUZZERS)
 endif()
 
 # The dependency direction, the tests' included (cmake/KanheLayers.cmake).
-if(NOT EMSCRIPTEN AND NOT KANHE_CORE_ONLY)
+if(NOT EMSCRIPTEN)
     include(KanheLayers)
     kanhe_check_layers()
 endif()

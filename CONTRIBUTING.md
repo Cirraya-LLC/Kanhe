@@ -51,9 +51,10 @@ These are not negotiable; a change that breaks one will not be merged.
   transitions, grants, and access records, not documents or field values.
 - **Machine by default.** A person's action carries proof of presence (a passkey or a hardware
   key); anything without it is attributed to a machine.
-- **No home-made cryptography.** Cryptographic primitives come from OpenSSL through the crypto
-  interfaces in `chain/core/`; algorithms are pluggable, and national (SM2, SM3), international, and
-  post-quantum algorithms coexist.
+- **No home-made cryptography.** Cryptographic primitives come from OpenSSL, hardware tokens
+  through PKCS #11, and zero-knowledge range proofs from Longfellow ZK, behind the interfaces in
+  `chain/core/` and `chain/crypto/`; algorithms are pluggable, and national (SM2, SM3),
+  international, and post-quantum algorithms coexist.
 - **C++ standard by layer.** The core verification library (`chain/core/`) is C++23 with no
   dependencies, so it stays portable to WebAssembly and other compilers. The node and the Bo
   compiler may use C++26.
@@ -107,7 +108,7 @@ Requirements:
 - OpenSSL 3.5+
 - Optional: the p11-kit headers, for keys on tokens (PKCS #11), and SoftHSM to test them
 - Optional: Python 3, to check the Bo runtime on the reference interpreter
-- Optional: Emscripten and Node.js, for the browser verifier and its tests
+- Optional: Emscripten and Node.js 22.15+ (`zlib.zstdDecompressSync` decompresses the range-proof circuit when building the WebAssembly), for the browser verifier and its tests
 
 ```sh
 cmake --preset gcc-debug

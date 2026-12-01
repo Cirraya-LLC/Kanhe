@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       seconds:
-        description: Seconds to run each fuzz target (empty, two hours shared among them all)
+        description: Seconds to run each fuzz target (empty: two hours shared; capped to fit the job timeout)
         default: ""
 
 permissions:
@@ -20,14 +20,15 @@ jobs:
     name: libFuzzer
     runs-on: ubuntu-latest
     container: gcc:16-trixie
-    # The targets share two hours by default (each its part, in turn), after
-    # builds of about 25 minutes; the Bo build fuzzer runs 5 minutes more.
+    # The targets share two hours by default (each its part, in turn).
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install tools
-        run: .github/scripts/install-linux-tools.sh
+        run: |
+          date +%s > /tmp/fuzz-start
+          .github/scripts/install-linux-tools.sh
 
       - name: Build fuzz targets
         run: |
@@ -44,10 +45,24 @@ jobs:
           # A single allocation over 256 MB still fails the run.
           ASAN_OPTIONS: allocator_release_to_os_interval_ms=1000:quarantine_size_mb=64
         run: |
+          if [[ -n "$SECONDS_PER_TARGET" && ! "$SECONDS_PER_TARGET" =~ ^[0-9]+$ ]]; then
+            echo "invalid seconds: $SECONDS_PER_TARGET" >&2
+            exit 2
+          fi
           # Valid objects to start from: random bytes rarely pass a signature.
           build/clang-fuzz/fuzz/make_seeds corpus
           targets=(build/clang-fuzz/fuzz/*_fuzz)
+          # Keep 10 minutes clear of the 180-minute job timeout (plus 2s overhead per target).
+          budget=$((170 * 60 - ($(date +%s) - $(cat /tmp/fuzz-start)) - 2 * ${#targets[@]}))
+          max_seconds=$((budget / ${#targets[@]}))
           seconds="${SECONDS_PER_TARGET:-$((TOTAL_SECONDS / ${#targets[@]}))}"
+          if (( seconds > max_seconds )); then
+            echo "Capping per-target time from ${seconds}s to ${max_seconds}s to fit within job timeout"
+            seconds="$max_seconds"
+          fi
+          if (( seconds < 1 )); then
+            seconds=1
+          fi
           echo "${#targets[@]} targets, $seconds seconds each"
           for target in "${targets[@]}"; do
             echo "::group::$(basename "$target")"
@@ -57,23 +72,64 @@ jobs:
             echo "::endgroup::"
           done
 
-      # Lowering needs C++26 reflection (GCC) and libFuzzer needs Clang, so the
-      # Bo compiler's build fuzzer is a GCC program that drives itself from a
-      # contract generator (fuzz/bo_build_fuzz.cpp), here with ASan and UBSan.
-      - name: Run the Bo build fuzzer (GCC)
-        env:
-          SECONDS_PER_TARGET: ${{ inputs.seconds || '300' }}
+      - name: Keep crash inputs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-crashes
+          path: |
+            crash-*
+            leak-*
+            timeout-*
+            oom-*
+
+  # Lowering needs C++26 reflection (GCC) and libFuzzer needs Clang, so the Bo
+  # compiler's build fuzzer is a GCC program that drives itself from a contract
+  # generator (fuzz/bo_build_fuzz.cpp), here with ASan and UBSan in parallel.
+  bo-fuzz:
+    name: Bo build fuzzer (GCC 16)
+    runs-on: ubuntu-latest
+    container: gcc:16-trixie
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install tools
+        run: |
+          date +%s > /tmp/fuzz-start
+          .github/scripts/install-linux-tools.sh
+
+      - name: Build the Bo build fuzzer
         run: |
           cmake --preset gcc-asan -DCMAKE_CXX_COMPILER=g++
           cmake --build --preset gcc-asan --target bo_build_fuzz
-          build/gcc-asan/tests/bo_build_fuzz -max_total_time="$SECONDS_PER_TARGET" \
+
+      - name: Run the Bo build fuzzer
+        shell: bash
+        env:
+          SECONDS_PER_TARGET: ${{ inputs.seconds || '300' }}
+        run: |
+          if [[ ! "$SECONDS_PER_TARGET" =~ ^[0-9]+$ ]]; then
+            echo "invalid seconds: $SECONDS_PER_TARGET" >&2
+            exit 2
+          fi
+          max_seconds=$((50 * 60 - ($(date +%s) - $(cat /tmp/fuzz-start))))
+          seconds="$SECONDS_PER_TARGET"
+          if (( seconds > max_seconds )); then
+            echo "Capping Bo fuzzer time from ${seconds}s to ${max_seconds}s to fit within job timeout"
+            seconds="$max_seconds"
+          fi
+          if (( seconds < 1 )); then
+            seconds=1
+          fi
+          build/gcc-asan/tests/bo_build_fuzz -max_total_time="$seconds" \
             -seed="$GITHUB_RUN_NUMBER"
 
       - name: Keep crash inputs
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fuzz-crashes
+          name: bo-fuzz-crashes
           path: |
             bo-build-crash.bin
             crash-*

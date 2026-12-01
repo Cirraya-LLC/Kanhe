@@ -3,8 +3,8 @@
 # Copyright 2026 Cirraya
 #
 # Kanhe's macOS package: the programs (kanhe, bo, kanhe-console,
-# kanhe-index) in /usr/local/bin, in a .pkg; and the programs alone in a
-# tarball. Run on a Mac with Homebrew's gcc (16),
+# kanhe-index) in /usr/local/bin, their completions, and notices, in a .pkg
+# and a tarball. Run on a Mac with Homebrew's gcc (16),
 # ninja, and openssl@3:
 #
 #   tools/package/macos.sh [OUT_DIR]
@@ -76,5 +76,5 @@ productbuild --package "$BUILD/component.pkg" \
     ${KANHE_DEVELOPER_ID:+--sign "$KANHE_DEVELOPER_ID" --timestamp} \
     "$OUT/Kanhe-$VERSION-macos-$ARCH.pkg" > /dev/null
 echo "wrote $OUT/Kanhe-$VERSION-macos-$ARCH.pkg${KANHE_DEVELOPER_ID:+ (signed)}"
-tar -C "$PAYLOAD/usr/local/bin" -czf "$OUT/kanhe-$VERSION-macos-$ARCH.tar.gz" "${PROGRAMS[@]}"
+COPYFILE_DISABLE=1 tar -C "$PAYLOAD" --uid 0 --gid 0 -czf "$OUT/kanhe-$VERSION-macos-$ARCH.tar.gz" usr
 echo "wrote $OUT/kanhe-$VERSION-macos-$ARCH.tar.gz"

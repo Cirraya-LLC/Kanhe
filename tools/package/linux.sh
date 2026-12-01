@@ -65,7 +65,7 @@ stage kanhe "${CHAIN[@]}"
 STAGE="$BUILD/stage/kanhe"
 install -Dm644 "$LINUX/kanhe.service" "$STAGE/usr/lib/systemd/system/kanhe.service"
 install -Dm644 "$LINUX/kanhe.sysusers" "$STAGE/usr/lib/sysusers.d/kanhe.conf"
-install -Dm644 "$LINUX/serve.env" "$STAGE/etc/kanhe/serve.env"
+install -Dm640 "$LINUX/serve.env" "$STAGE/etc/kanhe/serve.env"
 if [ -n "${WASM_DIR:-}" ] && [ -f "$WASM_DIR/kanhe-verify.html" ]; then
     install -Dm644 "$WASM_DIR/kanhe-verify.html" "$STAGE/usr/share/kanhe/kanhe-verify.html"
 fi
@@ -76,17 +76,19 @@ install -Dm644 "$LINUX/kanhe-console.desktop" \
     "$STAGE/usr/share/applications/kanhe-console.desktop"
 install -Dm644 "$LINUX/kanhe-console.service" \
     "$STAGE/usr/lib/systemd/system/kanhe-console.service"
-install -Dm644 "$LINUX/console.env" "$STAGE/etc/kanhe/console.env"
+install -Dm640 "$LINUX/console.env" "$STAGE/etc/kanhe/console.env"
 
 # What each package's scripts do: the server units' user (sysusers.d, or by
 # hand where systemd is not), the menu, and systemd's view of the units.
 # Removing a package stops and disables its unit (upgrading does not), and
 # keeps every ledger, console, and backup, and the kanhe user that may own
 # them.
-ADD_USER='if command -v systemd-sysusers > /dev/null; then
-    systemd-sysusers kanhe.conf || true
-elif ! id kanhe > /dev/null 2>&1 && command -v useradd > /dev/null; then
-    useradd --system --home-dir /var/lib/kanhe --shell /usr/sbin/nologin \
+ADD_USER='if command -v systemd-sysusers > /dev/null && [ -f /usr/lib/sysusers.d/kanhe.conf ]; then
+    systemd-sysusers /usr/lib/sysusers.d/kanhe.conf || true
+fi
+if ! id kanhe > /dev/null 2>&1 && command -v useradd > /dev/null; then
+    getent group kanhe > /dev/null 2>&1 || groupadd --system kanhe || true
+    useradd --system --gid kanhe --home-dir /var/lib/kanhe --shell /usr/sbin/nologin \
         --comment "Kanhe ledger server" kanhe || true
 fi'
 MENU='command -v update-desktop-database > /dev/null && update-desktop-database -q || true'
@@ -105,6 +107,10 @@ stop_unit() {
 package() {
     local name="$1" summary="$2" what="$3" depends="$4" requires="$5" config="$6" removed="$7"
     local post="$ADD_USER
+if [ -f $config ]; then
+    chgrp kanhe $config 2> /dev/null || true
+    chmod 0640 $config
+fi
 $removed"
     local unit="$name.service"
     local stage="$BUILD/stage/$name" text
@@ -176,7 +182,7 @@ exit 0
 
 %files
 $(cd "$stage" && find . -type f | sed 's|^\.||' | sort | while read -r f; do
-        if [ "$f" = "$config" ]; then echo "%config(noreplace) $f"; else echo "$f"; fi
+        if [ "$f" = "$config" ]; then echo "%attr(0640, root, root) %config(noreplace) $f"; else echo "$f"; fi
     done)
 SPEC
     rpmbuild --quiet -bb --define "_topdir $rpm" --define "_build_id_links none" \
