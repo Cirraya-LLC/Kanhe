@@ -102,9 +102,12 @@ Result<LedgerState> LedgerState::from_genesis(const crypto::Provider& provider,
     if (body == nullptr) {
         return fail(Errc::invalid_argument, "the first statement must be genesis");
     }
-    if (crypto::is_weak_public_key(body->root_key.algorithm, body->root_key.bytes) ||
-        crypto::is_weak_public_key(body->log_key.algorithm, body->log_key.bytes)) {
-        return fail(Errc::rejected, "genesis uses a weak key");
+    if (!provider.supports(body->root_key.algorithm) ||
+        !provider.supports(body->log_key.algorithm)) {
+        return fail(Errc::unsupported, "signature algorithm is not supported by this provider");
+    }
+    if (!provider.valid_public_key(body->root_key) || !provider.valid_public_key(body->log_key)) {
+        return fail(Errc::rejected, "genesis uses a weak or invalid key");
     }
     // Section 5 (v0.19): the rules every statement keeps, and the keys apart.
     if (body->root_key == body->log_key) {
@@ -689,8 +692,11 @@ Status LedgerState::check_chain(const DelegationState& delegation, Timestamp now
 
 Status LedgerState::check_new_key(const crypto::Provider& provider,
                                   const crypto::PublicKey& key) const {
-    if (crypto::is_weak_public_key(key.algorithm, key.bytes)) {
-        return fail(Errc::rejected, "the key is weak");
+    if (!provider.supports(key.algorithm)) {
+        return fail(Errc::unsupported, "signature algorithm is not supported by this provider");
+    }
+    if (!provider.valid_public_key(key)) {
+        return fail(Errc::rejected, "the key is weak or invalid");
     }
     auto kid = key_id(provider, hash_, key);
     if (!kid) {
@@ -698,6 +704,9 @@ Status LedgerState::check_new_key(const crypto::Provider& provider,
     }
     if (actors_by_kid_.contains(key_of(*kid))) {
         return fail(Errc::rejected, "the key already belongs to an actor");
+    }
+    if (is_presence_key(key)) {
+        return fail(Errc::rejected, "the key is a presence key");
     }
     if (is_log_key(key)) {
         return fail(Errc::rejected, "the key is (or was) the ledger's log key");
@@ -707,6 +716,17 @@ Status LedgerState::check_new_key(const crypto::Provider& provider,
 
 bool LedgerState::is_log_key(const crypto::PublicKey& key) const {
     return std::ranges::any_of(log_keys_, [&](const KeyEpoch& e) { return e.key == key; });
+}
+
+bool LedgerState::is_presence_key(const crypto::PublicKey& key) const {
+    for (const auto& [k, actor] : actors_) {
+        static_cast<void>(k);
+        if (std::ranges::any_of(actor.presence,
+                                [&](const PresenceCredential& c) { return c.key == key; })) {
+            return true;
+        }
+    }
+    return false;
 }
 
 LedgerKeys LedgerState::keys() const {
@@ -1017,15 +1037,6 @@ Status LedgerState::check_rules(const crypto::Provider& provider, const Statemen
                                 "an approver's key is changed only by the approver or the "
                                 "organization");
                 }
-                // A presence key is a second factor: it never becomes the
-                // signing key.
-                const bool presence_key =
-                    std::ranges::any_of((*target)->presence, [&](const PresenceCredential& c) {
-                        return c.key == b.key;
-                    });
-                if (presence_key) {
-                    return fail(Errc::rejected, "the new key is one of the actor's presence keys");
-                }
                 return check_new_key(provider, b.key);
             },
             [&](const ActorRevokeBody& b) -> Status {
@@ -1117,8 +1128,12 @@ Status LedgerState::check_rules(const crypto::Provider& provider, const Statemen
                                 "approver or the organization");
                 }
                 for (const PresenceCredential& c : b.credentials) {
-                    if (crypto::is_weak_public_key(c.key.algorithm, c.key.bytes)) {
-                        return fail(Errc::rejected, "a presence key is weak");
+                    if (!provider.supports(c.key.algorithm)) {
+                        return fail(Errc::unsupported,
+                                    "signature algorithm is not supported by this provider");
+                    }
+                    if (!provider.valid_public_key(c.key)) {
+                        return fail(Errc::rejected, "a presence key is weak or invalid");
                     }
                     // A second factor must be a second key: not the person's
                     // signing key, nor any actor's, nor a log key.
@@ -1139,20 +1154,7 @@ Status LedgerState::check_rules(const crypto::Provider& provider, const Statemen
                     return fail(Errc::rejected,
                                 "only the organization rotates the log key, with its root key");
                 }
-                if (crypto::is_weak_public_key(b.key.algorithm, b.key.bytes)) {
-                    return fail(Errc::rejected, "the key is weak");
-                }
-                if (is_log_key(b.key)) {
-                    return fail(Errc::rejected, "the key is (or was) the ledger's log key");
-                }
-                auto kid = key_id(provider, hash_, b.key);
-                if (!kid) {
-                    return std::unexpected(kid.error());
-                }
-                if (actors_by_kid_.contains(key_of(*kid))) {
-                    return fail(Errc::rejected, "the key belongs to an actor");
-                }
-                return {};
+                return check_new_key(provider, b.key);
             },
             [&](const LedgerSetGuardiansBody& b) -> Status {
                 // Spec v0.20: the organization's own act, naming people of

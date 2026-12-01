@@ -152,3 +152,169 @@ TEST_CASE("v0.4 key rotation from an independent encoder", "[protocol][vectors][
         CHECK(approved->log.size == after->checkpoint.tree_size);
     }
 }
+
+TEST_CASE("public key validation and cross-actor presence key uniqueness",
+          "[protocol][keys][state]") {
+    // Mathematical validation of public keys across supported algorithms.
+    Bytes off_curve(65, 0);
+    off_curve[0] = 0x04;
+    off_curve[32] = 1;
+    off_curve[64] = 1;
+    const crypto::PublicKey bad_p256{crypto::SigAlg::esp256, off_curve};
+    const crypto::PublicKey bad_sm2{crypto::SigAlg::sm2_sm3, off_curve};
+    const crypto::PublicKey bad_mldsa{
+        crypto::SigAlg::ml_dsa_44,
+        Bytes(crypto::public_key_size(crypto::SigAlg::ml_dsa_44) - 1, 0xFF)};
+    const crypto::PublicKey weak_ed{crypto::SigAlg::ed25519, Bytes(32, 0xFF)};
+    CHECK_FALSE(provider().valid_public_key(bad_p256));
+    CHECK_FALSE(provider().valid_public_key(weak_ed));
+    if (provider().supports(crypto::SigAlg::sm2_sm3)) {
+        CHECK_FALSE(provider().valid_public_key(bad_sm2));
+    }
+    if (provider().supports(crypto::SigAlg::ml_dsa_44)) {
+        const auto mldsa_kp = crypto::openssl::KeyPair::generate(crypto::SigAlg::ml_dsa_44);
+        REQUIRE(mldsa_kp);
+        CHECK(provider().valid_public_key(mldsa_kp->public_key()));
+        CHECK_FALSE(provider().valid_public_key(bad_mldsa));
+    }
+
+    const auto root = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    const auto log_kp = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    const auto alice_kp = crypto::openssl::KeyPair::generate(crypto::SigAlg::esp256);
+    const auto bob_kp = crypto::openssl::KeyPair::generate(crypto::SigAlg::esp256);
+    const auto passkey_kp = crypto::openssl::KeyPair::generate(crypto::SigAlg::esp256);
+    REQUIRE(root);
+    REQUIRE(log_kp);
+    REQUIRE(alice_kp);
+    REQUIRE(bob_kp);
+    REQUIRE(passkey_kp);
+    CHECK(provider().valid_public_key(alice_kp->public_key()));
+
+    std::uint64_t nonce_seq = 1;
+    auto next_nonce = [&] {
+        protocol::Nonce n{};
+        const std::uint64_t v = nonce_seq++;
+        for (std::size_t i = 0; i < 8; ++i) {
+            n[i] = static_cast<std::uint8_t>((v >> (i * 8)) & 0xFFU);
+        }
+        return n;
+    };
+
+    // Genesis with an off-curve log key (which never signs genesis!) is rejected.
+    {
+        protocol::Statement bad_gen;
+        bad_gen.issued_at = t0;
+        bad_gen.nonce = next_nonce();
+        bad_gen.body =
+            protocol::GenesisBody{crypto::HashAlg::sha256, "Org", root->public_key(), bad_p256};
+        const auto signed_bad =
+            protocol::sign_statement(*root, provider(), crypto::HashAlg::sha256, bad_gen);
+        REQUIRE(signed_bad);
+        CHECK_FALSE(protocol::LedgerState::from_genesis(provider(), *signed_bad));
+        const protocol::LogEntry bad_entry{signed_bad->id, t0, signed_bad->encoded, {}};
+        const auto enc = protocol::encode_log_entry(bad_entry);
+        REQUIRE(enc);
+        CHECK_FALSE(protocol::keys_from_genesis(provider(), *enc));
+    }
+
+    // Valid genesis.
+    protocol::Statement gen;
+    gen.issued_at = t0;
+    gen.nonce = next_nonce();
+    gen.body = protocol::GenesisBody{crypto::HashAlg::sha256, "Org", root->public_key(),
+                                     log_kp->public_key()};
+    const auto signed_gen =
+        protocol::sign_statement(*root, provider(), crypto::HashAlg::sha256, gen);
+    REQUIRE(signed_gen);
+    auto state = protocol::LedgerState::from_genesis(provider(), *signed_gen);
+    REQUIRE(state);
+    const protocol::Id ledger_id = state->ledger_id();
+
+    auto sign_org = [&](protocol::Body body) {
+        protocol::Statement s;
+        s.ledger_id = ledger_id;
+        s.actor_id = ledger_id;
+        s.issued_at = t0 + 100;
+        s.nonce = next_nonce();
+        s.body = std::move(body);
+        auto out = protocol::sign_statement(*root, provider(), crypto::HashAlg::sha256, s);
+        REQUIRE(out);
+        return *out;
+    };
+
+    // Register Alice and enroll her presence passkey.
+    const auto reg_alice = sign_org(protocol::ActorRegisterBody{
+        protocol::ActorKind::person, "Alice", alice_kp->public_key(), std::nullopt, std::nullopt});
+    REQUIRE(state->validate(provider(), reg_alice, t0 + 100));
+    REQUIRE(state->apply(provider(), reg_alice, 1, t0 + 100));
+    const protocol::Id alice = reg_alice.id;
+
+    const protocol::PresenceCredential cred{"example.com", Bytes(16, 7), passkey_kp->public_key(),
+                                            std::string("passkey")};
+    const auto set_pres = sign_org(protocol::ActorSetPresenceBody{alice, {cred}});
+    REQUIRE(state->validate(provider(), set_pres, t0 + 200));
+    REQUIRE(state->apply(provider(), set_pres, 2, t0 + 200));
+
+    // Registering Bob, rotating Alice/Bob, enrolling presence, or rotating log key with off-curve
+    // P-256 (or bad ML-DSA) is rejected.
+    CHECK_FALSE(
+        state->validate(provider(),
+                        sign_org(protocol::ActorRegisterBody{protocol::ActorKind::person, "Bad",
+                                                             bad_p256, std::nullopt, std::nullopt}),
+                        t0 + 300));
+    CHECK_FALSE(
+        state->validate(provider(),
+                        sign_org(protocol::ActorSetPresenceBody{
+                            alice, {{"example.com", Bytes(16, 8), bad_p256, std::nullopt}}}),
+                        t0 + 300));
+    CHECK_FALSE(state->validate(provider(), sign_org(protocol::LedgerRotateLogKeyBody{bad_p256}),
+                                t0 + 300));
+    CHECK_FALSE(
+        state->validate(provider(),
+                        sign_org(protocol::ActorRegisterBody{protocol::ActorKind::device, "WeakEd",
+                                                             weak_ed, std::nullopt, std::nullopt}),
+                        t0 + 300));
+    if (provider().supports(crypto::SigAlg::sm2_sm3)) {
+        CHECK_FALSE(state->validate(
+            provider(),
+            sign_org(protocol::ActorRegisterBody{protocol::ActorKind::device, "BadSM2", bad_sm2,
+                                                 std::nullopt, std::nullopt}),
+            t0 + 300));
+    }
+
+    // follow_key_rotation also rejects an off-curve log key rotation.
+    {
+        const protocol::LogEntry gen_entry{signed_gen->id, t0, signed_gen->encoded, {}};
+        auto keys = protocol::keys_from_genesis(provider(), *protocol::encode_log_entry(gen_entry));
+        REQUIRE(keys);
+        const auto bad_rot = sign_org(protocol::LedgerRotateLogKeyBody{bad_p256});
+        const protocol::LogEntry rot_entry{bad_rot.id, t0 + 300, bad_rot.encoded, {}};
+        CHECK_FALSE(protocol::follow_key_rotation(provider(), *keys, 3,
+                                                  *protocol::encode_log_entry(rot_entry)));
+    }
+
+    // Cross-actor presence key uniqueness: Alice's presence key cannot be registered as Bob's
+    // signing key, rotated to by Bob, or used as the ledger's log key; and Alice cannot rotate to
+    // her own current key.
+    CHECK_FALSE(state->validate(
+        provider(),
+        sign_org(protocol::ActorRegisterBody{protocol::ActorKind::person, "BobWithPresenceKey",
+                                             passkey_kp->public_key(), std::nullopt, std::nullopt}),
+        t0 + 300));
+
+    const auto reg_bob = sign_org(protocol::ActorRegisterBody{
+        protocol::ActorKind::person, "Bob", bob_kp->public_key(), std::nullopt, std::nullopt});
+    REQUIRE(state->validate(provider(), reg_bob, t0 + 300));
+    REQUIRE(state->apply(provider(), reg_bob, 3, t0 + 300));
+    const protocol::Id bob = reg_bob.id;
+
+    CHECK_FALSE(state->validate(
+        provider(), sign_org(protocol::ActorRotateKeyBody{bob, passkey_kp->public_key()}),
+        t0 + 400));
+    CHECK_FALSE(state->validate(
+        provider(), sign_org(protocol::ActorRotateKeyBody{alice, alice_kp->public_key()}),
+        t0 + 400));
+    CHECK_FALSE(state->validate(
+        provider(), sign_org(protocol::LedgerRotateLogKeyBody{passkey_kp->public_key()}),
+        t0 + 400));
+}

@@ -32,11 +32,12 @@ async function createKanheVerifier(factory) {
 
   function withBytes(bytes, use) {
     const pointer = module._malloc(Math.max(bytes.length, 1));
+    if (!pointer) throw new Error("out of WebAssembly memory");
     try {
       module.HEAPU8.set(bytes, pointer);
       return use(pointer, bytes.length);
     } finally {
-      module._free(pointer);
+      if (pointer) module._free(pointer);
     }
   }
 
@@ -48,19 +49,21 @@ async function createKanheVerifier(factory) {
   function withString(text, use) {
     const size = module.lengthBytesUTF8(text) + 1;
     const pointer = module._malloc(size);
+    if (!pointer) throw new Error("out of WebAssembly memory");
     try {
       module.stringToUTF8(text, pointer, size);
       return use(pointer);
     } finally {
-      module._free(pointer);
+      if (pointer) module._free(pointer);
     }
   }
 
   function read(resultPointer) {
+    if (!resultPointer) throw new Error("out of WebAssembly memory");
     try {
       return JSON.parse(module.UTF8ToString(resultPointer));
     } finally {
-      module._kanhe_free(resultPointer);
+      if (resultPointer) module._kanhe_free(resultPointer);
     }
   }
 

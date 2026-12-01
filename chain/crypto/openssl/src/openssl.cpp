@@ -518,6 +518,25 @@ Status Provider::do_verify(const PublicKey& key, ByteView message, ByteView sign
     return verify_with(key, message, signature);
 }
 
+bool Provider::do_valid_public_key(const PublicKey& key) const {
+    if (key.algorithm == SigAlg::ed25519) {
+        return true;
+    }
+    auto pkey = import_public_key(key);
+    if (!pkey) {
+        return false;
+    }
+    if (is_ec(key.algorithm)) {
+        return true; // import_public_key already checked the curve point.
+    }
+    PkeyCtxPtr check(EVP_PKEY_CTX_new_from_pkey(nullptr, pkey->get(), nullptr));
+    if (!check || EVP_PKEY_public_check(check.get()) != 1) {
+        ERR_clear_error();
+        return false;
+    }
+    return true;
+}
+
 Status random_bytes(std::span<std::uint8_t> out) {
     // RAND_bytes takes an int length; fill in bounded chunks.
     constexpr std::size_t chunk = 1 << 20;

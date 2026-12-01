@@ -497,7 +497,7 @@ struct Key::Impl {
         }
         public_key = PublicKey{*alg, unwrap_point(std::move(*point), public_key_size(*alg))};
         if (public_key.bytes.size() != public_key_size(*alg) ||
-            is_weak_public_key(*alg, public_key.bytes)) {
+            !provider->valid_public_key(public_key)) {
             return fail(Errc::unsupported, "the token's public key is malformed");
         }
         return {};

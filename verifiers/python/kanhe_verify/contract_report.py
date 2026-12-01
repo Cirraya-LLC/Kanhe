@@ -138,7 +138,7 @@ class _Json:
                 "summary": f"{verb} {f['function']} {report.by_whom(self.ledger, applied)}",
                 "called_by": report.actor_json(self.ledger, applied.signer),
                 "authority": report.authority_json(self.ledger, applied),
-                "presence": report.presence_json(applied.presence),
+                "presence": presence_words(self.ledger, applied) if applied.presence is not None else None,
                 "provenance": report.provenance_json(applied.statement.provenance),
                 "outcome": self.outcome(self.ledger.runs[applied.index]), "answer": self.answer(applied),
                 "consents": [self.consent(c) for c in self.r.consents[applied.index]],

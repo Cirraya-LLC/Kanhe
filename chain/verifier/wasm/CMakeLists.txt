@@ -10,6 +10,7 @@ target_link_libraries(kanhe_verifier_wasm PRIVATE kanhe::verifier kanhe::crypto_
 target_compile_definitions(kanhe_verifier_wasm PRIVATE KANHE_VERSION="${PROJECT_VERSION}")
 target_compile_features(kanhe_verifier_wasm PRIVATE cxx_std_23)
 target_link_options(kanhe_verifier_wasm PRIVATE
+    -Wl,--stack-first
     -sMODULARIZE=1
     -sEXPORT_NAME=KanheVerifier
     -sSINGLE_FILE=1

@@ -576,11 +576,18 @@ def _iso(ms: int) -> str:
 
 def verify_credential(compact: str, bundle: bytes, *, did_document: str | bytes | None = None,
                       status_list: str | None = None, ledger_id: bytes | None = None,
-                      witnesses: list | None = None) -> CredentialReport:
+                      witnesses: list | None = None, tsa_roots_pem: bytes = b"",
+                      network_witnesses: list | None = None, trust_nodes: dict | None = None,
+                      distrust: dict | None = None, range_helper=None) -> CredentialReport:
     c = parse_credential(compact)
     if ledger_id is not None and ledger_id != c.ledger:
         fail("the credential names another ledger than the one expected")
-    evidence = verify_bundle(bundle, ledger_id=c.ledger, witnesses=witnesses or [])
+    evidence = verify_bundle(bundle, ledger_id=c.ledger, witnesses=witnesses or [],
+                             tsa_roots_pem=tsa_roots_pem, network_witnesses=network_witnesses,
+                             trust_nodes=trust_nodes, distrust=distrust, range_helper=range_helper)
+    if distrust and "ecdsa" in distrust:
+        fail("the credential is signed with ES256 (ecdsa), which is distrusted and covered by no "
+             "post-quantum attestation")
     ledger, record = evidence.ledger, evidence.record
     status = "revoked" if record is not None and record.revoked else \
         "replaced" if record is not None and record.superseded_by else "live"

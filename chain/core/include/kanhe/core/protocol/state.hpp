@@ -418,6 +418,7 @@ private:
     [[nodiscard]] Status check_new_key(const crypto::Provider& provider,
                                        const crypto::PublicKey& key) const;
     [[nodiscard]] bool is_log_key(const crypto::PublicKey& key) const;
+    [[nodiscard]] bool is_presence_key(const crypto::PublicKey& key) const;
     /// The record type that a record statement acts on, if any.
     [[nodiscard]] std::optional<std::string> record_type_of(const Statement& statement) const;
     /// The contract that a call or retire acts on, if any.

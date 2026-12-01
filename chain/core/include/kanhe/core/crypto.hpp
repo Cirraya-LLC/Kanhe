@@ -228,6 +228,12 @@ public:
     /// canonical form.
     [[nodiscard]] Status verify(const PublicKey& key, ByteView message, ByteView signature) const;
 
+    /// True if `key` uses a supported algorithm, has the canonical length and
+    /// point prefix, is not weak, and passes the backend's mathematical public
+    /// key validation (curve membership for EC/SM2, coefficient bounds for
+    /// ML-DSA).
+    [[nodiscard]] bool valid_public_key(const PublicKey& key) const;
+
     /// Reads an RFC 3161 TimeStampToken (DER, CMS SignedData) and checks it
     /// as RFC 3161 and RFC 5816 require: its signature with the signing
     /// certificate it carries, which its signing-certificate attribute names,
@@ -259,6 +265,10 @@ private:
     /// sizes (and, for EC keys, point format prefix) have been checked.
     [[nodiscard]] virtual Status do_verify(const PublicKey& key, ByteView message,
                                            ByteView signature) const = 0;
+
+    /// Called only for supported algorithms, with a key whose size, SEC 1
+    /// prefix, and `is_weak_public_key` check have passed.
+    [[nodiscard]] virtual bool do_valid_public_key(const PublicKey& key) const;
 
     /// Called with a token of at most `max_timestamp_token_size` bytes. By
     /// default, `Errc::unsupported`.

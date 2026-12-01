@@ -182,57 +182,133 @@ def _econtent(token: bytes) -> bytes:
     parts = _children(content_info)
     if len(parts) != 2 or parts[0] != (0x06, OID_SIGNED_DATA) or parts[1][0] != 0xA0:
         raise VerifyError("a time-stamp token is not CMS SignedData")
-    tag, signed_data, _ = _der(parts[1][1])
+    tag, signed_data, sd_end = _der(parts[1][1])
+    if sd_end != len(parts[1][1]):
+        raise VerifyError("a time-stamp token's SignedData has trailing bytes")
     fields = _children(signed_data)
     if tag != 0x30 or len(fields) < 3 or fields[2][0] != 0x30:
         raise VerifyError("a time-stamp token's SignedData is malformed")
     encap = _children(fields[2][1])
     if len(encap) != 2 or encap[0] != (0x06, OID_TSTINFO) or encap[1][0] != 0xA0:
         raise VerifyError("a time-stamp token does not hold a TSTInfo")
-    tag, octets, _ = _der(encap[1][1])
-    if tag != 0x04:
+    tag, octets, oct_end = _der(encap[1][1])
+    if tag != 0x04 or oct_end != len(encap[1][1]):
         raise VerifyError("a time-stamp token's TSTInfo is not an OCTET STRING")
     return octets
 
 
 def _integer(value: bytes) -> int:
+    if not value:
+        raise VerifyError("a TSTInfo integer is empty")
+    if len(value) > 1 and (
+        (value[0] == 0x00 and not (value[1] & 0x80))
+        or (value[0] == 0xFF and (value[1] & 0x80))
+    ):
+        raise VerifyError("a TSTInfo integer is not minimally DER-encoded")
     return int.from_bytes(value, "big", signed=True)
+
+
+def _check_extensions(raw: bytes) -> None:
+    exts = _children(raw)
+    if not exts:
+        raise VerifyError("a TSTInfo's extensions list is empty")
+    for etag, eval_ in exts:
+        if etag != 0x30:
+            raise VerifyError("a TSTInfo extension is malformed")
+        parts = _children(eval_)
+        if len(parts) == 2:
+            if parts[0][0] != 0x06 or not parts[0][1] or parts[1][0] != 0x04:
+                raise VerifyError("a TSTInfo extension is malformed")
+        elif len(parts) == 3:
+            if (
+                parts[0][0] != 0x06
+                or not parts[0][1]
+                or parts[1][0] != 0x01
+                or len(parts[1][1]) != 1
+                or parts[2][0] != 0x04
+            ):
+                raise VerifyError("a TSTInfo extension is malformed")
+            if parts[1][1] != b"\x00":
+                raise VerifyError("a TSTInfo has an unrecognized critical extension")
+        else:
+            raise VerifyError("a TSTInfo extension is malformed")
 
 
 def _parse_tstinfo(tstinfo: bytes):
     """Returns (imprint OID, imprint, genTime in ms, accuracy in ms)."""
-    tag, body, _ = _der(tstinfo)
-    if tag != 0x30:
-        raise VerifyError("a TSTInfo is not a SEQUENCE")
+    tag, body, end = _der(tstinfo)
+    if tag != 0x30 or end != len(tstinfo):
+        raise VerifyError("a TSTInfo is not a DER SEQUENCE")
     fields = _children(body)
-    if len(fields) < 5 or fields[0][0] != 0x02 or fields[1][0] != 0x06 or fields[2][0] != 0x30:
+    if (
+        len(fields) < 5
+        or fields[0][0] != 0x02
+        or fields[1][0] != 0x06
+        or not fields[1][1]
+        or fields[2][0] != 0x30
+        or fields[3][0] != 0x02
+    ):
         raise VerifyError("a TSTInfo is malformed")
     if _integer(fields[0][1]) != 1:
         raise VerifyError("a TSTInfo is not version 1")
+    _integer(fields[3][1])  # serialNumber: valid DER INTEGER
     imprint = _children(fields[2][1])
     if len(imprint) != 2 or imprint[0][0] != 0x30 or imprint[1][0] != 0x04:
         raise VerifyError("a TSTInfo's message imprint is malformed")
     algorithm = _children(imprint[0][1])
-    if not algorithm or algorithm[0][0] != 0x06:
+    if not algorithm or algorithm[0][0] != 0x06 or not algorithm[0][1]:
         raise VerifyError("a TSTInfo's imprint algorithm is malformed")
     gen_time = fields[4]
     if gen_time[0] != 0x18:
         raise VerifyError("a TSTInfo's genTime is not a GeneralizedTime")
-    # Accuracy in RFC 3161's ranges (section 10.1, v0.19): seconds 0 or more,
-    # millis and micros 1 to 999; anything else is malformed, never zero.
-    accuracy_ms = 0
-    if len(fields) > 5 and fields[5][0] == 0x30:
-        for tag, value in _children(fields[5][1]):
-            n = _integer(value)
-            if tag == 0x02 and n >= 0:
-                accuracy_ms += n * 1000
-            elif tag == 0x80 and 1 <= n <= 999:
-                accuracy_ms += n
-            elif tag == 0x81 and 1 <= n <= 999:
-                accuracy_ms += -(-n // 1000)  # micros, rounded up
-            else:
-                raise VerifyError("a TSTInfo's accuracy is out of RFC 3161's range")
     gen_ms = _generalized_time_ms(gen_time[1])
+
+    # Optional fields strictly in RFC 3161 §2.4.2 order:
+    # 1: accuracy SEQUENCE, 2: ordering BOOLEAN, 3: nonce INTEGER,
+    # 4: tsa [0] GeneralName, 5: extensions [1] IMPLICIT Extensions.
+    accuracy_ms = 0
+    stage = 0
+    for ftag, fval in fields[5:]:
+        if ftag == 0x30 and stage < 1:
+            stage = 1
+            sub = _children(fval)
+            if not sub:
+                raise VerifyError("a TSTInfo's accuracy states no unit")
+            order = {0x02: 0, 0x80: 1, 0x81: 2}
+            last_sub = -1
+            for stag, sval in sub:
+                if stag not in order or order[stag] <= last_sub:
+                    raise VerifyError("a TSTInfo's accuracy fields are malformed or out of order")
+                last_sub = order[stag]
+                n = _integer(sval)
+                if stag == 0x02 and n >= 0:
+                    accuracy_ms += n * 1000
+                elif stag == 0x80 and 1 <= n <= 999:
+                    accuracy_ms += n
+                elif stag == 0x81 and 1 <= n <= 999:
+                    accuracy_ms += -(-n // 1000)  # micros, rounded up
+                else:
+                    raise VerifyError("a TSTInfo's accuracy is out of RFC 3161's range")
+        elif ftag == 0x01 and stage < 2:
+            stage = 2
+            if fval not in (b"\x00", b"\xff"):
+                raise VerifyError("a TSTInfo's ordering is malformed")
+        elif ftag == 0x02 and stage < 3:
+            stage = 3
+            _integer(fval)
+        elif ftag == 0xA0 and stage < 4:
+            stage = 4
+            if not fval:
+                raise VerifyError("a TSTInfo's tsa field is empty")
+            _, _, g_end = _der(fval)
+            if g_end != len(fval):
+                raise VerifyError("a TSTInfo's tsa field is malformed")
+        elif ftag == 0xA1 and stage < 5:
+            stage = 5
+            _check_extensions(fval)
+        else:
+            raise VerifyError("a TSTInfo has an unknown, duplicate, or out-of-order optional field")
+
     if gen_ms + accuracy_ms > 2**64 - 1:
         raise VerifyError("a TSTInfo's time and accuracy overflow")
     return algorithm[0][1], imprint[1][1], gen_ms, accuracy_ms

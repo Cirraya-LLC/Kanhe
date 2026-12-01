@@ -1179,6 +1179,10 @@ Status CheckedProvider::do_verify(const crypto::PublicKey& key, ByteView message
     return outcome;
 }
 
+bool CheckedProvider::do_valid_public_key(const crypto::PublicKey& key) const {
+    return provider_.valid_public_key(key);
+}
+
 Result<crypto::TimestampToken>
 CheckedProvider::do_read_timestamp(ByteView token, std::span<const Bytes> trusted_roots) const {
     return provider_.read_timestamp(token, trusted_roots);

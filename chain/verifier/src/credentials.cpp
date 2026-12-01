@@ -884,6 +884,12 @@ Result<CredentialReport> verify_credential(const crypto::Provider& provider,
     if (!evidence) {
         return std::unexpected(evidence.error());
     }
+    if (std::ranges::contains(options.verify.distrust, crypto::SignatureFamily::ecdsa,
+                              &protocol::Distrust::algorithm)) {
+        return fail(Errc::verification_failed,
+                    "the credential is signed with ES256 (ecdsa), which is distrusted and covered "
+                    "by no post-quantum attestation");
+    }
     const auto decoded = protocol::decode_bundle(bundle);
     if (!decoded) {
         return std::unexpected(decoded.error());

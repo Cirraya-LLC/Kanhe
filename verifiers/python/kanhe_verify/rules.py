@@ -205,11 +205,12 @@ class Ledger(contracts.ContractRules):
         return any(c.key.encoded == key.encoded for a in self.actors.values() for c in a.credentials)
 
     def _check_new_actor_key(self, key: crypto.PublicKey, actor: Actor | None):
-        """Section 5, actors: not weak, not another actor's, not one of the
-        actor's presence keys, not a log key of the ledger (current or past)."""
+        """Section 5, actors: not weak, not any actor's current key, not any
+        actor's presence key, not a log key of the ledger (current or past)."""
+        del actor
         if crypto.is_weak(key):
             fail("the new key is weak")
-        if self._actor_with_key(key, other_than=actor.id if actor else None) is not None:
+        if self._actor_with_key(key, other_than=None) is not None:
             fail("the new key already belongs to an actor")
         if self._is_presence_key(key):
             fail("the new key is a presence key")
@@ -575,6 +576,8 @@ class Ledger(contracts.ContractRules):
             fail("the new log key is weak")
         if self._actor_with_key(key) is not None:
             fail("the new log key is an actor's key")
+        if self._is_presence_key(key):
+            fail("the new log key is a presence key")
         if self._is_log_key(key):
             fail("the new log key was a log key of this ledger before")
         self.log_keys.append((applied.index, key))

@@ -105,6 +105,24 @@ void forget_errors() noexcept {
 /// OpenSSL, the fraction (RFC 3161 allows one) from its text, to the
 /// millisecond, rounded down.
 [[nodiscard]] Result<std::uint64_t> unix_millis(const ASN1_GENERALIZEDTIME* time) {
+    if (time == nullptr) {
+        return fail(Errc::malformed, "the time-stamp token's time does not parse");
+    }
+    const unsigned char* text = ASN1_STRING_get0_data(time);
+    const auto length = static_cast<std::size_t>(ASN1_STRING_length(time));
+    const std::string_view raw(reinterpret_cast<const char*>(text), length);
+    if (length < 15 || raw.back() != 'Z' || raw.contains(',') || raw.contains('+') ||
+        raw.contains('-')) {
+        return fail(Errc::malformed, "the time-stamp token's time is not in RFC 3161 UTC format");
+    }
+    const std::string_view whole = raw.substr(0, 14);
+    const std::string_view fraction = raw.substr(14, length - 15);
+    if (!std::ranges::all_of(whole, [](char c) { return c >= '0' && c <= '9'; }) ||
+        (!fraction.empty() &&
+         (fraction.size() < 2 || fraction.front() != '.' ||
+          !std::ranges::all_of(fraction.substr(1), [](char c) { return c >= '0' && c <= '9'; })))) {
+        return fail(Errc::malformed, "the time-stamp token's time is not in RFC 3161 UTC format");
+    }
     const Asn1TimePtr epoch(ASN1_TIME_set(nullptr, 0));
     int days = 0;
     int seconds = 0;
@@ -115,8 +133,6 @@ void forget_errors() noexcept {
     }
     std::uint64_t millis =
         (static_cast<std::uint64_t>(days) * 86'400 + static_cast<std::uint64_t>(seconds)) * 1000;
-    const unsigned char* text = ASN1_STRING_get0_data(time);
-    const auto length = static_cast<std::size_t>(ASN1_STRING_length(time));
     const auto* dot = std::find(text, text + length, '.');
     std::uint64_t scale = 100;
     for (const auto* digit = dot + 1; dot != text + length && digit < text + length && scale > 0;
@@ -136,6 +152,12 @@ void forget_errors() noexcept {
     if (accuracy == nullptr) {
         return 0;
     }
+    const ASN1_INTEGER* sec_field = TS_ACCURACY_get_seconds(accuracy);
+    const ASN1_INTEGER* ms_field = TS_ACCURACY_get_millis(accuracy);
+    const ASN1_INTEGER* us_field = TS_ACCURACY_get_micros(accuracy);
+    if (sec_field == nullptr && ms_field == nullptr && us_field == nullptr) {
+        return fail(Errc::malformed, "the time-stamp token's accuracy states no unit");
+    }
     auto value = [](const ASN1_INTEGER* n, std::uint64_t low,
                     std::uint64_t high) -> std::optional<std::uint64_t> {
         std::uint64_t v = 0;
@@ -149,9 +171,9 @@ void forget_errors() noexcept {
         return v;
     };
     constexpr std::uint64_t most_seconds = UINT64_MAX / 1000 - 1;
-    const auto seconds = value(TS_ACCURACY_get_seconds(accuracy), 0, most_seconds);
-    const auto millis = value(TS_ACCURACY_get_millis(accuracy), 1, 999);
-    const auto micros = value(TS_ACCURACY_get_micros(accuracy), 1, 999);
+    const auto seconds = value(sec_field, 0, most_seconds);
+    const auto millis = value(ms_field, 1, 999);
+    const auto micros = value(us_field, 1, 999);
     if (!seconds || !millis || !micros) {
         return fail(Errc::malformed, "the time-stamp token's accuracy is out of RFC 3161's range");
     }
@@ -367,6 +389,17 @@ void forget_errors() noexcept {
     return ok;
 }
 
+[[nodiscard]] bool has_critical_extension(TS_TST_INFO* info) noexcept {
+    STACK_OF(X509_EXTENSION)* exts = TS_TST_INFO_get_exts(info);
+    const int count = exts != nullptr ? sk_X509_EXTENSION_num(exts) : 0;
+    for (int i = 0; i < count; ++i) {
+        if (X509_EXTENSION_get_critical(sk_X509_EXTENSION_value(exts, i)) > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 Result<TimestampToken> Provider::do_read_timestamp(ByteView token,
@@ -386,6 +419,10 @@ Result<TimestampToken> Provider::do_read_timestamp(ByteView token,
     if (TS_TST_INFO_get_version(info.get()) != 1) {
         forget_errors();
         return fail(Errc::malformed, "the time-stamp token's TSTInfo is not version 1");
+    }
+    if (has_critical_extension(info.get())) {
+        return fail(Errc::verification_failed,
+                    "the time-stamp token's TSTInfo has an unrecognized critical extension");
     }
     TimestampToken out;
     const auto time = unix_millis(TS_TST_INFO_get_time(info.get()));

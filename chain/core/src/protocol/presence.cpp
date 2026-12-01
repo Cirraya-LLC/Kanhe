@@ -92,10 +92,30 @@ Result<Bytes> der_ecdsa_to_raw(ByteView der) {
 }
 
 bool valid_port(std::string_view rest) {
-    if (rest.size() < 2 || rest.size() > 6 || rest[0] != ':') {
+    if (rest.size() < 2 || rest.size() > 6 || rest[0] != ':' || rest[1] == '0') {
         return false;
     }
-    return std::ranges::all_of(rest.substr(1), [](char c) { return c >= '0' && c <= '9'; });
+    std::uint32_t port = 0;
+    for (const char c : rest.substr(1)) {
+        if (c < '0' || c > '9') {
+            return false;
+        }
+        port = port * 10 + static_cast<std::uint32_t>(c - '0');
+    }
+    return port >= 1 && port <= 65535;
+}
+
+bool valid_host(std::string_view host) {
+    auto alnum = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+    };
+    if (host.empty() || !alnum(host.front()) || !alnum(host.back())) {
+        return false;
+    }
+    if (host.find("..") != std::string_view::npos) {
+        return false;
+    }
+    return std::ranges::all_of(host, [&](char c) { return alnum(c) || c == '.' || c == '-'; });
 }
 
 /// Checks WebAuthn client data with the limited verification algorithm
@@ -120,7 +140,7 @@ Result<std::string> check_client_data(ByteView json, std::string_view type, Byte
         return fail(Errc::verification_failed, "the WebAuthn client data is malformed");
     }
     const std::string_view after = rest.substr(end + 1);
-    if (after != "}" && !after.starts_with(",\"crossOrigin\":false}") &&
+    if (after != "}" && after != ",\"crossOrigin\":false}" &&
         !after.starts_with(",\"crossOrigin\":false,")) {
         return fail(Errc::verification_failed, "the WebAuthn ceremony ran in a cross-origin frame");
     }
@@ -201,6 +221,9 @@ bool origin_matches_rp_id(std::string_view origin, std::string_view rp_id) {
             return false;
         }
         host = host.substr(0, colon);
+    }
+    if (!valid_host(host)) {
+        return false;
     }
     return host == rp_id || (host.size() > rp_id.size() + 1 && host.ends_with(rp_id) &&
                              host[host.size() - rp_id.size() - 1] == '.');
@@ -354,8 +377,11 @@ Result<PresenceCredential> credential_from_registration(const crypto::Provider& 
     i += id_length;
     KANHE_TRY(cbor::Value cose_key, cbor::decode(data.subspan(i)));
     KANHE_TRY(credential.key, public_key_from_cose(cose_key));
-    if (crypto::is_weak_public_key(credential.key.algorithm, credential.key.bytes)) {
-        return fail(Errc::rejected, "the passkey's public key is weak");
+    if (!provider.supports(credential.key.algorithm)) {
+        return fail(Errc::unsupported, "signature algorithm is not supported by this provider");
+    }
+    if (!provider.valid_public_key(credential.key)) {
+        return fail(Errc::rejected, "the passkey's public key is weak or invalid");
     }
     credential.label = std::move(label);
     // Round-trips through the statement encoding, which checks every limit.

@@ -298,6 +298,26 @@ Status Provider::verify(const PublicKey& key, ByteView message, ByteView signatu
     return do_verify(key, message, signature);
 }
 
+bool Provider::valid_public_key(const PublicKey& key) const {
+    if (!supports(key.algorithm)) {
+        return false;
+    }
+    if (key.bytes.size() != public_key_size(key.algorithm)) {
+        return false;
+    }
+    if (uses_sec1_point(key.algorithm) && key.bytes.front() != sec1_uncompressed_prefix) {
+        return false;
+    }
+    if (is_weak_public_key(key.algorithm, key.bytes)) {
+        return false;
+    }
+    return do_valid_public_key(key);
+}
+
+bool Provider::do_valid_public_key(const PublicKey& /*key*/) const {
+    return true;
+}
+
 Result<TimestampToken> Provider::read_timestamp(ByteView token,
                                                 std::span<const Bytes> trusted_roots) const {
     if (token.size() > max_timestamp_token_size) {

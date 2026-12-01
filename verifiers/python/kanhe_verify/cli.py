@@ -111,9 +111,14 @@ def _credential_parser() -> argparse.ArgumentParser:
     p.add_argument("--evidence", metavar="BUNDLE", required=True, help="the record's evidence bundle (CBOR)")
     p.add_argument("--did-document", metavar="FILE", help="the issuer's DID document (JSON)")
     p.add_argument("--status-list", metavar="FILE", help="the status list credential (a compact JWS)")
-    p.add_argument("--ledger-id", metavar="HEX", help="the issuer's ledger id (64 hex digits), learned out of band")
-    p.add_argument("--witness", metavar="PUBKEY_FILE", action="append", default=[],
-                   help="trust this witness's public key file (CBOR [alg, key]) [repeatable]")
+    _common(p, "issuer")
+    p.add_argument("--range-helper", metavar="PROGRAM",
+                   help="the program that does range proofs' arithmetic for system 1 (spec v0.22, section 11.3), "
+                        "such as kanhe-range: PROGRAM verify reads JSON on its standard input; without it, range "
+                        "proofs are reported as not checked and relied on for nothing")
+    p.add_argument("--range-context", metavar="HEX",
+                   help="require every range proof to carry this context, a challenge you gave the prover (1 to "
+                        "64 bytes in hex): a proof without it, or with another, fails (spec v0.22, section 11.3)")
     p.add_argument("--json", action="store_true", help="print machine-readable JSON")
     return p
 
@@ -122,9 +127,14 @@ def _credential_main(argv: list[str]) -> int:
     args = _credential_parser().parse_args(argv)
     try:
         ledger_id = _ledger_id(args.ledger_id)
+        vkeys = _witness_vkeys(args.witness_vkey)
+        nodes = _trust_nodes(args.trust_node)
+        distrust = longterm.parse_distrust(args.distrust)
+        range_context = _range_context(args.range_context)
     except UsageError as e:
         print(f"usage error: {e}", file=sys.stderr)
         return EXIT_USAGE
+    helper = ranges.Helper(args.range_helper) if args.range_helper else None
     try:
         # A file's line ends are not part of the credential (`kanhe credential verify` too).
         compact = _read(args.credential).decode("utf-8", "replace").rstrip("\r\n")
@@ -133,20 +143,33 @@ def _credential_main(argv: list[str]) -> int:
         did = _read(args.did_document) if args.did_document else None
         lst = _read(args.status_list).decode("utf-8", "replace") if args.status_list else None
         witnesses = [_witness_key(path) for path in args.witness]
+        roots = timestamps.load_roots(args.tsa_root)
     except UsageError as e:
         print(f"error: {e}", file=sys.stderr)
         return EXIT_INPUT
     try:
-        result = credentials.verify_credential(compact, bundle, did_document=did, status_list=lst,
-                                               ledger_id=ledger_id, witnesses=witnesses)
+        result = credentials.verify_credential(
+            compact, bundle, did_document=did, status_list=lst, ledger_id=ledger_id,
+            witnesses=witnesses, tsa_roots_pem=roots, network_witnesses=vkeys,
+            trust_nodes=nodes, distrust=distrust, range_helper=helper)
     except VerifyError as e:
         return _not_verified(args, e)
+    except ranges.HelperError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return EXIT_INPUT
+    failure = _required(result.evidence, args, range_context)
     document = credentials.to_json(result)
+    text = credentials.to_text(result)
+    if failure is not None:
+        document["verified"] = False
+        document["error"] = failure
     if args.json:
         print(json.dumps(document, indent=2, ensure_ascii=False))
     else:
-        print(credentials.to_text(result))
-    return EXIT_VERIFIED if result.verified else EXIT_NOT_VERIFIED
+        print(text)
+        if failure is not None:
+            print(f"\nVERIFICATION FAILED: {failure}")
+    return EXIT_VERIFIED if (result.verified and failure is None) else EXIT_NOT_VERIFIED
 
 
 def _read(path: str) -> bytes:

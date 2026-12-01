@@ -66,6 +66,10 @@ Result<LedgerKeys> keys_from_genesis(const crypto::Provider& provider, ByteView 
     if (body == nullptr || genesis.id != entry.statement_id) {
         return fail(Errc::verification_failed, "the entry is not a ledger's genesis");
     }
+    if (!provider.valid_public_key(body->root_key) || !provider.valid_public_key(body->log_key) ||
+        body->root_key == body->log_key) {
+        return fail(Errc::verification_failed, "the genesis statement has an invalid key");
+    }
     if (auto s = verify_statement(provider, genesis, body->root_key); !s) {
         return fail(Errc::verification_failed, "the genesis statement does not verify");
     }
@@ -96,8 +100,8 @@ Status follow_key_rotation(const crypto::Provider& provider, LedgerKeys& keys, s
         return fail(Errc::verification_failed,
                     "a key rotation is not signed by the organization's root key");
     }
-    if (crypto::is_weak_public_key(r.key.algorithm, r.key.bytes)) {
-        return fail(Errc::verification_failed, "a key rotation names a weak key");
+    if (!provider.valid_public_key(r.key)) {
+        return fail(Errc::verification_failed, "a key rotation names a weak or invalid key");
     }
     const bool was_log_key =
         std::ranges::any_of(keys.log_keys, [&](const KeyEpoch& e) { return e.key == r.key; });

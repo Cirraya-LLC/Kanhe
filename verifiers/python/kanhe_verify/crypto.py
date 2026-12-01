@@ -237,8 +237,43 @@ def verify_signature(public: PublicKey, message: bytes, signature: bytes) -> boo
         return False
 
 
+def _valid_es256_der(der: bytes) -> bool:
+    """Strict minimal DER ECDSA-Sig-Value for P-256 (matching C++ der_ecdsa_to_raw)."""
+    if len(der) < 8 or der[0] != 0x30:
+        return False
+    length = der[1]
+    i = 2
+    if length == 0x81:
+        if der[2] < 0x80:
+            return False
+        length = der[2]
+        i = 3
+    elif length > 0x7F:
+        return False
+    if i + length != len(der):
+        return False
+    for _ in range(2):
+        if i + 2 > len(der) or der[i] != 0x02:
+            return False
+        n = der[i + 1]
+        i += 2
+        if n == 0 or n > 33 or i + n > len(der):
+            return False
+        val = der[i:i + n]
+        if (val[0] & 0x80) != 0 or (n > 1 and val[0] == 0 and (val[1] & 0x80) == 0):
+            return False
+        if val[0] == 0:
+            val = val[1:]
+        if len(val) > 32:
+            return False
+        i += n
+    return i == len(der)
+
+
 def verify_es256_der(point: bytes, message: bytes, der_signature: bytes) -> bool:
     """WebAuthn ES256: a DER ECDSA signature, either S (section 7)."""
+    if len(point) != 65 or point[0] != 0x04 or not _valid_es256_der(der_signature):
+        return False
     try:
         key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), point)
         key.verify(der_signature, message, ec.ECDSA(hashes.SHA256()))

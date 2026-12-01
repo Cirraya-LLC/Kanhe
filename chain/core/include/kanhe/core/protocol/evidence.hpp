@@ -207,6 +207,7 @@ private:
                                                    std::span<const ByteView> parts) const override;
     [[nodiscard]] Status do_verify(const crypto::PublicKey& key, ByteView message,
                                    ByteView signature) const override;
+    [[nodiscard]] bool do_valid_public_key(const crypto::PublicKey& key) const override;
     [[nodiscard]] Result<crypto::TimestampToken>
     do_read_timestamp(ByteView token, std::span<const Bytes> trusted_roots) const override;
 

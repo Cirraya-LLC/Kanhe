@@ -423,6 +423,28 @@ class Outputs(unittest.TestCase):
             with self.subTest(data=data[:16].hex()), self.assertRaises(VerifyError):
                 contracts.parse_output(data, home)
 
+    def test_contract_report_call_presence_format(self):
+        from kanhe_verify import contract_report
+        d = load("protocol-v0.7.json")
+        ce = hx(d["ledgers"][0]["evidence"]["tier-3 part"]["contract_evidence"])
+        rep = verify_contract_evidence(ce)
+        doc = contract_report.to_json(rep)
+        self.assertIsNone(doc["calls"][0]["presence"])
+        # When a call has a presence proof, calls[i]["presence"] is a text string (matching C++ report.cpp),
+        # not a nested dict.
+        fake_call = copy.copy(rep.calls[0])
+        person_id = b"\x99" * 32
+        org = rep.ledger.actors[rep.ledger.id]
+        rep.ledger.actors[person_id] = rules.Actor(
+            id=person_id, kind=protocol.PERSON, name="Alice", key=org.key, responsible=None
+        )
+        fake_call.signer = person_id
+        fake_call.presence = rules.presence.PresenceResult(
+            method="webauthn", user_verified=True, origin="https://example.com", rp_id="example.com", label=None
+        )
+        rendered = contract_report._Json(rep).call(fake_call)
+        self.assertEqual(rendered["presence"], "a person, present: passkey, user verified")
+
 
 if __name__ == "__main__":
     unittest.main()

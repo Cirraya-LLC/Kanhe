@@ -223,9 +223,66 @@ class ProtocolV02(unittest.TestCase):
             expected = presence.challenge(crypto.hash_function(lg["hash"]), protocol.parse_statement(entry[3]))
             presence._check_client_data(client, expected, "localhost")
         self.assertTrue(presence.origin_belongs("http://localhost:43210", "localhost"))
+        self.assertTrue(presence.origin_belongs("https://localhost:65535", "localhost"))
         self.assertTrue(presence.origin_belongs("https://a.example.org", "example.org"))
+        self.assertTrue(presence.origin_belongs("https://sub.a-b.example.org:8443", "example.org"))
         self.assertFalse(presence.origin_belongs("http://example.org", "example.org"))
         self.assertFalse(presence.origin_belongs("https://badexample.org", "example.org"))
+        self.assertFalse(presence.origin_belongs("https://attacker.com/.example.org", "example.org"))
+        self.assertFalse(presence.origin_belongs("https://attacker.com?.example.org", "example.org"))
+        self.assertFalse(presence.origin_belongs("https://EXAMPLE.ORG", "example.org"))
+        self.assertFalse(presence.origin_belongs("https://Sub.example.org", "example.org"))
+        self.assertFalse(presence.origin_belongs("https://a..example.org", "example.org"))
+        self.assertFalse(presence.origin_belongs("https://.example.org", "example.org"))
+        self.assertFalse(presence.origin_belongs("https://-a.example.org", "example.org"))
+        self.assertFalse(presence.origin_belongs("http://localhost:0", "localhost"))
+        self.assertFalse(presence.origin_belongs("http://localhost:080", "localhost"))
+        self.assertFalse(presence.origin_belongs("http://localhost:65536", "localhost"))
+        self.assertFalse(presence.origin_belongs("http://sub.localhost", "localhost"))
+        self.assertFalse(presence.origin_belongs("https://sub.localhost", "localhost"))
+        self.assertFalse(presence.origin_belongs("http://LOCALHOST", "localhost"))
+
+        # clientDataJSON tail strictness and strict minimal DER ECDSA signatures.
+        expected = presence.challenge(crypto.hash_function(lg["hash"]), protocol.parse_statement(entry[3]))
+        good_client = payload[8][3]
+        presence._check_client_data(good_client, expected, "localhost")
+        for bad_tail in (b',"crossOrigin":falsehood}', b',"crossOrigin":false }', b',"crossOrigin":false}extra}'):
+            tampered = good_client.replace(b',"crossOrigin":false}', bad_tail)
+            self.assertNotEqual(tampered, good_client)
+            with self.subTest(bad_tail=bad_tail), self.assertRaises(VerifyError):
+                presence._check_client_data(tampered, expected, "localhost")
+
+        cred = protocol.parse_credential(cbor.decode(hx(lg["presence"]["credential"])))
+        proof = protocol.parse_statement(entry[3]).presence
+        presence.verify_proof(proof, [cred], expected)
+        # Long-form length 0x81 on < 128-byte DER SEQUENCE is rejected.
+        ber_seq = bytes([proof.signature[0], 0x81]) + proof.signature[1:]
+        self.assertFalse(crypto.verify_es256_der(cred.key.key, b"anything", ber_seq))
+        # Non-minimal leading 0x00 on INTEGER is rejected.
+        ber_int = bytearray(proof.signature)
+        ber_int[1] += 1
+        ber_int[3] += 1
+        ber_int[4:4] = b"\x00"
+        self.assertFalse(crypto.verify_es256_der(cred.key.key, b"anything", bytes(ber_int)))
+
+    def test_key_uniqueness_and_self_rotation(self):
+        lg = load("protocol-v0.2.json")["ledgers"][0]
+        ledger = replay(lg)
+        org = ledger.actors[ledger.id]
+        # Rotating an actor to its own current key is rejected.
+        with self.assertRaises(VerifyError):
+            ledger._check_new_actor_key(org.key, org)
+        # Any registered presence credential's key cannot become another actor's signing key or a log key.
+        person = next(a for a in ledger.actors.values() if a.credentials)
+        pres_key = person.credentials[0].key
+        with self.assertRaises(VerifyError):
+            ledger._check_new_actor_key(pres_key, None)
+        fake_stmt = copy.copy(ledger.applied[0].statement)
+        fake_stmt.fields = {"key": pres_key}
+        fake_applied = rules.Applied(index=999, registered_at=0, statement=fake_stmt,
+                                     id=b"\x00" * 32, signer=ledger.id, chain=[], presence=None)
+        with self.assertRaises(VerifyError):
+            ledger._ledger_rotate_log_key(fake_applied, org, [])
 
 
 class ProtocolV04(unittest.TestCase):

@@ -185,3 +185,130 @@ TEST_CASE("v0.2 objects from an independent encoder", "[protocol][vectors]") {
         CHECK(protocol::check_cosign_request(provider(), witness, *request));
     }
 }
+
+TEST_CASE("WebAuthn origins, clientDataJSON tails, and strict DER ECDSA",
+          "[protocol][presence][webauthn]") {
+    using protocol::origin_matches_rp_id;
+
+    // Valid origins and relying parties.
+    CHECK(origin_matches_rp_id("https://example.com", "example.com"));
+    CHECK(origin_matches_rp_id("https://sub.a-b.example.com:8443", "example.com"));
+    CHECK(origin_matches_rp_id("http://localhost", "localhost"));
+    CHECK(origin_matches_rp_id("https://localhost", "localhost"));
+    CHECK(origin_matches_rp_id("http://localhost:1", "localhost"));
+    CHECK(origin_matches_rp_id("https://localhost:65535", "localhost"));
+
+    // Invalid hostnames, ports, schemes, and paths/queries.
+    CHECK_FALSE(origin_matches_rp_id("https://attacker.com/.example.com", "example.com"));
+    CHECK_FALSE(origin_matches_rp_id("https://attacker.com?.example.com", "example.com"));
+    CHECK_FALSE(origin_matches_rp_id("https://attacker.com#.example.com", "example.com"));
+    CHECK_FALSE(origin_matches_rp_id("https://EXAMPLE.COM", "example.com"));
+    CHECK_FALSE(origin_matches_rp_id("https://Sub.example.com", "example.com"));
+    CHECK_FALSE(origin_matches_rp_id("https://a..example.com", "example.com"));
+    CHECK_FALSE(origin_matches_rp_id("https://.example.com", "example.com"));
+    CHECK_FALSE(origin_matches_rp_id("https://-a.example.com", "example.com"));
+    CHECK_FALSE(origin_matches_rp_id("https://example.com-", "example.com-"));
+    CHECK_FALSE(origin_matches_rp_id("https://example.com:0", "example.com"));
+    CHECK_FALSE(origin_matches_rp_id("https://example.com:0443", "example.com"));
+    CHECK_FALSE(origin_matches_rp_id("https://example.com:65536", "example.com"));
+    CHECK_FALSE(origin_matches_rp_id("http://localhost:0", "localhost"));
+    CHECK_FALSE(origin_matches_rp_id("http://localhost:080", "localhost"));
+    CHECK_FALSE(origin_matches_rp_id("http://localhost:65536", "localhost"));
+    CHECK_FALSE(origin_matches_rp_id("http://sub.localhost", "localhost"));
+    CHECK_FALSE(origin_matches_rp_id("https://sub.localhost", "localhost"));
+    CHECK_FALSE(origin_matches_rp_id("http://LOCALHOST", "localhost"));
+
+    // Build a valid passkey assertion and test clientDataJSON tails + BER ECDSA rejections.
+    auto key = crypto::openssl::KeyPair::generate(crypto::SigAlg::esp256);
+    REQUIRE(key);
+    const Bytes cred_id(16, 0x42);
+    const protocol::PresenceCredential cred{"example.com", cred_id, key->public_key(),
+                                            std::string("passkey")};
+    const Bytes challenge(32, 0xab);
+    const auto rp_hash = provider().digest(crypto::HashAlg::sha256, kanhe::as_bytes("example.com"));
+    REQUIRE(rp_hash);
+    Bytes auth_data(rp_hash->bytes().begin(), rp_hash->bytes().end());
+    auth_data.push_back(0x05); // UP | UV
+    auth_data.insert(auth_data.end(), {0, 0, 0, 1});
+
+    auto der_int = [](kanhe::ByteView val) {
+        std::size_t start = 0;
+        while (start + 1 < val.size() && val[start] == 0) {
+            ++start;
+        }
+        Bytes body(val.begin() + static_cast<std::ptrdiff_t>(start), val.end());
+        if ((body[0] & 0x80U) != 0) {
+            body.insert(body.begin(), 0x00);
+        }
+        Bytes out{0x02, static_cast<std::uint8_t>(body.size())};
+        out.insert(out.end(), body.begin(), body.end());
+        return out;
+    };
+    auto raw_to_der = [&](kanhe::ByteView raw) {
+        Bytes inner = der_int(raw.first(32));
+        const Bytes s = der_int(raw.subspan(32));
+        inner.insert(inner.end(), s.begin(), s.end());
+        Bytes out{0x30, static_cast<std::uint8_t>(inner.size())};
+        out.insert(out.end(), inner.begin(), inner.end());
+        return out;
+    };
+    auto make_proof = [&](std::string_view origin, std::string_view tail) {
+        const std::string client = "{\"type\":\"webauthn.get\",\"challenge\":\"" +
+                                   kanhe::to_base64url(challenge) + "\",\"origin\":\"" +
+                                   std::string(origin) + "\"" + std::string(tail);
+        const auto ch = provider().digest(crypto::HashAlg::sha256, kanhe::as_bytes(client));
+        REQUIRE(ch);
+        Bytes msg = auth_data;
+        msg.insert(msg.end(), ch->bytes().begin(), ch->bytes().end());
+        const auto raw = key->sign(msg);
+        REQUIRE(raw);
+        const auto client_bytes = kanhe::as_bytes(client);
+        return protocol::PresenceProof{
+            cred_id, auth_data, Bytes(client_bytes.begin(), client_bytes.end()), raw_to_der(*raw)};
+    };
+
+    // Valid tails succeed.
+    CHECK(protocol::verify_presence_proof(
+        provider(), challenge, make_proof("https://example.com", "}"), std::vector{cred}));
+    CHECK(protocol::verify_presence_proof(
+        provider(), challenge, make_proof("https://example.com", ",\"crossOrigin\":false}"),
+        std::vector{cred}));
+    CHECK(protocol::verify_presence_proof(
+        provider(), challenge,
+        make_proof("https://example.com", ",\"crossOrigin\":false,\"extra\":1}"),
+        std::vector{cred}));
+
+    // Malformed tails and spoofed origins fail.
+    for (const std::string_view bad_tail : {std::string_view(",\"crossOrigin\":falsehood}"),
+                                            std::string_view(",\"crossOrigin\":false }"),
+                                            std::string_view(",\"crossOrigin\":false}extra}")}) {
+        INFO(bad_tail);
+        CHECK_FALSE(protocol::verify_presence_proof(
+            provider(), challenge, make_proof("https://example.com", bad_tail), std::vector{cred}));
+    }
+    CHECK_FALSE(protocol::verify_presence_proof(
+        provider(), challenge,
+        make_proof("https://attacker.com/.example.com", ",\"crossOrigin\":false}"),
+        std::vector{cred}));
+
+    // Non-minimal BER ECDSA signatures fail.
+    const protocol::PresenceProof good =
+        make_proof("https://example.com", ",\"crossOrigin\":false}");
+    {
+        // Long-form length 0x81 on a < 128-byte SEQUENCE.
+        protocol::PresenceProof ber_seq = good;
+        ber_seq.signature.insert(ber_seq.signature.begin() + 1, 0x81);
+        CHECK_FALSE(
+            protocol::verify_presence_proof(provider(), challenge, ber_seq, std::vector{cred}));
+    }
+    {
+        // Redundant leading 0x00 on the first INTEGER (when high bit of next byte is 0) or extra
+        // padding.
+        protocol::PresenceProof ber_int = good;
+        ber_int.signature[1] = static_cast<std::uint8_t>(ber_int.signature[1] + 1);
+        ber_int.signature[3] = static_cast<std::uint8_t>(ber_int.signature[3] + 1);
+        ber_int.signature.insert(ber_int.signature.begin() + 4, 0x00);
+        CHECK_FALSE(
+            protocol::verify_presence_proof(provider(), challenge, ber_int, std::vector{cred}));
+    }
+}

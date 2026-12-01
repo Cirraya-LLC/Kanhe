@@ -189,6 +189,69 @@ class Sm2Authority(unittest.TestCase):
             with self.assertRaises(VerifyError):
                 timestamps.check_token(bytes(broken), imprint, crypto.SHA256, roots)
 
+            # A non-critical TSTInfo extension verifies; a critical one is rejected.
+            non_crit_ext = _der(0x30, _der(0x06, bytes.fromhex("2a030463")) + _der(0x04, b"\x05\x00"))
+            crit_ext = _der(0x30, _der(0x06, bytes.fromhex("2a030463")) + _der(0x01, b"\xff") + _der(0x04, b"\x05\x00"))
+            base_fields = (
+                _der(0x02, b"\x01")
+                + _der(0x06, bytes.fromhex("2a03040501"))
+                + _der(0x30, _der(0x30, _der(0x06, timestamps.IMPRINT_OIDS[crypto.SHA256])) + _der(0x04, imprint))
+                + _der(0x02, b"\x01")
+                + _der(0x18, at.strftime("%Y%m%d%H%M%SZ").encode())
+            )
+            for is_crit, ext in ((False, non_crit_ext), (True, crit_ext)):
+                (d / "ext_tst.der").write_bytes(_der(0x30, base_fields + _der(0xA1, ext)))
+                res = run("cms", "-sign", "-binary", "-nodetach", "-in", "ext_tst.der", "-signer", "tsa.pem",
+                          "-inkey", "tsa.key", "-certfile", "root.pem", "-econtent_type",
+                          "1.2.840.113549.1.9.16.1.4", "-cades", "-md", "sm3", "-outform", "DER",
+                          "-out", "ext_token.der")
+                self.assertEqual(res.returncode, 0)
+                ext_token = (d / "ext_token.der").read_bytes()
+                if is_crit:
+                    with self.assertRaises(VerifyError):
+                        timestamps.check_token(ext_token, imprint, crypto.SHA256, roots)
+                else:
+                    self.assertTrue(timestamps.check_token(ext_token, imprint, crypto.SHA256, roots).trusted)
+
+    def test_tstinfo_strict_der_and_field_order(self):
+        imprint = b"\x11" * 32
+        head = (
+            _der(0x02, b"\x01")
+            + _der(0x06, bytes.fromhex("2a03040501"))
+            + _der(0x30, _der(0x30, _der(0x06, timestamps.IMPRINT_OIDS[crypto.SHA256])) + _der(0x04, imprint))
+        )
+        gt = _der(0x18, b"20261006123456Z")
+        valid_min = _der(0x30, head + _der(0x02, b"\x01") + gt)
+        self.assertEqual(timestamps._parse_tstinfo(valid_min)[3], 0)
+
+        # Valid full optional sequence: accuracy (sec, ms, us), ordering, nonce, tsa, non-critical extension.
+        acc = _der(0x30, _der(0x02, b"\x02") + _der(0x80, b"\x05") + _der(0x81, b"\x01"))
+        ordering = _der(0x01, b"\xff")
+        nonce = _der(0x02, b"\x2a")
+        tsa = _der(0xA0, _der(0x86, b"https://tsa.example"))
+        exts = _der(0xA1, _der(0x30, _der(0x06, bytes.fromhex("2a0304")) + _der(0x04, b"")))
+        full = _der(0x30, head + _der(0x02, b"\x01") + gt + acc + ordering + nonce + tsa + exts)
+        self.assertEqual(timestamps._parse_tstinfo(full)[3], 2006)
+
+        bad_cases = {
+            "trailing bytes after TSTInfo": valid_min + b"\x00",
+            "empty serialNumber": _der(0x30, head + _der(0x02, b"") + gt),
+            "non-minimal serialNumber": _der(0x30, head + _der(0x02, b"\x00\x01") + gt),
+            "empty Accuracy SEQUENCE": _der(0x30, head + _der(0x02, b"\x01") + gt + _der(0x30, b"")),
+            "Accuracy fields out of order": _der(0x30, head + _der(0x02, b"\x01") + gt
+                                                 + _der(0x30, _der(0x80, b"\x01") + _der(0x02, b"\x01"))),
+            "Accuracy millis 0": _der(0x30, head + _der(0x02, b"\x01") + gt + _der(0x30, _der(0x80, b"\x00"))),
+            "nonce before ordering": _der(0x30, head + _der(0x02, b"\x01") + gt + nonce + ordering),
+            "duplicate nonce": _der(0x30, head + _der(0x02, b"\x01") + gt + nonce + nonce),
+            "unknown optional tag": _der(0x30, head + _der(0x02, b"\x01") + gt + _der(0x82, b"\x01")),
+            "critical extension": _der(0x30, head + _der(0x02, b"\x01") + gt
+                                       + _der(0xA1, _der(0x30, _der(0x06, bytes.fromhex("2a0304"))
+                                                         + _der(0x01, b"\xff") + _der(0x04, b"")))),
+        }
+        for why, raw in bad_cases.items():
+            with self.subTest(why), self.assertRaises(VerifyError):
+                timestamps._parse_tstinfo(raw)
+
 
 if __name__ == "__main__":
     unittest.main()

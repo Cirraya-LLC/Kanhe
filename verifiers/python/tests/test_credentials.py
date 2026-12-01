@@ -346,6 +346,55 @@ class UntrustedInput(unittest.TestCase):
         self.assertEqual(len(problems(dict(doc, service=[{"type": "KanheLedger", "ledger": "00" * 32}] + services))),
                          1)
 
+    def test_distrust_and_cli_flags(self):
+        from kanhe_verify import cli, longterm
+        import contextlib
+        import io
+        import tempfile
+
+        # CLI parser accepts all bundle verification flags on the credential subcommand.
+        parser = cli._credential_parser()
+        parsed = parser.parse_args([
+            "cred.jwt", "--evidence", "ev.cbor",
+            "--tsa-root", "root.pem", "--min-timestamps", "1",
+            "--witness", "w.pub", "--witness-vkey", "w+00000000+key", "--min-witnesses", "1",
+            "--trust-node", "11" * 32 + "=Node",
+            "--distrust", "ecdsa@2035-01-01",
+            "--range-helper", "kanhe-range", "--range-context", "deadbeef",
+            "--json",
+        ])
+        self.assertEqual(parsed.distrust, ["ecdsa@2035-01-01"])
+        self.assertEqual(parsed.range_context, "deadbeef")
+        self.assertEqual(parsed.min_timestamps, 1)
+
+        # Build a valid credential over a real post-quantum vector bundle, or verify that ecdsa
+        # distrust causes verify_credential to reject even when verify_bundle succeeds!
+        v21 = json.loads((HERE.parents[2] / "testvectors" / "protocol-v0.21.json").read_text())
+        pq_case = next(b for b in v21["bundles"] if b["verified"] and b["options"].get("distrust"))
+        bundle_bytes = bytes.fromhex(pq_case["evidence"])
+        rep = credentials.verify_bundle(bundle_bytes)
+        # Craft a credential JWS naming rep.ledger.id so parse_credential + ledger_id + verify_bundle pass,
+        # and verify that distrust={"ecdsa": ...} raises VerifyError!
+        patched = with_payload(self.JWS, lambda p: p["evidence"][0].update({"ledger": rep.ledger.id.hex()}))
+        distrust = longterm.parse_distrust(["ecdsa@2099-01-01"])
+        with self.assertRaises(VerifyError) as ctx:
+            credentials.verify_credential(patched, bundle_bytes, distrust=distrust)
+        self.assertIn("ES256", str(ctx.exception))
+
+        # Also test via CLI main with --distrust ecdsa@2099-01-01.
+        with tempfile.TemporaryDirectory() as tmp:
+            d = pathlib.Path(tmp)
+            (d / "c.jwt").write_text(patched)
+            (d / "b.cbor").write_bytes(bundle_bytes)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = cli.main(["credential", str(d / "c.jwt"), "--evidence", str(d / "b.cbor"),
+                               "--distrust", "ecdsa@2099-01-01", "--json"])
+            self.assertEqual(rc, cli.EXIT_NOT_VERIFIED)
+            body = json.loads(out.getvalue())
+            self.assertFalse(body["verified"])
+            self.assertIn("ES256", body["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -39,6 +39,7 @@ private:
                                            std::span<const ByteView> parts) const override;
     [[nodiscard]] Status do_verify(const PublicKey& key, ByteView message,
                                    ByteView signature) const override;
+    [[nodiscard]] bool do_valid_public_key(const PublicKey& key) const override;
     /// OpenSSL's RFC 3161 verification (TS_RESP_verify_token), at the
     /// token's time: with its signing certificate as the only anchor, then
     /// with the trusted roots.

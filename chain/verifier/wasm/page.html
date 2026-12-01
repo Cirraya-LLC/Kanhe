@@ -1336,22 +1336,40 @@ SOFTWARE.</pre>
     return bytes[i] === 0x65 && bytes[i + 1] === 0x79;
   }
 
+  const MAX_BUNDLE_BYTES = 64 * 1024 * 1024;
+  const MAX_CREDENTIAL_BYTES = 1024 * 1024;
+  const CREDENTIAL_TIMEOUT_MS = 15000;
+
   async function loadCredential(bytes, name) {
-    const where = state.verifier.credentialAddresses(bytes);
     state.credential = null;
     state.bundle = null;
+    if (bytes.length > MAX_CREDENTIAL_BYTES) {
+      $("summary").hidden = true;
+      $("details").hidden = true;
+      state.problem = () => setVerdict("bad", t("cred_bad"), "the credential exceeds " + humanSize(MAX_CREDENTIAL_BYTES));
+      state.problem();
+      return;
+    }
+    const where = state.verifier.credentialAddresses(bytes);
     if (where.error) {
       $("summary").hidden = true;
       $("details").hidden = true;
       setVerdict("bad", t("cred_bad"), where.error);
       return;
     }
-    const get = (url) => fetch(url, { credentials: "omit", referrerPolicy: "no-referrer" });
+    const expectedLedger = $("ledger").value.trim();
+    if (expectedLedger && expectedLedger.toLowerCase() !== where.ledger) {
+      const failReport = state.verifier.verifyCredential(bytes, new Uint8Array(0), { ledgerId: expectedLedger });
+      window.lastReport = failReport;
+      $("summary").hidden = true;
+      $("details").hidden = true;
+      setVerdict("bad", t("cred_bad"), failReport.error || t("failed"));
+      return;
+    }
     let evidence;
     try {
-      const response = await get(where.evidence);
-      if (!response.ok) throw new Error("HTTP " + response.status);
-      evidence = new Uint8Array(await response.arrayBuffer());
+      if (!webAddress(where.evidence)) throw new Error(t("not_web"));
+      evidence = await fetchBytes(where.evidence, MAX_BUNDLE_BYTES, CREDENTIAL_TIMEOUT_MS);
     } catch (e) {
       $("summary").hidden = true;
       $("details").hidden = true;
@@ -1360,9 +1378,9 @@ SOFTWARE.</pre>
       return;
     }
     const optional = async (url) => {
+      if (!url || !webAddress(url)) return null;
       try {
-        const response = await get(url);
-        return response.ok ? new Uint8Array(await response.arrayBuffer()) : null;
+        return await fetchBytes(url, MAX_CREDENTIAL_BYTES, CREDENTIAL_TIMEOUT_MS);
       } catch (e) {
         return null;
       }
@@ -1492,6 +1510,17 @@ SOFTWARE.</pre>
   }
 
   async function loadBundle(bytes, name, archive) {
+    if (archive && isCredential(bytes)) {
+      state.archive = null;
+      state.credential = null;
+      state.bundle = null;
+      showSource();
+      $("summary").hidden = true;
+      $("details").hidden = true;
+      state.problem = () => setVerdict("bad", t("bad"), "an archive must serve an evidence bundle, not a credential");
+      state.problem();
+      return;
+    }
     state.archive = archive || null;
     showSource();
     if (isCredential(bytes)) {
@@ -1559,13 +1588,16 @@ SOFTWARE.</pre>
     else if (state.problem) state.problem();
   });
   $("another").addEventListener("click", () => {
+    state.expectedRecord = null;
+    state.archive = null;
+    showSource();
     $("input").hidden = false;
     $("another").hidden = true;
     $("drop").focus();
   });
 
-  // An address a link names, if it is an http or https URL (a relative one
-  // against `base`, for the bundle's own as fetch would take it); else null.
+  // An address a link names, if it is an https URL (or http when this page is
+  // not served over https); else null.
   function webAddress(text, base) {
     let address;
     try {
@@ -1573,25 +1605,59 @@ SOFTWARE.</pre>
     } catch (e) {
       return null;
     }
+    if (location.protocol === "https:") return address.protocol === "https:" ? address : null;
     return address.protocol === "https:" || address.protocol === "http:" ? address : null;
   }
 
-  // Evidence from an address: its bytes, or an error when the address cannot
-  // be fetched (no answer, or an HTTP status that is not 2xx). With another
-  // address to try next, an answer must begin within `patience` ms.
-  async function fetchEvidence(address, patience) {
+  // Bytes from an address within `maxBytes` and `patience` ms (0 for no
+  // timeout): both headers and body must finish before `patience` elapses.
+  async function fetchBytes(address, maxBytes, patience) {
     const waiting = new AbortController();
     const timer = patience ? setTimeout(() => waiting.abort(), patience) : null;
-    let response;
     try {
-      response = await fetch(address, { credentials: "omit", referrerPolicy: "no-referrer", signal: waiting.signal });
+      const response = await fetch(address, { credentials: "omit", referrerPolicy: "no-referrer", signal: waiting.signal });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const declared = response.headers ? response.headers.get("Content-Length") : null;
+      if (declared !== null && Number(declared) > maxBytes) {
+        if (response.body && response.body.cancel) await response.body.cancel();
+        throw new Error("response exceeds " + humanSize(maxBytes));
+      }
+      if (response.body && typeof response.body.getReader === "function") {
+        const reader = response.body.getReader();
+        const chunks = [];
+        let total = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel();
+            throw new Error("response exceeds " + humanSize(maxBytes));
+          }
+          chunks.push(value);
+        }
+        const out = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          out.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        return out;
+      }
+      const buffer = await response.arrayBuffer();
+      if (buffer.byteLength > maxBytes) {
+        throw new Error("response exceeds " + humanSize(maxBytes));
+      }
+      return new Uint8Array(buffer);
     } catch (e) {
       throw waiting.signal.aborted ? new Error("no answer within " + patience / 1000 + " s") : e;
     } finally {
       clearTimeout(timer);
     }
-    if (!response.ok) throw new Error("HTTP " + response.status);
-    return new Uint8Array(await response.arrayBuffer());
+  }
+
+  async function fetchEvidence(address, patience) {
+    return fetchBytes(address, MAX_BUNDLE_BYTES, patience);
   }
 
   (async function start() {
