@@ -315,12 +315,19 @@ struct Ledger::Impl {
     /// Concurrency: any number of threads may read while one thread
     /// writes. `state_mutex` guards the state, the state tree, and the
     /// commitment it reflects; `log_mutex` guards the logs' indexes, the
-    /// Merkle tree, and the latest checkpoint. Lock order: state, then log.
-    /// The writer holds them exclusively only to change memory, never while
-    /// it waits for the disk, and readers only see what is durable: the
-    /// Merkle tree's size is the durable watermark.
+    /// Merkle tree, and the latest checkpoint. Lock order: state, then
+    /// files, then log. The writer holds state and log exclusively only to
+    /// change memory, never while it waits for the disk, and readers only
+    /// see what is durable: the Merkle tree's size is the durable watermark.
     mutable SharedMutex state_mutex;
     mutable SharedMutex log_mutex;
+    /// Held from a write to any of the logs' files until it is published,
+    /// and by a refresh throughout: a refresh must never take this ledger's
+    /// own records, written but not yet published (the file already longer,
+    /// its count not yet), for another process's and apply them again, nor
+    /// swap a file's handles under a write. (A cluster member writes on its
+    /// Raft thread while its server's thread may refresh.)
+    std::mutex files_mutex;
     RecordLog log;
     RecordLog checkpoints;
     RecordLog cosignatures;
@@ -544,6 +551,7 @@ struct Ledger::Impl {
             }
             Status written;
             if (!views.empty()) {
+                const std::lock_guard files(files_mutex);
                 if (auto pending = log.write(views)) {
                     const std::unique_lock log_lock(log_mutex);
                     log.publish(*pending);
@@ -1849,12 +1857,15 @@ std::vector<Result<Registration>> Ledger::submit_batch(std::span<const ByteView>
     // the state, the ledger must be reopened.
     const std::vector<ByteView> views(staged.entries.begin(), staged.entries.end());
     Status written;
-    if (auto pending = impl_->log.write(views)) {
-        const std::unique_lock lock(impl_->log_mutex);
-        impl_->log.publish(*pending);
-        written = impl_->append_merkle(views);
-    } else {
-        written = std::unexpected(pending.error());
+    {
+        const std::lock_guard files(impl_->files_mutex);
+        if (auto pending = impl_->log.write(views)) {
+            const std::unique_lock lock(impl_->log_mutex);
+            impl_->log.publish(*pending);
+            written = impl_->append_merkle(views);
+        } else {
+            written = std::unexpected(pending.error());
+        }
     }
     if (!written) {
         impl_->failed = true;
@@ -1926,6 +1937,7 @@ Status Ledger::append_entries(std::span<const Bytes> entries) {
     }
     if (replayed.applied > 0) {
         const auto applied = std::span(views).first(replayed.applied);
+        const std::lock_guard files(impl_->files_mutex);
         auto pending = impl_->log.write(applied);
         if (!pending) {
             impl_->failed = true;
@@ -1963,6 +1975,7 @@ Status Ledger::store_checkpoint_now(ByteView encoded) {
     if (impl_->latest_checkpoint && impl_->latest_checkpoint->encoded == checkpoint->encoded) {
         return {};
     }
+    const std::lock_guard files(impl_->files_mutex);
     auto pending = impl_->checkpoints.write(std::span(&encoded, 1));
     if (!pending) {
         impl_->side_write_failed(impl_->checkpoints);
@@ -1979,8 +1992,11 @@ Result<RefreshReport> Ledger::refresh(FileSystem& fs, bool recover) {
     if (auto s = impl_->require_usable(); !s) {
         return std::unexpected(s.error());
     }
-    // Rare (another process wrote): readers wait while it catches up.
+    // Rare (another process wrote): readers wait while it catches up. Never
+    // while this ledger's own write is between its file and its publish
+    // (files_mutex): that record would seem another process's.
     const std::unique_lock state_lock(impl_->state_mutex);
+    const std::lock_guard files(impl_->files_mutex);
     const std::unique_lock log_lock(impl_->log_mutex);
     RefreshReport report;
     // Checkpoints and cosignatures first, then the log: a checkpoint is
@@ -2367,6 +2383,7 @@ Status Ledger::add_cosignature(ByteView encoded, const crypto::PublicKey& witnes
         return std::unexpected(record.error());
     }
     const ByteView view = *record;
+    const std::lock_guard files(impl_->files_mutex);
     auto pending = impl_->cosignatures.write(std::span(&view, 1));
     if (!pending) {
         impl_->side_write_failed(impl_->cosignatures);
@@ -2472,6 +2489,7 @@ Status Ledger::add_timestamp(ByteView token, std::uint64_t size) {
         return std::unexpected(record.error());
     }
     const ByteView view = *record;
+    const std::lock_guard files(impl_->files_mutex);
     auto pending = impl_->timestamps.write(std::span(&view, 1));
     if (!pending) {
         impl_->side_write_failed(impl_->timestamps);
@@ -2553,6 +2571,7 @@ Status Ledger::add_network_cosignature(const protocol::network::VerifierKey& wit
         return std::unexpected(record.error());
     }
     const ByteView view = *record;
+    const std::lock_guard files(impl_->files_mutex);
     auto pending = impl_->network_cosignatures.write(std::span(&view, 1));
     if (!pending) {
         impl_->side_write_failed(impl_->network_cosignatures);
@@ -2756,12 +2775,13 @@ Result<protocol::SignedCheckpoint> Ledger::checkpoint_now(LogKeys log_keys) {
             return std::unexpected(encoded.error());
         }
         const ByteView view = *encoded;
-        auto pending = impl_->log.write(std::span(&view, 1));
-        if (!pending) {
-            impl_->failed = true; // the state tree moved ahead
-            return std::unexpected(pending.error());
-        }
         {
+            const std::lock_guard files(impl_->files_mutex);
+            auto pending = impl_->log.write(std::span(&view, 1));
+            if (!pending) {
+                impl_->failed = true; // the state tree moved ahead
+                return std::unexpected(pending.error());
+            }
             const std::unique_lock log_lock(impl_->log_mutex);
             impl_->log.publish(*pending);
             if (auto s = impl_->append_merkle(std::span(&view, 1)); !s) {
@@ -2792,6 +2812,7 @@ Result<protocol::SignedCheckpoint> Ledger::checkpoint_now(LogKeys log_keys) {
         return std::unexpected(signed_checkpoint.error());
     }
     const ByteView view = signed_checkpoint->encoded;
+    const std::lock_guard files(impl_->files_mutex);
     auto pending = impl_->checkpoints.write(std::span(&view, 1));
     if (!pending) {
         impl_->side_write_failed(impl_->checkpoints);

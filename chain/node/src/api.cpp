@@ -1366,8 +1366,14 @@ struct LedgerApi::State {
     /// Picks up what other processes appended, so every request sees all
     /// that was durable when it arrived. Writers, under the lock, also
     /// recover what a crashed writer left half-written. The writer thread
-    /// only.
+    /// only. A cluster member has nothing to pick up: it holds its
+    /// directory's lock while it runs, and its own Raft thread is its only
+    /// writer (whose records, written and not yet published, a refresh here
+    /// would otherwise race).
     Status refresh(bool for_write) {
+        if (cluster) {
+            return {};
+        }
         auto report = ledger->refresh(*fs, for_write);
         if (!report) {
             // Only files that do not validate, or a ledger that must be

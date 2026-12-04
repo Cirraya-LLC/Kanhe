@@ -4,8 +4,15 @@
 // Several processes on one ledger (a server and the command line), and
 // copies of a ledger (replicas, restores) that trust nothing they are given.
 
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <optional>
+#include <string>
+#include <string_view>
+#include <thread>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -70,6 +77,85 @@ ledger::Ledger replicate(ledger::Ledger& from, ledger::MemoryFileSystem& fs,
     return std::move(*replica);
 }
 
+/// The files of another file system, where one sync of the statements'
+/// acknowledged size (`statements.synced`) can be held once armed: a write
+/// stopped with its record in the file and not yet published, as a slow
+/// disk (F_FULLFSYNC, say) holds it.
+class GatedFileSystem final : public ledger::FileSystem {
+public:
+    explicit GatedFileSystem(ledger::FileSystem& inner) : inner_(inner) {}
+
+    kanhe::Result<std::unique_ptr<ledger::AppendFile>> open(std::string_view name) override {
+        auto file = inner_.open(name);
+        if (!file) {
+            return std::unexpected(file.error());
+        }
+        return std::unique_ptr<ledger::AppendFile>(
+            std::make_unique<File>(*this, std::move(*file), name == "statements.synced"));
+    }
+    bool exists(std::string_view name) const override { return inner_.exists(name); }
+
+    void arm() {
+        const std::lock_guard lock(mutex_);
+        armed_ = true;
+    }
+    /// Whether a sync is being held (waits up to five seconds for one).
+    bool wait_held() {
+        std::unique_lock lock(mutex_);
+        return changed_.wait_for(lock, std::chrono::seconds(5), [&] { return held_; });
+    }
+    void release() {
+        const std::lock_guard lock(mutex_);
+        released_ = true;
+        changed_.notify_all();
+    }
+
+private:
+    class File final : public ledger::AppendFile {
+    public:
+        File(GatedFileSystem& fs, std::unique_ptr<ledger::AppendFile> inner, bool gated)
+            : fs_(fs), inner_(std::move(inner)), gated_(gated) {}
+        std::uint64_t size() const override { return inner_->size(); }
+        kanhe::Result<std::uint64_t> current_size() const override {
+            return inner_->current_size();
+        }
+        kanhe::Result<Bytes> read(std::uint64_t offset, std::size_t length) const override {
+            return inner_->read(offset, length);
+        }
+        kanhe::Status append(kanhe::ByteView data) override { return inner_->append(data); }
+        kanhe::Status sync() override {
+            if (gated_) {
+                fs_.gate();
+            }
+            return inner_->sync();
+        }
+        kanhe::Status truncate(std::uint64_t size) override { return inner_->truncate(size); }
+
+    private:
+        GatedFileSystem& fs_;
+        std::unique_ptr<ledger::AppendFile> inner_;
+        bool gated_;
+    };
+
+    void gate() {
+        std::unique_lock lock(mutex_);
+        if (!armed_) {
+            return;
+        }
+        armed_ = false;
+        held_ = true;
+        changed_.notify_all();
+        changed_.wait(lock, [&] { return released_; });
+    }
+
+    ledger::FileSystem& inner_;
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool armed_ = false;
+    bool held_ = false;
+    bool released_ = false;
+};
+
 } // namespace
 
 TEST_CASE("a reader picks up what another process appended", "[ledger][refresh]") {
@@ -97,6 +183,56 @@ TEST_CASE("a reader picks up what another process appended", "[ledger][refresh]"
     REQUIRE(again);
     CHECK(again->entries == 0);
     CHECK(again->checkpoints == 0);
+}
+
+TEST_CASE("a refresh never takes this ledger's own record, still being written, for another's",
+          "[ledger][refresh]") {
+    // A cluster member writes on its Raft thread while its server's thread
+    // may refresh. A refresh that ran between the write of a record and its
+    // publish took the record for another process's and applied it again:
+    // a statement failed as a repeat (the ledger unusable), and a state
+    // commitment was counted twice (the log's indexes off by one).
+    World w;
+    Cast c = build_cast(w);
+    GatedFileSystem files(w.fs());
+    auto opened = ledger::Ledger::open(files, w.clock(), provider());
+    REQUIRE(opened);
+    ledger::Ledger& l = *opened;
+    const std::uint64_t before = l.size();
+    auto signed_record =
+        protocol::sign_statement(c.agent, provider(), w.hash(), agent_record(w, c, document_type));
+    REQUIRE(signed_record);
+
+    // The write, held with its record in the file...
+    files.arm();
+    std::vector<kanhe::Result<ledger::Registration>> results;
+    std::thread writer([&] {
+        const kanhe::ByteView statement = signed_record->encoded;
+        results = l.submit_batch(std::span(&statement, 1));
+    });
+    const bool held = files.wait_held();
+    // ...and a refresh on another thread meanwhile.
+    std::optional<kanhe::Result<ledger::RefreshReport>> report;
+    std::thread reader([&] { report = l.refresh(files, false); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    files.release();
+    writer.join();
+    reader.join();
+    REQUIRE(held);
+
+    REQUIRE(results.size() == 1);
+    CHECK(results[0]);
+    REQUIRE(report);
+    REQUIRE(*report);
+    CHECK((*report)->entries == 0);
+    CHECK(l.usable());
+    CHECK(l.size() == before + 1);
+    CHECK(!l.outdated());
+    // The files hold what this ledger shows.
+    auto reopened = open(w);
+    CHECK(reopened.size() == l.size());
+    CHECK(*reopened.root(reopened.size()) == *l.root(l.size()));
+    CHECK(reopened.audit());
 }
 
 TEST_CASE("writers take turns on one ledger", "[ledger][refresh]") {
