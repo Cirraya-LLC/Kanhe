@@ -193,6 +193,27 @@ for box in requests receipts; do
         -H 'Content-Type: application/cbor' --data-binary 'x' "${API[2]}/v1/access/$box")"
     [ "$code" = 501 ] || fail "a cluster refuses peers' access $box (got $code)"
 done
+# A follower that does not know an instance (it may only be behind) sends the
+# reader to the leader, which alone says there is no such instance.
+L=""
+for _ in $(seq 1 150); do
+    L="$(leader_of 1 2> /dev/null || true)"
+    case "$L" in [123]) break ;; esac
+    sleep 0.2
+done
+UNKNOWN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+evidence_code() {
+    curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -H "Authorization: Bearer $(cat ops.token)" \
+        "${API[$1]}/v1/contracts/instances/$UNKNOWN"
+}
+for n in 1 2 3; do
+    [ "$n" = "$L" ] && continue
+    code="$(evidence_code "$n")"
+    [ "$code" = "307 ${API[$L]}/v1/contracts/instances/$UNKNOWN" ] \
+        || fail "a follower sends an unknown instance's reader to the leader (got $code)"
+done
+code="$(evidence_code "$L")"
+[ "$code" = "404 " ] || fail "the leader says there is no such instance (got $code)"
 
 # --- Writes through any member -----------------------------------------------------
 client() { run "$@" --server "${API[$CLIENT_AT]}" --ledger-id "$LEDGER_ID" --cache "$WORK/cache"; }

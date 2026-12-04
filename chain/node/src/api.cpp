@@ -2158,7 +2158,11 @@ struct LedgerApi::State {
     /// GET /v1/contracts/instances/{instance}: the evidence as of a
     /// checkpoint that covers the instance's latest change (its head). If the
     /// latest does not, a writable server (a cluster's leader) checkpoints
-    /// first, on the writer.
+    /// first, on the writer. A cluster's follower that does not know the
+    /// instance leaves the answer to the leader: it may only be behind (an
+    /// executor's poll, answered by the leader, lists requests a follower has
+    /// not applied yet), and "no such instance" from it would be taken as
+    /// final.
     void evidence_request(const http::Request& r, const Routed& routed, std::string principal,
                           Scopes scopes, Done& done) {
         const std::string rest(std::string_view(r.path).substr(routed.rest));
@@ -2170,6 +2174,10 @@ struct LedgerApi::State {
                     head = i->head;
                 }
             });
+            if (!head && cluster && !cluster->leads()) {
+                finish(done, principal, not_leader(r.target));
+                return;
+            }
             const auto latest = ledger->latest_checkpoint();
             covered = !head || (latest && latest->checkpoint.tree_size > *head);
         }
