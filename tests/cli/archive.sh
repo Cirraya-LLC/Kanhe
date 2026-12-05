@@ -368,6 +368,17 @@ contains 'cannot be reached' out.txt || fail "an unreachable member"
 run status --ledger trust --json | json 'd["archives"]["unreachable"]' | contains -x 1 ||
     fail "the status says so"
 run status --ledger trust | contains 'archives:' || fail "the status in words"
+# The server re-reads its copy every two seconds (and skips a round while a
+# sync holds the lock): what the last sync kept may take that long to serve.
+served_renewed() {
+    [ "$(get "$T/a/$MEMBER_ID/c/$TOKEN" "" kept2.cbor)" = 200 ] &&
+        run verify kept2.cbor --ledger-id "$MEMBER_ID" --witness pq-witness.pub --json > kept2.json &&
+        json 'd["record"]["id"], len(d["renewals"]) >= 1' < kept2.json | contains -Fx "$CERT True"
+}
+for _ in $(seq 1 50); do
+    served_renewed && break
+    sleep 0.2
+done
 [ "$(get "$T/a/$MEMBER_ID/c/$TOKEN" "" kept2.cbor)" = 200 ] || fail "still served"
 run verify kept2.cbor --ledger-id "$MEMBER_ID" --witness pq-witness.pub --json > kept2.json
 json 'd["record"]["id"], len(d["renewals"]) >= 1' < kept2.json | contains -Fx "$CERT True" ||
