@@ -138,7 +138,9 @@ LEDGER_ID="$(run init --ledger node1 --org "Cluster Org" --root-key root.key --l
 python3 -c "import json, sys; open('requesting.wasm', 'wb').write(bytes.fromhex(json.load(open(sys.argv[1]))['request']))" \
     "$SOURCE/testvectors/test-contracts.json"
 REQ="$(run contract deploy requesting.wasm --ledger node1 --as root.key --function open=create \
-    --function result=call --compiler "test_contracts.py 1" --json | json 'd["contract"]["id"]')"
+    --function result=call --function ask=call --compiler "test_contracts.py 1" --json | json 'd["contract"]["id"]')"
+EXISTING="$(run contract create "$REQ" open --args '[]' --as root.key --ledger node1 \
+    --json | json 'd["instance"]["id"]')"
 run executor add Worker --contract "$REQ" --kinds notify --key-out worker.key \
     --config-out worker.json --as root.key --ledger node1 > /dev/null
 run token create --ledger node1 ops --scope read,submit,admin --out ops.token > /dev/null
@@ -169,15 +171,41 @@ run cluster init --ledger node1 --id 1 --raft "127.0.0.1:${RPORT[1]}" --api "${A
 start_member 1
 eventually 60 knows_leader 1
 export KANHE_TOKEN="$(cat ops.token)"
+WORKER="$(json 'd["actor"]' < worker.json)"
+EVIDENCE="/v1/contracts/instances/$EXISTING"
+POLL="/v1/requests?executor=$WORKER&lease=standby-copy"
+WORKER_AUTH="Authorization: Bearer $(cat worker.token)"
 for n in 2 3; do
     run cluster join --ledger "node$n" --from "${API[1]}" --ledger-id "$LEDGER_ID" --id "$n" \
         --raft "127.0.0.1:${RPORT[$n]}" --api "${API[$n]}" --secret-file node1/cluster/secret > /dev/null
     cp node1/api-tokens "node$n/api-tokens"
     start_member "$n"
+    # Until it is added this member knows no leader. Even with a complete
+    # local checkpoint, neither request may succeed or redirect to itself.
+    for path in "$EVIDENCE" "$POLL"; do
+        code="$(curl -sS -D retry.headers -o /dev/null -w '%{http_code}' -H "$WORKER_AUTH" "${API[$n]}$path")"
+        [ "$code" = 503 ] && contains -i '^Retry-After: 1' retry.headers \
+            || fail "member without a leader should tell the worker to retry $path (got $code)"
+    done
     run cluster add --server "${API[1]}" --id "$n" --raft "127.0.0.1:${RPORT[$n]}" --api "${API[$n]}" > /dev/null
     eventually 60 sh -c "[ \"\$(\"$KANHE\" cluster status --server ${API[1]} --json | python3 -c 'import json,sys; print(len(json.load(sys.stdin)[\"members\"]))')\" = $n ]"
 done
 for n in 1 2 3; do eventually 60 knows_leader "$n"; done
+
+# This instance is already covered by every member's checkpoint. A later
+# call can make a request known only to the leader when a worker reads it.
+# Ordinary readers can still fetch a local copy.
+LEADER="$(leader_of 1)"
+for n in 1 2 3; do
+    [ "$n" != "$LEADER" ] || continue
+    code="$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(cat ops.token)" \
+        "${API[$n]}$EVIDENCE")"
+    [ "$code" = 200 ] || fail "a follower should have the earlier evidence (got $code)"
+    for path in "$EVIDENCE" "$POLL"; do
+        code="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -H "$WORKER_AUTH" "${API[$n]}$path")"
+        [ "$code" = "307 ${API[$LEADER]}$path" ] || fail "executor read at a follower (got $code)"
+    done
+done
 
 # --- The executor, as a service on member 1 ----------------------------------------
 "$KANHE" executor run --config worker.json --state "$S" --server "${API[1]}" \
@@ -201,8 +229,10 @@ all_done() {
 alive() { kill -0 "$EXECUTOR"; }
 other_than() { for n in 1 2 3; do [ "$n" != "$1" ] && [ -n "${PIDS[$n]:-}" ] && { echo "$n"; return; }; done; }
 
-# Everyone up.
-ask 2 1
+# Everyone up. The first request comes from a call after creation.
+run contract call "$EXISTING" ask --args '[["notify", {"n": 1}, 3600000]]' --as root.key \
+    --server "${API[2]}" --ledger-id "$LEDGER_ID" --cache "$WORK/cache2" > /dev/null
+ASKED=$((ASKED + 1))
 ask 3 2
 eventually 30 all_done 2
 

@@ -132,6 +132,9 @@ public:
 
     /// True if this node leads and may take writes.
     [[nodiscard]] bool leads() const;
+    /// The current term if this node leads. Work admitted in one term
+    /// must not issue leases in another, even if this node leads again.
+    [[nodiscard]] std::optional<std::uint64_t> leader_term() const;
     /// Why this node stopped applying committed entries, if it did (a disk
     /// that fails, a ledger that differs from the leader's): it applies
     /// nothing more, and keeps the Raft log from that entry on, until it is

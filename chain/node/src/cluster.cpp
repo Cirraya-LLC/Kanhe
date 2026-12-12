@@ -335,6 +335,15 @@ bool Cluster::leads() const {
     return impl_->raft->is_leader();
 }
 
+std::optional<std::uint64_t> Cluster::leader_term() const {
+    // Read the role within one term, without fetching the membership list.
+    const auto term = impl_->raft->get_term();
+    if (!leads() || impl_->raft->get_term() != term) {
+        return std::nullopt;
+    }
+    return term;
+}
+
 std::optional<std::string> Cluster::failure() const {
     return impl_->machine->failure();
 }

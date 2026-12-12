@@ -465,6 +465,8 @@ struct LedgerApi::State {
         Done done;
         steady::time_point until;
         std::uint64_t seen = 0;
+        /// Only lease polls in a cluster are tied to a leader's term.
+        std::optional<std::uint64_t> term;
     };
     std::mutex waiters_mutex;
     std::vector<Waiter> waiters;
@@ -478,6 +480,9 @@ struct LedgerApi::State {
         steady::time_point until;
     };
     std::map<std::string, Lease> leases;
+    /// All grants belong to one term. Discard them together before the
+    /// first poll in a new one, even if this member leads again.
+    std::optional<std::uint64_t> leases_term;
 
     /// Statements held for approval (v0.20): the desk reads the held files
     /// and the writer writes them (through the cluster in one). Long polls of
@@ -2161,16 +2166,35 @@ struct LedgerApi::State {
                         : error_response(evidence.error());
     }
 
+    /// A poll or evidence read may have waited for the writer. A change
+    /// of leader while it waited means the executor needs a fresh read.
+    bool same_leader(std::optional<std::uint64_t> term) const {
+        return !term || cluster->leader_term() == term;
+    }
+
+    static http::Response leadership_changed() {
+        auto response = error_response(503, "unavailable", "cluster leadership changed; retry");
+        response.headers.emplace_back("Retry-After", "1");
+        return response;
+    }
+
     /// GET /v1/contracts/instances/{instance}: the evidence as of a
     /// checkpoint that covers the instance's latest change (its head). If the
     /// latest does not, a writable server (a cluster's leader) checkpoints
-    /// first, on the writer. A cluster's follower that does not know the
-    /// instance leaves the answer to the leader: it may only be behind (an
-    /// executor's poll, answered by the leader, lists requests a follower has
-    /// not applied yet), and "no such instance" from it would be taken as
-    /// final.
+    /// first, on the writer. A follower may be behind even with a valid
+    /// checkpoint for a known instance. The leader that answers lease polls
+    /// also serves executors their evidence. For ordinary readers only an
+    /// unknown instance or a needed checkpoint requires the leader.
     void evidence_request(const http::Request& r, const Routed& routed, std::string principal,
                           Scopes scopes, Done& done) {
+        std::optional<std::uint64_t> term;
+        if (cluster && has_scope(scopes, Scope::executor)) {
+            term = cluster->leader_term();
+            if (!term) {
+                finish(done, principal, not_leader(r.target));
+                return;
+            }
+        }
         const std::string rest(std::string_view(r.path).substr(routed.rest));
         bool covered = true;
         if (const auto id = id_from(rest)) {
@@ -2189,14 +2213,15 @@ struct LedgerApi::State {
         }
         const bool can_write = !options.read_only && !replica && !options.log_keys.empty();
         if ((covered && !ledger->outdated()) || !can_write) {
-            finish(done, principal, answer_safely(r, routed, principal, scopes));
+            auto response = answer_safely(r, routed, principal, scopes);
+            finish(done, principal, same_leader(term) ? std::move(response) : leadership_changed());
             return;
         }
         if (cluster && !cluster->leads()) {
             finish(done, principal, not_leader(r.target));
             return;
         }
-        queue_locked([this, rest, principal = std::move(principal), scopes,
+        queue_locked([this, rest, principal = std::move(principal), scopes, term,
                       done = std::move(done)](const http::Response* refusal) mutable {
             if (refusal != nullptr) {
                 finish(done, principal, *refusal);
@@ -2212,7 +2237,7 @@ struct LedgerApi::State {
                     cluster ? cluster->checkpoint(log_keys()) : ledger->checkpoint(log_keys());
                 response = made ? evidence() : error_response(made.error());
             }
-            finish(done, principal, std::move(response));
+            finish(done, principal, same_leader(term) ? std::move(response) : leadership_changed());
         });
     }
 
@@ -2331,6 +2356,28 @@ struct LedgerApi::State {
                 {"lease", std::move(lease)}};
     }
 
+    /// At both admission and renewal, check the term under waiters_mutex
+    /// after looking up the requests. The lookup may span a handover.
+    /// A refusal answers the poll immediately, without advancing its cursor.
+    std::optional<http::Response> grant_lease(const RequestQuery& q,
+                                              std::optional<std::uint64_t> term,
+                                              std::chrono::seconds wait, json& body) {
+        if (!same_leader(term)) {
+            return leadership_changed();
+        }
+        if (leases_term != term) {
+            leases.clear();
+            leases_term = term;
+        }
+        const auto now = steady::now();
+        json lease = take_lease(q, now, now + wait + q.ttl);
+        if (!lease["granted"].get<bool>()) {
+            return json_response(200, without_lease(q, std::move(lease)));
+        }
+        body["lease"] = std::move(lease);
+        return std::nullopt;
+    }
+
     /// GET /v1/requests: the requests that match at once, or, with a wait,
     /// once some do (a long poll).
     void requests_request(const http::Request& r, std::string principal, Done done) {
@@ -2340,11 +2387,15 @@ struct LedgerApi::State {
             return;
         }
         // A cluster's leases are the leader's: every copy asks the same one.
-        if (std::get<RequestQuery>(parsed).lease && cluster && !cluster->leads()) {
-            finish(done, principal, not_leader(r.target));
-            return;
+        std::optional<std::uint64_t> term;
+        if (cluster && std::get<RequestQuery>(parsed).lease) {
+            term = cluster->leader_term();
+            if (!term) {
+                finish(done, principal, not_leader(r.target));
+                return;
+            }
         }
-        auto start = [this, q = std::get<RequestQuery>(std::move(parsed)),
+        auto start = [this, q = std::get<RequestQuery>(std::move(parsed)), term,
                       principal = std::move(principal), done = std::move(done)]() mutable {
             if (failed) {
                 finish(done, principal, error_response(503, "unavailable", unusable_message()));
@@ -2352,24 +2403,24 @@ struct LedgerApi::State {
             }
             Found found = find_requests(q);
             const std::lock_guard lock(waiters_mutex);
+            const bool wait = found.count == 0 && q.wait.count() > 0 && !polls_stopped &&
+                              waiters.size() < max_waiters;
             if (q.lease) {
-                // Held through the wait, and for the ttl after the answer.
-                const auto now = steady::now();
-                json lease = take_lease(q, now, now + q.wait + q.ttl);
-                if (!lease["granted"].get<bool>()) {
-                    finish(done, principal, json_response(200, without_lease(q, std::move(lease))));
+                if (auto refusal =
+                        grant_lease(q, term, wait ? q.wait : std::chrono::seconds{0}, found.body)) {
+                    finish(done, principal, std::move(*refusal));
                     return;
                 }
-                found.body["lease"] = std::move(lease);
             }
-            if (found.count > 0 || q.wait.count() == 0 || polls_stopped ||
-                waiters.size() >= max_waiters) {
-                finish(done, principal, json_response(200, found.body));
+            if (!wait) {
+                auto response = json_response(200, found.body);
+                finish(done, principal,
+                       same_leader(term) ? std::move(response) : leadership_changed());
                 return;
             }
             const auto until = steady::now() + q.wait;
             waiters.push_back(
-                {std::move(q), std::move(principal), std::move(done), until, found.size});
+                {std::move(q), std::move(principal), std::move(done), until, found.size, term});
         };
         if (ledger->outdated()) {
             // Another process wrote: look once the writer has caught up.
@@ -2380,8 +2431,8 @@ struct LedgerApi::State {
     }
 
     /// Answers the long polls that something now matches, or whose wait is
-    /// over (all of them if `everyone`). A poll is looked at again only once
-    /// the log has grown since it last was.
+    /// over (all of them if `everyone`). A leadership change ends pending
+    /// lease polls even when there are no new entries.
     void check_waiters(bool everyone) {
         const std::lock_guard lock(waiters_mutex);
         if (waiters.empty()) {
@@ -2390,6 +2441,11 @@ struct LedgerApi::State {
         const auto now = steady::now();
         const std::uint64_t size = ledger->size();
         for (auto it = waiters.begin(); it != waiters.end();) {
+            if (!same_leader(it->term)) {
+                finish(it->done, it->principal, leadership_changed());
+                it = waiters.erase(it);
+                continue;
+            }
             const bool over = everyone || failed || now >= it->until;
             if (!over && size == it->seen) {
                 ++it;
@@ -2397,19 +2453,15 @@ struct LedgerApi::State {
             }
             Found found = find_requests(it->query);
             if (found.count > 0 || over) {
-                if (it->query.lease && !failed) {
-                    json lease = take_lease(it->query, now, now + it->query.ttl);
-                    if (lease["granted"].get<bool>()) {
-                        found.body["lease"] = std::move(lease);
-                    } else {
-                        found.body = without_lease(it->query, std::move(lease));
-                    }
+                std::optional<http::Response> refusal;
+                if (failed) {
+                    refusal = error_response(503, "unavailable", unusable_message());
+                } else if (it->query.lease) {
+                    refusal = grant_lease(it->query, it->term, std::chrono::seconds{0}, found.body);
                 }
+                auto response = refusal ? std::move(*refusal) : json_response(200, found.body);
                 finish(it->done, it->principal,
-                       failed ? error_response(503, "unavailable",
-                                               "the ledger's files do not validate; run "
-                                               "kanhe audit")
-                              : json_response(200, found.body));
+                       same_leader(it->term) ? std::move(response) : leadership_changed());
                 it = waiters.erase(it);
             } else {
                 it->seen = found.size;

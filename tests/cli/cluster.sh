@@ -17,6 +17,7 @@ KANHE="$1"
 SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK="$(mktemp -d)"
 PIDS=()
+POLL=""
 dump_logs() {
     for log in "$WORK"/*.log; do
         [ -f "$log" ] && { echo "--- $log"; tail -n 15 "$log"; }
@@ -24,6 +25,7 @@ dump_logs() {
     return 0
 }
 cleanup() {
+    [ -z "$POLL" ] || kill "$POLL" 2> /dev/null || true
     for pid in ${PIDS[@]+"${PIDS[@]}"}; do kill -9 "$pid" 2> /dev/null || true; done
     rm -rf "$WORK"
 }
@@ -286,6 +288,35 @@ eventually 60 has_size "$LEADER" "$WANT"
 
 # --- A frozen leader (as if cut off), then thawed: no fork --------------------------
 FROZEN="$(leader_of "$LEADER")"
+# Give each leader a different holder and a TTL long enough to outlast
+# several handovers. A re-elected member must forget its previous holder.
+LEASE="/v1/requests?executor=$LEDGER_ID&ttl=180"
+AUTH="Authorization: Bearer $(cat ops.token)"
+claim_lease() {
+    curl -fsS -H "$AUTH" "${API[$1]}$LEASE&lease=$2" \
+        | json 'd["lease"]["granted"]' | contains -x True
+}
+poll_pending() {
+    curl -fsS -H "$AUTH" "${API[$1]}$LEASE&lease=probe-copy" \
+        | json 'd["lease"].get("retry_ms", 0) > 180000' | contains -x True
+}
+start_poll() {
+    # Preclaim so that the probe cannot win a scheduling race. The extra
+    # 25 seconds on the lease tell us the long poll has actually started.
+    claim_lease "$1" "$2"
+    curl -sS --max-time 20 -H "$AUTH" -D waiting.headers -o waiting.json -w '%{http_code}' \
+        "${API[$1]}$LEASE&lease=$2&kind=$3&wait=25" > waiting.code &
+    POLL=$!
+    eventually 10 poll_pending "$1" || fail "the long poll never took the lease"
+}
+expect_retry() {
+    # The handover must wake the poll before its 25-second wait expires.
+    wait "$POLL"
+    POLL=""
+    [ "$(cat waiting.code)" = 503 ] && contains -i '^Retry-After: 1' waiting.headers \
+        || fail "the previous leader did not tell its pending poll to retry: $(cat waiting.json)"
+}
+start_poll "$FROZEN" before-freeze catchup
 kill -STOP "${PIDS[$FROZEN]}"
 LIVE=(); for n in 1 2 3; do [ "$n" != "$FROZEN" ] && LIVE+=("$n"); done
 CLIENT_AT="${LIVE[0]}"
@@ -296,22 +327,41 @@ for _ in $(seq 1 300); do
 done
 [ "$THAWED_LEADER" != "$FROZEN" ] || fail "no leader while the old one is frozen"
 eventually 60 client record issue --as root.key --type example.document/1 --field n=frozen
+# The request matches the frozen member's poll. It must not renew that
+# lease when it resumes and catches up with the new leader.
+client contract create "$REQ" open --args '[["catchup", null, 86400000]]' --as root.key > /dev/null
 kill -CONT "${PIDS[$FROZEN]}"
+expect_retry
 WANT="$(size_of "$THAWED_LEADER")"
 eventually 60 has_size "$FROZEN" "$WANT"
 [ "$(digest "$FROZEN" "$WANT")" = "$(digest "$THAWED_LEADER" "$WANT")" ] || fail "the thawed leader forked"
 NEW="$THAWED_LEADER"
-LEADER="$FROZEN"
 
 # --- A hand-over ---------------------------------------------------------------------
-run cluster step-down --server "${API[$NEW]}" | contains 'handing'
-for _ in $(seq 1 300); do
-    NEXT="$(leader_of "$LEADER" 2> /dev/null || true)"
-    [ -n "$NEXT" ] && [ "$NEXT" != "None" ] && [ "$NEXT" != "$NEW" ] && break
-    sleep 0.2
-done
-[ "$NEXT" != "$NEW" ] || fail "leadership did not move"
+leadership_moved() {
+    NEXT="$(leader_of "$1" 2> /dev/null || true)"
+    case "$NEXT" in
+        [123]) [ "$NEXT" != "$1" ] && [ "$(leader_of "$NEXT")" = "$NEXT" ] ;;
+        *) return 1 ;;
+    esac
+}
+hand_over() {
+    run cluster step-down --server "${API[$1]}" | contains 'handing'
+    eventually 60 leadership_moved "$1" || fail "leadership did not move"
+}
+# Here a handover must wake the poll even without any log growth.
+start_poll "$NEW" first-copy handover
+hand_over "$NEW"
+eventually 10 claim_lease "$NEXT" second-copy || fail "the new leader did not grant the standby's lease"
+expect_retry
 eventually 60 client record issue --as root.key --type example.document/1 --field n=6
 client audit | contains 'audit passed'
+
+# If the third member took over, the next handover necessarily brings
+# back a previous leader. Its old lease must not block a fresh copy.
+if [ "$NEXT" != "$FROZEN" ]; then
+    hand_over "$NEXT"
+    eventually 10 claim_lease "$NEXT" returning-copy || fail "a stale lease survived re-election"
+fi
 
 echo "cluster end-to-end: ok"

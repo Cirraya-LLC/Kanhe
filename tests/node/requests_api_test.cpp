@@ -505,8 +505,9 @@ TEST_CASE("an executor's lease gives one copy at a time the requests", "[node][r
     const auto executor = running.client(home.executor_token);
     const std::string as = "/v1/requests?state=open&executor=" + hex_id(home.executor);
 
-    // The first copy takes the lease and gets the open requests.
-    json first = body_json(get(executor, as + "&lease=copy-one-1234&ttl=5"));
+    // There are open requests already, so the first copy's poll returns at
+    // once. Only the TTL should count against the standby, not the unused wait.
+    json first = body_json(get(executor, as + "&lease=copy-one-1234&ttl=5&wait=25"));
     CHECK(first["lease"]["granted"] == true);
     CHECK(first["lease"]["holder"] == "copy-one-1234");
     CHECK(ids(first).size() == 2);
