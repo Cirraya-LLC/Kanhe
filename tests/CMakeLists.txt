@@ -346,6 +346,10 @@ set_tests_properties(verifier_python_end_to_end PROPERTIES SKIP_RETURN_CODE 77)
 # The conformance suite (testvectors/evidence-v1.json), made apart from both
 # verifiers, through the command line; the Python verifier runs it too.
 if(Python3_Interpreter_FOUND)
+    # The example buyer's matching rules and simulated receiver need only Python.
+    add_test(NAME procurement_rules
+        COMMAND ${Python3_EXECUTABLE} -B -m unittest discover
+            -s ${PROJECT_SOURCE_DIR}/examples/procure-to-pay)
     add_test(NAME verifier_conformance
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verifiers/conformance.py
             $<TARGET_FILE:kanhe> ${PROJECT_SOURCE_DIR}/testvectors/evidence-v1.json)
@@ -435,6 +439,13 @@ if(TARGET kanhe_crypto_pkcs11)
                 COMMAND bash ${PROJECT_SOURCE_DIR}/examples/shipment/shipment.sh $<TARGET_FILE:kanhe>)
             set_tests_properties(demo_shipment PROPERTIES
                 ENVIRONMENT "PKCS11_MODULE=${KANHE_SOFTHSM_MODULE}")
+            if(Python3_Interpreter_FOUND)
+                add_test(NAME demo_procure_to_pay
+                    COMMAND ${Python3_EXECUTABLE} -B
+                        ${PROJECT_SOURCE_DIR}/examples/procure-to-pay/demo.py $<TARGET_FILE:kanhe>)
+                set_tests_properties(demo_procure_to_pay PROPERTIES
+                    ENVIRONMENT "PKCS11_MODULE=${KANHE_SOFTHSM_MODULE}")
+            endif()
         endif()
     else()
         message(STATUS "SoftHSM not found: skipping the token tests")

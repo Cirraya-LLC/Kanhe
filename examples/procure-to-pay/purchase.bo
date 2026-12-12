@@ -1,0 +1,139 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+#
+# One buyer, one order line. Only record ids and the terms checked here
+# are shared. The buyer keeps the actual documents and account in its vault.
+bo 1
+contract Purchase
+parties we
+
+thing Payable
+  order_record text
+  invoice_record text
+  pieces number
+  unit_cost CNY
+  delivered number = 0
+  # The initial empty entry is a sentinel. Keep up to 16 distinct receipts.
+  deliveries list text at most 17 = ""
+  account_check text = ""
+  directors list person at most 3
+  receipt_id text = ""
+
+# Creation may override defaults. Reject a prefilled delivery, approval or
+# receipt before any of them can be used.
+can begin_check by we
+  requires not order_record = "" and not invoice_record = ""
+  requires pieces > 0 and unit_cost > 0
+  requires count of directors = 3
+  requires delivered = 0
+  requires count of deliveries = 1 and "" in deliveries
+  requires account_check = "" and receipt_id = ""
+  registered -> checking
+
+can receive_goods by we with units number, delivery_record text, seen list text at most 17
+  requires checking
+  requires units > 0
+  requires delivered + units <= pieces
+  requires not delivery_record = ""
+  requires not (delivery_record in deliveries)
+  requires delivery_record in seen
+  requires count of seen = count of deliveries + 1
+  each prior in deliveries
+    requires prior in seen
+  delivered = delivered + units
+  deliveries = seen
+
+# The employee verifying the change signs the check in person.
+can confirm_account by we with verification text
+  requires checking
+  requires in person
+  requires account_check = ""
+  requires not verification = ""
+  account_check = verification
+
+# Keep the signed match report with the instruction. The two approvals
+# cover the exact proposal. An executor only sees a request once both count.
+can disburse by we with match_record text
+  requires delivered = pieces
+  requires not account_check = ""
+  requires not match_record = ""
+  requires 2 approvals by directors in person within 7 days
+  checking -> processing
+  request settle_invoice with instruction = match_record, invoice_id = invoice_record, verification = account_check, total = unit_cost * pieces within 1 day
+
+when settle_invoice done
+  if result = ""
+    -> review
+  otherwise
+    receipt_id = result
+
+when settle_invoice fails
+  -> review
+
+# The buyer reconciles a receipt against its own copy. An empty answer
+# or a different receipt cannot close the purchase.
+can reconcile by we with reference_id text
+  requires not receipt_id = ""
+  requires reference_id = receipt_id
+  processing -> reconciled
+
+test "the second director releases one request and the receipt closes it"
+  we create with order_record = "po", invoice_record = "inv", pieces = 100, unit_cost = CNY 5_000, directors = (alice, bob, carol)
+  we begin_check
+  we receive_goods with units = 90, delivery_record = "first", seen = ("", "first") -> delivered = 90
+  we receive_goods with units = 10, delivery_record = "first", seen = ("", "first", "first") -> refused
+  we receive_goods with units = 11, delivery_record = "extra", seen = ("", "first", "extra") -> refused
+  we receive_goods with units = 10, delivery_record = "second", seen = ("", "first", "second") -> delivered = 100
+  we confirm_account with verification = "check" -> refused
+  we confirm_account with verification = "check" in person
+  we disburse with match_record = "match" -> pending approval
+  we approve by alice in person -> pending approval
+  we approve by alice in person -> refused "bo:approved disburse"
+  we approve by bob -> refused "bo:in-person disburse"
+  we approve by bob in person -> processing
+  we reconcile with reference_id = "" -> refused
+  executor settle_invoice done with result = "rcpt"
+  we reconcile with reference_id = "other" -> refused
+  we reconcile with reference_id = "rcpt" -> reconciled
+
+test "an expired request needs review"
+  we create with order_record = "po", invoice_record = "inv", pieces = 1, unit_cost = CNY 1, directors = (alice, bob, carol) at 2027-01-01
+  we begin_check
+  we receive_goods with units = 1, delivery_record = "goods", seen = ("", "goods")
+  we confirm_account with verification = "check" in person
+  we disburse with match_record = "match" by alice in person
+  we approve by bob in person -> processing
+  keeper settle_invoice expires at 2027-01-03 -> review
+
+test "a receipt cannot be dropped or counted twice, even across batches"
+  we create with order_record = "po", invoice_record = "inv", pieces = 3, unit_cost = CNY 1, directors = (alice, bob, carol)
+  we begin_check
+  we receive_goods with units = 1, delivery_record = "A", seen = ("", "A")
+  we receive_goods with units = 1, delivery_record = "B", seen = ("", "B", "B") -> refused
+  we receive_goods with units = 1, delivery_record = "B", seen = ("", "A", "B")
+  we receive_goods with units = 1, delivery_record = "A", seen = ("", "A", "B", "A") -> refused
+  we confirm_account with verification = "check" in person
+  we disburse with match_record = "match" by alice in person
+  we approve by bob in person -> refused
+
+test "even a complete delivery needs the account check"
+  we create with order_record = "po", invoice_record = "inv", pieces = 1, unit_cost = CNY 1, directors = (alice, bob, carol)
+  we begin_check
+  we receive_goods with units = 1, delivery_record = "A", seen = ("", "A")
+  we disburse with match_record = "match" by alice in person
+  we approve by bob in person -> refused
+
+test "preloading the receipt and goods cannot skip the checks"
+  we create with order_record = "po", invoice_record = "inv", pieces = 1, unit_cost = CNY 1, directors = (alice, bob, carol), delivered = 1, receipt_id = "paid"
+  we begin_check -> refused
+  we reconcile with reference_id = "paid" -> refused
+
+test "a success without a receipt needs review"
+  we create with order_record = "po", invoice_record = "inv", pieces = 1, unit_cost = CNY 1, directors = (alice, bob, carol)
+  we begin_check
+  we receive_goods with units = 1, delivery_record = "A", seen = ("", "A")
+  we confirm_account with verification = "check" in person
+  we disburse with match_record = "match" by alice in person
+  we approve by bob in person -> processing
+  executor settle_invoice done -> review
+  we reconcile with reference_id = "" -> refused

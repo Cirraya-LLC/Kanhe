@@ -12,7 +12,7 @@ What it shows:
   (its home). It uses Bo's `finance` vocabulary pack (`use finance`), whose actions
   (`pledge`, `release`, `pay`, `confirm payment`) and the core's `transfer` take their
   standard terms: the holder starts a pledge and the bank consents; only an active receivable
-  can be pledged, so never twice at once.
+  can be pledged, so one instance cannot have two simultaneous pledges.
 - **Consents on each party's own ledger.** The supplier and the bank each consent on their
   own ledgers; the bank first verifies the receivable offline, from evidence the supplier
   fetched.
@@ -22,6 +22,11 @@ What it shows:
   (`bo:state pledge`).
 - **The whole history, offline.** Issue, pledge, release, sale, payment, and confirmation
   verify offline, with the contract's code rebuilt from its source.
+
+The issuer must also check whether the obligation was issued before. Repeating an order
+or invoice reference when creating another instance does not establish that they refer
+to different debts. See [procure-to-pay](../procure-to-pay/) for a buyer that reserves
+each obligation once in its own database before creating an instance.
 
 ```sh
 bo test examples/receivable-financing/receivable-financing.bo
