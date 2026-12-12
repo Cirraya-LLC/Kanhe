@@ -805,6 +805,11 @@ void text_seeds(const Seeds& seeds) {
             R"(26c2f8b71815a2273959065d71a4a61301babfbbeed04","statement_id":"c374ca2442e79)"
             R"(a5f2c6ce07055b360262b9c9f095133defca679739cee2bcb20","status":"done","update)"
             R"(d":1792355896718})");
+    // Keep the older entry above and exercise the optional freshness fields too.
+    seeds.write("executor_state_fuzz", "stale",
+                std::string(1, '\1') + R"({"request":")" + std::string(64, 'a') +
+                    R"(","instance":")" + std::string(64, 'b') +
+                    R"(","stage":"seen","attempts":0,"hint":42,"stale_reads":5})");
     seeds.write("executor_state_fuzz", "cursor",
                 std::string(1, '\2') + R"({"after":9,"server":"http://127.0.0.1:8080"})");
     const auto sealed_body =

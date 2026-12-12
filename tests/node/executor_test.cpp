@@ -128,7 +128,7 @@ struct Home {
     std::string executor_token = "executor-token-0123456789";
     bool live = false;
 
-    Home() {
+    explicit Home(protocol::Timestamp notice_after = hour) {
         auto fs = ledger::PosixFileSystem::open_directory(dir);
         REQUIRE(fs);
         protocol::Statement genesis;
@@ -162,7 +162,7 @@ struct Home {
         protocol::ContractCallBody create;
         create.contract = contract;
         create.function = "open";
-        create.arguments = asks({{"notify", hour}, {"http.post", 2 * hour}});
+        create.arguments = asks({{"notify", notice_after}, {"http.post", 2 * hour}});
         instance = submit(create).statement_id;
         for (const std::uint64_t position : {0u, 1u}) {
             auto rid =
@@ -309,13 +309,16 @@ bool has_event(const std::vector<json>& events, const std::string& name) {
 }
 
 /// A server in front of the home's that may change what it says: invent a
-/// request in the requests list, list an answered one as open, or refuse
-/// answers for a while.
+/// request in the requests list, list an answered one as open, return an
+/// earlier checkpoint on the next read, or refuse answers for a while.
 class Lying final : public node::Application {
 public:
     explicit Lying(std::string upstream) : upstream_(std::move(upstream)) {}
     std::atomic<bool> invent{false};
     std::atomic<bool> refuse_answers{false};
+    std::atomic<bool> refuse_renewal{false};
+    std::atomic<int> evidence_status{0};
+    Bytes earlier;
     json extra;
 
     void handle(node::http::Request request, std::string, Respond respond) override {
@@ -326,6 +329,24 @@ public:
         }
         o.timeout = 15s;
         const node::Client client(*node::Url::parse(upstream_), o);
+        if (request.path == "/v1/requests" && request.query.contains("instance") &&
+            refuse_renewal.exchange(false)) {
+            node::http::Response denied;
+            const std::string body =
+                R"({"requests":[],"cursor":0,"more":false,"lease":{"granted":false}})";
+            denied.body.assign(body.begin(), body.end());
+            respond(std::move(denied));
+            return;
+        }
+        if (request.path.starts_with("/v1/contracts/instances/")) {
+            if (const int status = evidence_status.exchange(0); status != 0) {
+                node::http::Response old;
+                old.status = status;
+                old.body = earlier;
+                respond(std::move(old));
+                return;
+            }
+        }
         if (refuse_answers && request.method == "POST") {
             node::http::Response busy;
             busy.status = 503;
@@ -375,6 +396,18 @@ std::uint64_t head_of(const node::LedgerApi& api, const protocol::Id& instance) 
     api.ledger().read_state(
         [&](const protocol::LedgerState& s) { head = s.instance(instance)->head; });
     return head;
+}
+
+/// The old worker saved the discovery cursor after listing the request,
+/// then could not find it in a follower's evidence. No freshness hint.
+executor::JournalEntry stranded(const Home& home) {
+    executor::JournalEntry e;
+    e.request = home.requests[0];
+    e.instance = home.instance;
+    e.kind = "notify";
+    e.stage = executor::Stage::unverified;
+    e.note = "the request is not in the instance's signed evidence";
+    return e;
 }
 
 } // namespace
@@ -621,6 +654,317 @@ TEST_CASE("an executor never acts on a request the signed evidence does not show
     CHECK(closed->stage == executor::Stage::closed);
     CHECK(closed->answered_status == "failed");
     CHECK(closed->attempts == 0);
+    std::filesystem::remove_all(state);
+}
+
+TEST_CASE("an executor reconciles old unverified requests behind its cursor", "[node][executor]") {
+    Home home;
+    const auto api = home.api();
+    Running running(*api);
+    Recorder recorder;
+    const auto state = fresh_directory();
+    const executor::Journal journal(state);
+    const auto cursor = api->ledger().size();
+    REQUIRE(journal.save_cursor(running.url(), cursor));
+    auto old = stranded(home);
+
+    SECTION("no previous attempt") {
+        REQUIRE(journal.save(old));
+        const auto events = run_once(home, running.url(), recorder, state);
+        CHECK(has_event(events, "verified"));
+        CHECK(status_of(*api, old.request) == protocol::AnswerStatus::done);
+        run_once(home, running.url(), recorder, state);
+        REQUIRE(recorder.count() == 1);
+        CHECK(recorder.performed[0] == old.request);
+    }
+    SECTION("the connector's outcome is already recorded") {
+        old.attempts = 1;
+        old.status = "done";
+        REQUIRE(journal.save(old));
+        const auto events = run_once(home, running.url(), recorder, state);
+        CHECK(has_event(events, "answered"));
+        CHECK(status_of(*api, old.request) == protocol::AnswerStatus::done);
+        CHECK(recorder.count() == 0);
+    }
+    SECTION("an attempt with an unknown outcome needs human reconciliation") {
+        old.attempts = 1;
+        REQUIRE(journal.save(old));
+        const auto events = run_once(home, running.url(), recorder, state);
+        CHECK(has_event(events, "reconciliation-required"));
+        CHECK(!status_of(*api, old.request));
+        CHECK(recorder.count() == 0);
+        const auto saved = journal.find(old.request);
+        REQUIRE(saved);
+        CHECK(saved->stage == executor::Stage::unverified);
+        CHECK(saved->attempts == 1);
+        CHECK(saved->note.starts_with(old.note));
+        CHECK(saved->note.find("external system") != std::string::npos);
+        // Even an ordinary poll listing it again must not replay it.
+        REQUIRE(journal.save_cursor(running.url(), 0));
+        run_once(home, running.url(), recorder, state);
+        CHECK(recorder.count() == 0);
+        const auto again = journal.find(old.request);
+        REQUIRE(again);
+        CHECK(again->note == saved->note);
+    }
+    CHECK(journal.cursor(running.url()) >= cursor);
+    std::filesystem::remove_all(state);
+}
+
+TEST_CASE("executor recovery pages through old work without discovering unrelated requests",
+          "[node][executor]") {
+    Home home;
+    const auto api = home.api();
+    Running running(*api);
+    node::ClientOptions staff;
+    staff.bearer_token = home.staff;
+    const node::Client client(*node::Url::parse(running.url()), staff);
+    auto old = stranded(home);
+    // Eight calls of sixteen requests ensure the last one is on page two
+    // (the default limit is 100 and a page ends between calls).
+    protocol::ContractCallBody create;
+    create.contract = home.contract;
+    create.function = "open";
+    create.arguments = asks(std::vector<std::pair<std::string, protocol::Timestamp>>(
+        protocol::max_contract_requests, {"notify", hour}));
+    for (int i = 0; i < 8; ++i) {
+        const auto made =
+            client.request("POST", "/v1/statements",
+                           home.sign(home.org, home.id, std::nullopt, create), "application/cose");
+        REQUIRE(made);
+        REQUIRE(made->status == 201);
+        old.instance = *protocol::to_id(*kanhe::from_hex(
+            json::parse(made->body.begin(), made->body.end())["statement_id"].get<std::string>()));
+    }
+    old.request = *protocol::request_id(provider(), crypto::HashAlg::sha256, old.instance, 0);
+    Recorder recorder;
+    const auto state = fresh_directory();
+    const executor::Journal journal(state);
+    REQUIRE(journal.save(old));
+    REQUIRE(journal.save_cursor(running.url(), api->ledger().size()));
+    run_once(home, running.url(), recorder, state);
+    REQUIRE(recorder.count() == 1);
+    CHECK(recorder.performed[0] == old.request);
+    CHECK(status_of(*api, old.request) == protocol::AnswerStatus::done);
+    CHECK(!journal.find(home.requests[0]));
+    std::filesystem::remove_all(state);
+}
+
+TEST_CASE("an executor checks the deadline again after recovering an old request",
+          "[node][executor]") {
+    Home home(60'000); // created ten minutes ago, due after one minute
+    const auto api = home.api();
+    Running running(*api);
+    Recorder recorder;
+    const auto state = fresh_directory();
+    const executor::Journal journal(state);
+    REQUIRE(journal.save(stranded(home)));
+    REQUIRE(journal.save_cursor(running.url(), api->ledger().size()));
+    run_once(home, running.url(), recorder, state);
+    CHECK(recorder.count() == 0);
+    CHECK(status_of(*api, home.requests[0]) == protocol::AnswerStatus::failed);
+    const auto entry = journal.find(home.requests[0]);
+    REQUIRE(entry);
+    CHECK(entry->reason == "deadline");
+    CHECK(entry->attempts == 0);
+    std::filesystem::remove_all(state);
+}
+
+TEST_CASE("an earlier open request needs a checkpoint covering the listed head after restart",
+          "[node][executor]") {
+    Home home;
+    const auto api = home.api();
+    Running upstream(*api);
+    Lying lying(upstream.url());
+    node::ClientOptions staff;
+    staff.bearer_token = home.staff;
+    const node::Client client(*node::Url::parse(upstream.url()), staff);
+    const auto old = client.request("GET", "/v1/contracts/instances/" + hex_id(home.instance));
+    REQUIRE(old);
+    REQUIRE(old->status == 200);
+    lying.earlier = old->body;
+    lying.evidence_status = 200;
+    const auto call = head_of(*api, home.instance);
+    protocol::ContractCallBody answer;
+    answer.instance = home.instance;
+    answer.head = call;
+    answer.function = "result";
+    answer.answer = protocol::ContractAnswer{home.requests[0], protocol::AnswerStatus::failed};
+    const auto by_hand =
+        client.request("POST", "/v1/statements", home.sign(home.org, home.id, std::nullopt, answer),
+                       "application/cose");
+    REQUIRE(by_hand);
+    REQUIRE(by_hand->status == 201);
+    const auto head = head_of(*api, home.instance);
+    // This list is lying about the request still being open. The earlier
+    // checkpoint has size exactly 'head' and really does show it open.
+    lying.extra = {{"id", hex_id(home.requests[0])},
+                   {"instance", hex_id(home.instance)},
+                   {"kind", "notify"},
+                   {"call", call},
+                   {"head", head}};
+    lying.invent = true;
+    Running front(lying);
+    Recorder recorder;
+    const auto state = fresh_directory();
+    const executor::Journal journal(state);
+    REQUIRE(journal.save(stranded(home)));
+    REQUIRE(journal.save_cursor(front.url(), api->ledger().size()));
+    const auto now = ledger::SystemClock{}.now();
+    auto events = run_once(home, front.url(), recorder, state, now);
+    CHECK(has_event(events, "retry-later"));
+    auto entry = journal.find(home.requests[0]);
+    REQUIRE(entry);
+    CHECK(entry->stage == executor::Stage::seen);
+    CHECK(entry->hint == head);
+    CHECK(entry->stale_reads == 1);
+    REQUIRE(entry->next_at > now);
+    lying.invent = false;
+    events = run_once(home, front.url(), recorder, state, entry->next_at - 1);
+    CHECK(!has_event(events, "closed"));
+    events = run_once(home, front.url(), recorder, state, entry->next_at);
+    CHECK(has_event(events, "closed"));
+    entry = journal.find(home.requests[0]);
+    REQUIRE(entry);
+    CHECK(entry->stage == executor::Stage::closed);
+    CHECK(entry->answered_status == "failed");
+    CHECK(recorder.count() == 0);
+    std::filesystem::remove_all(state);
+}
+
+TEST_CASE("an executor retries a temporary evidence failure after its cursor has moved",
+          "[node][executor]") {
+    Home home;
+    const auto api = home.api();
+    Running upstream(*api);
+    Lying lying(upstream.url());
+    SECTION("a member redirects during handover") {
+        lying.evidence_status = 307;
+    }
+    SECTION("an older member has no such instance yet") {
+        lying.evidence_status = 404;
+    }
+    SECTION("no leader") {
+        lying.evidence_status = 503;
+    }
+    Running front(lying);
+    Recorder recorder;
+    const auto state = fresh_directory();
+    const executor::Journal journal(state);
+    const auto now = ledger::SystemClock{}.now();
+    const auto events = run_once(home, front.url(), recorder, state, now);
+    CHECK(has_event(events, "retry-later"));
+    CHECK(recorder.count() == 0);
+    const auto entry = journal.find(home.requests[0]);
+    REQUIRE(entry);
+    REQUIRE(entry->next_at > now);
+    CHECK(journal.cursor(front.url()) == api->ledger().size());
+    run_once(home, front.url(), recorder, state, entry->next_at);
+    CHECK(recorder.count() == 1);
+    CHECK(status_of(*api, home.requests[0]) == protocol::AnswerStatus::done);
+    std::filesystem::remove_all(state);
+}
+
+TEST_CASE("a fresh listing cannot recover a request from invalid evidence", "[node][executor]") {
+    Home home;
+    const auto api = home.api();
+    Running upstream(*api);
+    Lying lying(upstream.url());
+    lying.evidence_status = 200;
+    lying.earlier = Bytes{0xff};
+    Running front(lying);
+    Recorder recorder;
+    const auto state = fresh_directory();
+    const executor::Journal journal(state);
+    REQUIRE(journal.save(stranded(home)));
+    REQUIRE(journal.save_cursor(front.url(), api->ledger().size()));
+    const auto events = run_once(home, front.url(), recorder, state);
+    CHECK(has_event(events, "unverified"));
+    CHECK(!has_event(events, "retry-later"));
+    CHECK(recorder.count() == 0);
+    CHECK(!status_of(*api, home.requests[0]));
+    std::filesystem::remove_all(state);
+}
+
+TEST_CASE("an executor bounds retries of an impossible call index across restarts",
+          "[node][executor]") {
+    Home home;
+    const auto api = home.api();
+    Running upstream(*api);
+    Lying lying(upstream.url());
+    std::array<std::uint8_t, 32> fake{};
+    fake.fill(0x5a);
+    const auto id = *protocol::to_id(fake);
+    lying.extra = {{"id", hex_id(id)},
+                   {"instance", hex_id(home.instance)},
+                   {"kind", "notify"},
+                   {"call", UINT64_MAX},
+                   {"head", 0}};
+    lying.invent = true;
+    Running front(lying);
+    Recorder recorder;
+    const auto state = fresh_directory();
+    const executor::Journal journal(state);
+    REQUIRE(journal.save_cursor(front.url(), api->ledger().size()));
+    auto now = ledger::SystemClock{}.now();
+    for (int round = 0; round < 10; ++round) {
+        run_once(home, front.url(), recorder, state, now);
+        const auto entry = journal.find(id);
+        REQUIRE(entry);
+        CHECK(entry->hint == UINT64_MAX);
+        CHECK(entry->attempts == 0);
+        if (entry->stage == executor::Stage::unverified) {
+            CHECK(round > 0);
+            break;
+        }
+        REQUIRE(entry->next_at > now);
+        CHECK(entry->next_at <= now + 30'000);
+        now = entry->next_at;
+    }
+    const auto events = run_once(home, front.url(), recorder, state, now + 30'000);
+    CHECK(!has_event(events, "retry-later"));
+    const auto last = journal.find(id);
+    REQUIRE(last);
+    CHECK(last->stage == executor::Stage::unverified);
+    CHECK(recorder.count() == 0);
+    std::filesystem::remove_all(state);
+}
+
+TEST_CASE("a long evidence delay needs a fresh listing and survives a denied lease",
+          "[node][executor]") {
+    Home home;
+    const auto api = home.api();
+    Running upstream(*api);
+    Lying lying(upstream.url());
+    lying.evidence_status = 404;
+    SECTION("still open on the leader") {}
+    SECTION("a standby holds the lease during the check") {
+        lying.refuse_renewal = true;
+    }
+    const bool denied = lying.refuse_renewal;
+    Running front(lying);
+    Recorder recorder;
+    const auto state = fresh_directory();
+    const executor::Journal journal(state);
+    auto delayed = stranded(home);
+    delayed.stage = executor::Stage::seen;
+    delayed.hint = head_of(*api, home.instance);
+    delayed.stale_reads = 6;
+    delayed.failures = 6;
+    REQUIRE(journal.save(delayed));
+    REQUIRE(journal.save_cursor(front.url(), api->ledger().size()));
+    const auto now = ledger::SystemClock{}.now();
+    run_once(home, front.url(), recorder, state, now);
+    CHECK(recorder.count() == 0);
+    CHECK(!lying.refuse_renewal.load());
+    const auto entry = journal.find(delayed.request);
+    REQUIRE(entry);
+    CHECK(entry->stage == executor::Stage::seen);
+    CHECK(entry->stale_reads == (denied ? delayed.stale_reads : 0u));
+    REQUIRE(entry->next_at > now);
+    run_once(home, front.url(), recorder, state, entry->next_at);
+    CHECK(recorder.count() == 1);
+    CHECK(status_of(*api, delayed.request) == protocol::AnswerStatus::done);
     std::filesystem::remove_all(state);
 }
 

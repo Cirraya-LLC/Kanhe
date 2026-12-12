@@ -232,6 +232,8 @@ Json entry_json(const executor::JournalEntry& e, bool full) {
               {"stage", std::string(executor::stage_name(e.stage))},
               {"final", executor::is_final(e.stage)},
               {"attempts", e.attempts},
+              {"reconciliation_required",
+               e.stage == executor::Stage::unverified && e.attempts != 0 && !e.status},
               {"deadline", e.deadline},
               {"next_at", e.next_at},
               {"first_seen", e.first_seen},
@@ -243,6 +245,8 @@ Json entry_json(const executor::JournalEntry& e, bool full) {
               {"answered_status", e.answered_status ? Json(*e.answered_status) : Json(nullptr)},
               {"answered_by", e.answered_by ? id_json(*e.answered_by) : Json(nullptr)}};
     if (full) {
+        o["evidence_index"] = e.hint ? Json(*e.hint) : Json(nullptr);
+        o["stale_reads"] = e.stale_reads;
         const auto result =
             e.result ? cbor::decode(*e.result) : Result<cbor::Value>(cbor::Value::null());
         const auto result_json = result ? connector::cbor_to_json(*result) : std::nullopt;
@@ -690,11 +694,29 @@ int cmd_executor_journal_show(const Args& args) {
         print_json(o);
         return exit_ok;
     }
-    for (const char* key :
-         {"request",        "kind",     "instance",        "contract",       "connector",
-          "stage",          "attempts", "status",          "reason",         "result",
-          "script",         "index",    "answered_status", "answered_by",    "note",
-          "response_bytes", "salt",     "digest",          "digest_checked", "response_file"}) {
+    for (const char* key : {"request",
+                            "kind",
+                            "instance",
+                            "contract",
+                            "connector",
+                            "stage",
+                            "attempts",
+                            "status",
+                            "reason",
+                            "result",
+                            "evidence_index",
+                            "stale_reads",
+                            "reconciliation_required",
+                            "script",
+                            "index",
+                            "answered_status",
+                            "answered_by",
+                            "note",
+                            "response_bytes",
+                            "salt",
+                            "digest",
+                            "digest_checked",
+                            "response_file"}) {
         if (o.contains(key) && !o[key].is_null() &&
             !(o[key].is_string() && o[key].get<std::string>().empty())) {
             std::println("{:<16} {}", std::string(key) + ":",

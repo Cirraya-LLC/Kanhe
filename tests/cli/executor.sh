@@ -91,6 +91,9 @@ status_of() { a request show "$1" --json | json 'd["status"]'; }
 # --- Help, completion -------------------------------------------------------------------
 run executor run --help | contains 'never acted on'
 run executor run --help | contains 'never params, results, responses'
+run executor run --help | contains 'deduplicate'
+run executor journal list --help | contains 'reconciliation_required'
+run executor journal show --help | contains 'evidence_index'
 run executor connector add --help | contains 'never through a shell'
 run executor connector add --help | contains 'name it in their provenance'
 run executor secret set --help | contains 'never from the command line'
@@ -287,6 +290,8 @@ json 'd["answer"]["by"]["id"]' < r1.json | contains -x "$WORKER"
 json 'd["answer"]["kind"]' < r1.json | contains -x device
 run executor journal show "${R1:0:12}" --state "$S" --response-out r1-response.json --json > j1.json
 json 'd["stage"]' < j1.json | contains -x answered
+json 'isinstance(d["evidence_index"], int) and d["stale_reads"] == 0' < j1.json | contains -x True
+json 'd["reconciliation_required"]' < j1.json | contains -x False
 json 'd["digest_checked"]' < j1.json | contains -x SHA-256
 json 'd["note"]' < r1-response.json | contains -x private
 run executor journal list --state "$S" --final | contains 'notify .*answered .*attempts 1'
@@ -358,6 +363,11 @@ class Proxy(BaseHTTPRequestHandler):
             listed = json.loads(data)
             listed["requests"].append(json.load(open(fake)))
             data = json.dumps(listed).encode()
+        older = os.path.join(work, "older.cbor")
+        if method == "GET" and self.path.startswith("/v1/contracts/instances/") and \
+                status == 200 and os.path.exists(older):
+            data = open(older, "rb").read()
+            os.remove(older)
         self.send_response(status)
         self.send_header("Content-Type", kind or "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -388,8 +398,46 @@ run executor journal show "$FAKE" --state "$S" --json > fake.json
 json 'd["stage"]' < fake.json | contains -x unverified
 json 'd["attempts"]' < fake.json | contains -x 0
 json 'd["note"]' < fake.json | contains "signed evidence"
+json 'd["reconciliation_required"]' < fake.json | contains -x False
+# A pre-upgrade entry with an attempt but no outcome is visible to the
+# operator, even before the upgraded worker has opened the old directory.
+mkdir -p previous/journal
+python3 - "$S/journal/$FAKE.json" "previous/journal/$FAKE.json" << 'EOF'
+import json, sys
+with open(sys.argv[1]) as source:
+    entry = json.load(source)
+entry["attempts"] = 1
+with open(sys.argv[2], "w") as target:
+    json.dump(entry, target)
+EOF
+run executor journal list --state previous --open --json | json 'd[0]["reconciliation_required"]' | contains -x True
+run executor journal show "$FAKE" --state previous | contains 'reconciliation_required: *true'
 rm proxy-fake.json
 PROXY="http://127.0.0.1:$(cat proxy.port)"
+
+# A lagging member has a genuine checkpoint for this very instance, one
+# call behind the poll. Once it catches up, the same process must act once
+# even though the cursor has passed the request. The invented one stays put.
+a contract evidence "$I" --log-key a-log.key --out older.cbor > /dev/null
+LAGGED="$(ask notify '{"about": "after checkpoint"}' 3600000)"
+"$KANHE" executor run --config worker.json --state "$S" --server "$PROXY" \
+    --token-file worker.token --as worker.key --wait 1 --lease-ttl 5 --json > lag.jsonl 2> lag.log &
+EXECUTOR=$!
+PIDS+=("$EXECUTOR")
+wait_for 300 answered "$LAGGED" done || { cat lag.jsonl; fail "the lagging read lost a request"; }
+kill -TERM "$EXECUTOR"
+wait "$EXECUTOR"
+[ ! -f older.cbor ] || fail "the earlier checkpoint was not served"
+python3 - "$LAGGED" "$POSTS" << 'EOF'
+import json, sys
+request, before = sys.argv[1], int(sys.argv[2])
+with open("lag.jsonl") as events:
+    assert any(e["event"] == "retry-later" and e.get("request") == request for e in map(json.loads, events))
+with open("hooks.jsonl") as hooks:
+    sent = list(map(json.loads, hooks))[before:]
+assert len(sent) == 1, sent
+assert sent[0]["id"] == sent[0]["key"] == request and sent[0]["attempt"] == "1", sent
+EOF
 
 # --- kill -9 between acting and answering: resumed without a second action -------------------
 echo kill-server > post-mode
@@ -496,6 +544,6 @@ python3 << 'EOF'
 import json
 report = json.load(open("verified.json"))
 statuses = sorted(c["answer"]["status"] for c in report["calls"] if c.get("answer"))
-assert statuses == ["done"] * 6 + ["expired", "failed"], statuses
+assert statuses == ["done"] * 7 + ["expired", "failed"], statuses
 EOF
 echo "executor end to end: OK"

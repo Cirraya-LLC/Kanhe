@@ -3177,17 +3177,21 @@ std::vector<CommandSpec> chain_commands() {
          "request's deadline; work that could end after the deadline is answered failed, with\n"
          "the reason deadline. A request answered elsewhere meanwhile (a keeper's expiry, a\n"
          "person by hand) is closed in the journal, and its own answer is not sent. After a\n"
-         "crash it resumes from the journal: an outcome already journaled is answered, not\n"
-         "acted on again.\n\n"
+         "crash it sends saved outcomes and retries interrupted actions with the same\n"
+         "request id. The receiver must deduplicate by that id.\n\n"
+         "Evidence behind a listed call or instance head is retried with backoff. Keep the\n"
+         "state directory on upgrade. On startup the executor checks old unverified entries\n"
+         "against open requests independently of its cursor. If a prior attempt has no known\n"
+         "outcome, reconcile that unverified entry with the receiver before any replay.\n\n"
          "It works up to --concurrency requests at once, never two of one instance (an answer\n"
          "names the instance's head), oldest first; each copy of a connector performs one at a\n"
          "time (executor connector add --concurrency limits its copies). The evidence a request\n"
          "was verified in also builds its answer: if the instance changed meanwhile, the ledger\n"
          "refuses it and the answer is built again on fresh evidence.\n\n"
-         "One copy of an executor acts at a time: by the server's lease (a standby with the same\n"
-         "key and its own DIR takes over once the active copy stops polling), and by a lock on\n"
-         "DIR. SIGINT or SIGTERM finishes the requests in hand, stops the connectors, and exits\n"
-         "0. It logs requests, kinds, and outcomes; never params, results, responses, or\n"
+         "A server lease coordinates copies with the same key. Each locks its own DIR. A\n"
+         "handover can overlap an action already in flight. SIGINT or SIGTERM finishes the\n"
+         "requests in hand, stops the connectors, and exits 0. It logs requests, kinds,\n"
+         "and outcomes, never params, results, responses, or\n"
          "secrets.\n\n"
          "  kanhe executor run --config notifier.json --state /var/lib/notifier \\\n"
          "      --server https://ledger.example.com --token-file executor.token --as notifier.key"},
@@ -3324,10 +3328,11 @@ std::vector<CommandSpec> chain_commands() {
                {"open", "", "Only requests still in its hands"},
                {"final", "", "Only requests it is done with (answered or closed)"}}),
          cmd_executor_journal_list,
-         "Stages: seen (listed by the server), unverified (not open in the signed evidence:\n"
-         "never acted on), verified (waiting for an attempt), acting, outcome, answering, and\n"
+         "Stages: seen (listed by the server), unverified (no verified open request),\n"
+         "verified (waiting for an attempt), acting, outcome, answering, and\n"
          "the final answered (its answer is recorded) and closed (answered elsewhere, refused by\n"
-         "the ledger, or no connector serves it)."},
+         "the ledger, or no connector serves it). For an unverified request with an unknown\n"
+         "prior outcome, --json marks reconciliation_required. Check the receiver first."},
         {{"executor", "journal", "show"},
          "Show a request in an executor's journal, and check its response's digest",
          "Executors",
@@ -3339,7 +3344,10 @@ std::vector<CommandSpec> chain_commands() {
          cmd_executor_journal_show,
          "The answer committed to the response by HASH(salt || response), under the home's\n"
          "hash; this checks the journal's response and salt against that digest, so that the\n"
-         "response can be disclosed later with proof (--response-out writes it)."},
+         "response can be disclosed later with proof (--response-out writes it).\n"
+         "evidence_index is the latest listed or verified index a checkpoint must cover.\n"
+         "stale_reads counts retries before a fresh listing. An unverified entry marked\n"
+         "reconciliation_required needs the receiver's account of the previous attempt."},
         {{"connector", "webhook"},
          "A connector that POSTs requests to a URL (executor run starts it)",
          "Executors",

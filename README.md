@@ -1164,18 +1164,27 @@ A `command` or `program` connector may name the approved script it runs
 answers made from its outcomes then name that script in their provenance, as records do, and
 the ledger refuses them once the script is withdrawn.
 
-It works several requests at once (`--concurrency`, by default one per core), never two of one
-instance, each verified once: the answer is built on the evidence its request was verified in.
-An answer carries the connector's result (external ids, statuses, codes: never personal data), a
-failure's reason, and the salted digest of the outside system's response, which stays in the
-journal for later disclosure. Transient failures are retried, with backoff, until the deadline; a
-request answered elsewhere meanwhile (a keeper's expiry, a person by hand) is closed, not
-answered twice; after a crash the journal resumes the work without acting twice. Secrets are
-sealed with HPKE and reach a connector only over its pipe. Copies of one executor take turns
-through the server's lease, so a standby takes over when the active copy stops. Run as a
-service, it rides out its server's restarts and a cluster's elections: it waits while it cannot
-reach the server and tries the ledger again within 30 seconds at most (an outside system's
-retries back off to 5 minutes), each request still acted on and answered once.
+It works several requests at once (`--concurrency`, by default one per core), one at a time
+per instance. Before acting it verifies the instance's signed history for the configured
+ledger. A checkpoint behind the listed call or instance head prompts another read with
+backoff. An answer carries the result (external ids, statuses and codes only), a failure's
+reason and the salted digest of the response. The response stays in the journal for later
+disclosure. Secrets are sealed with HPKE and reach a connector only over its pipe.
+
+**The receiver must deduplicate by request id.** The ledger accepts at most one answer.
+A server lease coordinates copies of one executor, but an action can outlive a lease or
+its reply can be lost. Save the id and result with the external effect and return that result
+on a retry. A cluster's leader serves executor evidence and lease polls. When leadership
+changes, pending lease polls must retry and the new leader grants fresh leases. Retries
+back off to 30 seconds for the ledger and 5 minutes for the outside system.
+
+**Upgrading an executor.** Keep its state directory. On startup it looks for previously
+unverified requests still open, even behind its saved cursor. It verifies them again before
+starting any work and sends saved outcomes without repeating the operation. Check
+`kanhe executor journal list --state notifier-state --open --json` for
+`reconciliation_required`. For each such entry an earlier attempt has an unknown outcome.
+Check the receiver's records by request id before considering a replay. See
+[the recovery rules](spec/connectors.md#4-what-the-runtime-does-with-an-outcome).
 `deploy/cluster/compose.yaml` runs one beside the three-member cluster, with a sample contract,
 a `command` connector, and its secret from a Docker secret, never in the image.
 

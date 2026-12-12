@@ -67,6 +67,7 @@ void entry(std::string_view text) {
     const auto again = executor::parse_entry(printed);
     require(again.has_value() && executor::entry_text(*again) == printed);
     require(again->request == parsed->request && again->stage == parsed->stage);
+    require(again->hint == parsed->hint && again->stale_reads == parsed->stale_reads);
 }
 
 void cursor(std::string_view text) {

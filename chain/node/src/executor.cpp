@@ -19,6 +19,7 @@
 #include <utility>
 
 #include <kanhe/core/protocol/contract_evidence.hpp>
+#include <kanhe/core/protocol/contracts.hpp>
 #include <kanhe/core/protocol/record.hpp>
 #include <kanhe/core/protocol/statement.hpp>
 #include <kanhe/crypto/openssl.hpp>
@@ -45,6 +46,9 @@ constexpr std::uint64_t max_backoff_ms = 300'000;
 // half a minute, however long the trouble lasted, so that it goes out soon
 // after the server is back. An outside system's retries keep the longer cap.
 constexpr std::uint64_t max_server_backoff_ms = 30'000;
+// A poll is unsigned. Give a lagging member time to catch up, then require
+// a fresh listing instead of retrying a possibly invented index forever.
+constexpr std::uint32_t max_stale_retries = 6;
 
 std::string hex(const protocol::Id& id) {
     return to_hex(id.bytes());
@@ -426,6 +430,12 @@ std::string entry_text(const JournalEntry& e) {
               {"first_seen", e.first_seen},
               {"updated", e.updated},
               {"note", e.note}};
+    if (e.hint) {
+        o["hint"] = *e.hint;
+    }
+    if (e.stale_reads != 0) {
+        o["stale_reads"] = e.stale_reads;
+    }
     auto put_bytes = [&](const char* key, const std::optional<Bytes>& v) {
         o[key] = v ? json(hex(*v)) : json(nullptr);
     };
@@ -499,6 +509,11 @@ std::optional<JournalEntry> parse_entry(std::string_view text) {
     }
     e.attempts = static_cast<std::uint32_t>(std::min<std::uint64_t>(number("attempts"), 1u << 30));
     e.failures = static_cast<std::uint32_t>(std::min<std::uint64_t>(number("failures"), 1u << 30));
+    if (const auto it = o.find("hint"); it != o.end() && it->is_number_unsigned()) {
+        e.hint = it->get<std::uint64_t>();
+    }
+    e.stale_reads = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(number("stale_reads"), max_stale_retries));
     e.next_at = number("next_at");
     e.first_seen = number("first_seen");
     e.updated = number("updated");
@@ -850,6 +865,7 @@ namespace {
 struct Trouble {
     bool transient = true;
     std::string message;
+    bool missing = false;
 };
 
 /// The state directory's lock: one copy per directory.
@@ -1164,12 +1180,23 @@ private:
     // ---- the server ---------------------------------------------------
 
     struct Poll {
-        bool granted = true;
+        bool granted = false;
         std::uint64_t retry_ms = 0;
         json requests = json::array();
         std::uint64_t cursor = 0;
         bool more = false;
     };
+
+    static std::optional<std::uint64_t> hint_of(const json& request) {
+        std::optional<std::uint64_t> hint;
+        for (const char* name : {"call", "head"}) {
+            const auto field = request.find(name);
+            if (field != request.end() && field->is_number_unsigned()) {
+                hint = std::max(hint.value_or(0), field->get<std::uint64_t>());
+            }
+        }
+        return hint;
+    }
 
     std::expected<Poll, std::string> poll(Connection& server, std::uint64_t after,
                                           std::chrono::seconds wait,
@@ -1191,21 +1218,38 @@ private:
             return Fail(std::format("the server: {}", response.error().detail));
         }
         const json body = json::parse(response->body.begin(), response->body.end(), nullptr, false);
-        if (response->status != 200 || !body.is_object() || !body.contains("requests")) {
+        if (response->status != 200 || !body.is_object() || !body.contains("requests") ||
+            !body["requests"].is_array()) {
             const std::string message = error_message_of(response->body)
                                             .value_or(std::format("status {}", response->status));
             return Fail(std::format("the server refused the poll: {}", message));
         }
+        // An unavailable or malformed grant cannot make a standby active.
+        const auto lease = body.find("lease");
+        if (lease == body.end() || !lease->is_object() || !lease->contains("granted") ||
+            !(*lease)["granted"].is_boolean() || !body.contains("cursor") ||
+            !body["cursor"].is_number_unsigned() || !body.contains("more") ||
+            !body["more"].is_boolean()) {
+            return Fail("the server did not answer the lease poll correctly");
+        }
         Poll p;
         p.requests = body["requests"];
-        p.cursor = body.value("cursor", after);
-        p.more = body.value("more", false);
-        if (body.contains("lease") && body["lease"].is_object()) {
-            p.granted = body["lease"].value("granted", false);
-            p.retry_ms = body["lease"].value("retry_ms", std::uint64_t{1000});
+        p.cursor = body["cursor"].get<std::uint64_t>();
+        p.more = body["more"].get<bool>();
+        if (p.more && p.cursor <= after) {
+            return Fail("the server did not advance the request cursor");
         }
+        p.granted = (*lease)["granted"].get<bool>();
         if (p.granted) {
+            if (!lease->contains("holder") || (*lease)["holder"] != holder_) {
+                return Fail("the server granted a lease to a different copy");
+            }
             lease_at_.store(steady::now().time_since_epoch().count());
+        } else {
+            const auto retry = lease->find("retry_ms");
+            p.retry_ms = retry != lease->end() && retry->is_number_unsigned()
+                             ? retry->get<std::uint64_t>()
+                             : 1000;
         }
         return p;
     }
@@ -1214,16 +1258,22 @@ private:
     /// since a poll was granted it (one worker renews; the others wait for
     /// it).
     Lease hold_lease(Connection& server, const protocol::Id& instance, std::string& why) {
-        auto fresh = [&] {
-            return steady::now() - steady::time_point(steady::duration(lease_at_.load())) <
-                   options_.lease_ttl / 3;
+        auto current = [&]() -> std::optional<Lease> {
+            if (!holding_.load() || !reachable_.load()) {
+                return Lease::denied;
+            }
+            const auto granted = steady::time_point(steady::duration(lease_at_.load()));
+            if (steady::now() - granted < options_.lease_ttl / 3) {
+                return Lease::held;
+            }
+            return std::nullopt;
         };
-        if (fresh()) {
-            return holding_.load() ? Lease::held : Lease::denied;
+        if (const auto lease = current()) {
+            return *lease;
         }
         const std::lock_guard lock(lease_mutex_);
-        if (fresh()) {
-            return holding_.load() ? Lease::held : Lease::denied;
+        if (const auto lease = current()) {
+            return *lease;
         }
         auto p = poll(server, 0, 0s, instance, 1);
         if (!p) {
@@ -1232,12 +1282,10 @@ private:
             return Lease::unreachable;
         }
         if (!p->granted) {
-            if (holding_.exchange(false)) {
-                event({{"event", "lease"}, {"granted", false}, {"holder", holder_}});
-            }
+            set_holding(false);
             return Lease::denied;
         }
-        return Lease::held;
+        return holding_.load() && reachable_.load() ? Lease::held : Lease::denied;
     }
 
     /// The instance's contract evidence, verified for the home ledger.
@@ -1249,15 +1297,14 @@ private:
                 Trouble{true, std::format("the server: {}", response.error().detail)});
         }
         if (response->status != 200) {
-            const json body =
-                json::parse(response->body.begin(), response->body.end(), nullptr, false);
             const std::string message = error_message_of(response->body)
                                             .value_or(std::format("status {}", response->status));
-            const bool transient = response->status == 409 || response->status >= 500 ||
-                                   response->status == 401 || response->status == 403 ||
-                                   response->status == 429;
-            return std::unexpected(
-                Trouble{transient, std::format("the instance's evidence: {}", message)});
+            const bool transient = response->status == 307 || response->status == 409 ||
+                                   response->status >= 500 || response->status == 401 ||
+                                   response->status == 403 || response->status == 429;
+            return std::unexpected(Trouble{transient,
+                                           std::format("the instance's evidence: {}", message),
+                                           response->status == 404});
         }
         protocol::VerifyOptions verify;
         verify.expected_ledger = config_.ledger;
@@ -1341,6 +1388,45 @@ private:
         event("closed", e, std::move(more));
     }
 
+    void stale(JournalEntry& e, Connection& server) {
+        if (e.stale_reads < max_stale_retries) {
+            ++e.stale_reads;
+            later(e, "the instance's evidence is behind the poll");
+            return;
+        }
+        // A mixed-version cluster may lag longer. Require the request on
+        // a fresh list before waiting any longer. The protocol bounds all
+        // open requests of a single instance to one page at this limit.
+        const auto p = poll(server, 0, 0s, e.instance, protocol::max_open_requests);
+        if (!p) {
+            later(e, p.error());
+            return;
+        }
+        if (!p->granted) {
+            set_holding(false);
+            later(e, "another copy holds the lease");
+            return;
+        }
+        if (p->more || p->requests.size() > protocol::max_open_requests) {
+            later(e, "the server did not return a complete list for the instance");
+            return;
+        }
+        for (const json& r : p->requests) {
+            if (!r.contains("id") || r["id"] != hex(e.request) || !r.contains("instance") ||
+                r["instance"] != hex(e.instance)) {
+                continue;
+            }
+            const auto hint = hint_of(r);
+            if (hint && *hint < p->cursor && *hint >= *e.hint) {
+                e.hint = hint;
+                e.stale_reads = 0;
+                later(e, "the evidence is still behind a fresh poll");
+                return;
+            }
+        }
+        unverified(e, "a fresh poll did not confirm the open request and its index");
+    }
+
     void work(JournalEntry& e, Connection& server) {
         if (e.stage == Stage::outcome || e.stage == Stage::answering) {
             answer(e, server, nullptr);
@@ -1348,13 +1434,23 @@ private:
         }
         auto report = evidence(server, e.instance);
         if (!report) {
-            if (report.error().transient) {
+            if (report.error().missing && e.hint) {
+                // An older follower may not know the instance yet.
+                stale(e, server);
+            } else if (report.error().transient) {
                 later(e, report.error().message);
             } else {
                 unverified(e, report.error().message);
             }
             return;
         }
+        // A checkpoint of size N covers indices strictly below N. Even a
+        // request present in older evidence may since have been answered.
+        if (e.hint && report->instance.checkpoint.tree_size <= *e.hint) {
+            stale(e, server);
+            return;
+        }
+        e.stale_reads = 0;
         const protocol::RequestReport* q = find_request(*report, e.request);
         if (q == nullptr) {
             unverified(e, "the request is not in the instance's signed evidence");
@@ -1365,6 +1461,7 @@ private:
             return;
         }
         // From here on, what the signed log says, not the hint.
+        e.hint = report->instance.instance->head;
         e.contract = report->instance.instance->contract;
         e.kind = q->kind;
         e.reply = q->reply;
@@ -1386,13 +1483,6 @@ private:
             e.stage = Stage::verified;
             event("verified", e, {{"instance", hex(e.instance)}, {"deadline", e.deadline}});
         }
-        const auto longest = static_cast<protocol::Timestamp>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(route->timeout).count());
-        if (now() + longest >= e.deadline) {
-            // Never start work that could end after the deadline.
-            decide(e, server, *report, connector::OutcomeStatus::failed, "deadline");
-            return;
-        }
         std::string why;
         switch (hold_lease(server, e.instance, why)) {
         case Lease::held:
@@ -1402,6 +1492,14 @@ private:
             return;
         case Lease::unreachable:
             later(e, why);
+            return;
+        }
+        // Renewal itself may take time. Check the remaining time afterwards.
+        const auto longest = static_cast<protocol::Timestamp>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(route->timeout).count());
+        const auto started_at = now();
+        if (started_at >= e.deadline || longest >= e.deadline - started_at) {
+            decide(e, server, *report, connector::OutcomeStatus::failed, "deadline");
             return;
         }
         e.stage = Stage::acting;
@@ -1432,9 +1530,23 @@ private:
                route->script);
     }
 
+    static bool flag_uncertain(JournalEntry& e) {
+        constexpr std::string_view warning =
+            "Check the previous attempt with the external system before retrying";
+        if (e.attempts == 0 || e.note.ends_with(warning)) {
+            return false;
+        }
+        if (!e.note.empty()) {
+            e.note += ". ";
+        }
+        e.note += warning;
+        return true;
+    }
+
     void unverified(JournalEntry& e, std::string why) {
         e.stage = Stage::unverified;
         e.note = std::move(why);
+        flag_uncertain(e);
         save(e);
         event("unverified", e, {{"why", e.note}});
     }
@@ -1565,6 +1677,7 @@ private:
                         closed_by(e, *q, report);
                         return;
                     }
+                    e.reply = q->reply;
                     if (refusal && refused_head == report.instance.instance->head) {
                         // Refused on the head it named: the contract or a
                         // ledger rule refuses this answer. The request stays
@@ -1772,62 +1885,72 @@ private:
 
     // ---- the dispatcher ---------------------------------------------------
 
-    /// Journals the requests a poll listed that it does not know yet (as
-    /// seen, with one sync for them all, before the cursor moves past them)
-    /// and hands them to the workers.
-    void note_listed(const json& listed) {
+    /// Journal new requests and unattempted ones listed again, with one
+    /// sync before the cursor moves. Recovery only revisits old entries.
+    void note_listed(const Poll& page, bool recovering) {
         struct Listed {
             protocol::Id id;
             protocol::Id instance;
             std::string kind;
             std::optional<protocol::Id> contract;
+            std::optional<std::uint64_t> hint;
         };
-        std::vector<Listed> unknown;
+        std::vector<Listed> candidates;
         {
             const std::lock_guard lock(mutex_);
-            for (const json& r : listed) {
-                const auto id = detail::id_from_hex(r.value("id", std::string()));
-                const auto instance = detail::id_from_hex(r.value("instance", std::string()));
+            std::set<std::string> unique;
+            for (const json& r : page.requests) {
+                auto field = [&](const char* name) {
+                    const auto f = r.find(name);
+                    return f != r.end() && f->is_string() ? f->get<std::string>() : std::string();
+                };
+                const auto id = detail::id_from_hex(field("id"));
+                const auto instance = detail::id_from_hex(field("instance"));
                 if (!id || !instance) {
                     continue;
                 }
-                const auto it = slots_.find(hex(*id));
+                const std::string key = hex(*id);
+                const auto it = slots_.find(key);
                 if (it == slots_.end()) {
-                    unknown.push_back({*id, *instance, r.value("kind", std::string()),
-                                       detail::id_from_hex(r.value("contract", std::string()))});
-                } else if (!it->second.in_hand && it->second.entry.stage == Stage::unverified) {
-                    // Listed again: look again.
-                    it->second.entry.stage = Stage::seen;
-                    it->second.entry.next_at = 0;
-                    it->second.worked = false;
-                    order_.emplace(it->second.entry.first_seen, it->first);
+                    if (recovering) {
+                        continue;
+                    }
+                } else if (it->second.in_hand || it->second.entry.stage != Stage::unverified ||
+                           it->second.entry.attempts != 0 || it->second.entry.status ||
+                           (options_.once && it->second.worked)) {
+                    continue;
                 }
+                if (!unique.insert(key).second) {
+                    continue;
+                }
+                candidates.push_back({*id, *instance, field("kind"),
+                                      detail::id_from_hex(field("contract")), hint_of(r)});
             }
         }
         std::vector<JournalEntry> fresh;
         std::vector<std::optional<protocol::Id>> hints; // fresh's contracts, as listed
-        std::vector<std::pair<JournalEntry, std::optional<protocol::Id>>> known;
-        for (Listed& r : unknown) {
-            if (const auto entry = journal_.find(r.id); entry && is_final(entry->stage)) {
+        for (Listed& r : candidates) {
+            // Only the dispatcher can schedule an unverified entry.
+            const auto entry = journal_.find(r.id);
+            if (entry &&
+                (entry->stage != Stage::unverified || entry->attempts != 0 || entry->status)) {
                 continue;
-            } else if (entry) {
-                JournalEntry e = *entry;
-                if (e.stage == Stage::unverified) {
-                    e.stage = Stage::seen;
-                    e.next_at = 0;
-                }
-                known.emplace_back(std::move(e), r.contract);
+            }
+            if (entry && entry->stale_reads >= max_stale_retries && !page.more &&
+                (!r.hint || *r.hint >= page.cursor)) {
+                // Repeating an impossible index cannot restart its retry budget.
                 continue;
             }
             JournalEntry e;
             e.request = r.id;
             e.instance = r.instance;
+            e.hint = r.hint;
             e.kind = std::move(r.kind);
             if (!protocol::is_request_kind(e.kind)) {
                 e.kind.clear();
             }
-            e.first_seen = now();
-            e.updated = e.first_seen;
+            e.updated = now();
+            e.first_seen = entry ? entry->first_seen : e.updated;
             fresh.push_back(std::move(e));
             hints.push_back(r.contract);
         }
@@ -1840,22 +1963,14 @@ private:
         const std::lock_guard lock(mutex_);
         for (std::size_t i = 0; i < fresh.size(); ++i) {
             const std::string key = hex(fresh[i].request);
-            if (!slots_.contains(key)) {
-                add(key, std::move(fresh[i]), hints[i]);
-            }
-        }
-        for (auto& [e, contract] : known) {
-            const std::string key = hex(e.request);
-            if (!slots_.contains(key)) {
-                add(key, std::move(e), contract);
-            }
+            add(key, std::move(fresh[i]), hints[i]);
         }
         wake_.notify_all();
     }
 
-    void set_holding(bool granted) {
-        if (granted && !holding_.exchange(true)) {
-            event({{"event", "lease"}, {"granted", true}, {"holder", holder_}});
+    void set_holding(bool granted, bool first = false) {
+        if (holding_.exchange(granted) != granted || first) {
+            event({{"event", "lease"}, {"granted", granted}, {"holder", holder_}});
             const std::lock_guard lock(mutex_);
             wake_.notify_all();
         }
@@ -1863,15 +1978,23 @@ private:
 
     /// The dispatcher's loop: polls, and journals and hands over what is
     /// listed, until a stop (or, with `once`, the end of the round).
-    void dispatch() {
+    void dispatch(bool reconcile) {
         std::uint64_t cursor = journal_.cursor(options_.server);
+        // A previous version may have advanced the discovery cursor past
+        // an unverified request. Revisit those pages independently, without
+        // ever saving this temporary cursor. A restart can repeat the scan.
+        std::optional<std::uint64_t> recovery;
+        if (reconcile && cursor > 0) {
+            recovery = 0;
+        }
         bool more = false;
         bool first = true;
         while (!stopping() && !failed()) {
             // The first poll does not wait, so that work resumed from the
             // journal starts as soon as the lease is known.
-            const std::chrono::seconds wait = options_.once || more || first ? 0s : options_.wait;
-            auto p = poll(poller_, cursor, wait);
+            const std::chrono::seconds wait =
+                options_.once || more || first || recovery ? 0s : options_.wait;
+            auto p = poll(poller_, recovery.value_or(cursor), wait);
             if (!p) {
                 // Workers wait too while the server cannot be reached: their
                 // retries resume once a poll gets through, so that an outage
@@ -1884,26 +2007,34 @@ private:
                 pause(5000);
                 continue;
             }
-            if (!reachable_.exchange(true)) {
-                const std::lock_guard lock(mutex_);
-                wake_.notify_all();
-            }
             if (!p->granted) {
-                if (holding_.exchange(false) || first) {
-                    event({{"event", "lease"}, {"granted", false}, {"holder", holder_}});
-                }
+                set_holding(false, first);
                 first = false;
                 if (options_.once) {
                     break;
                 }
                 pause(std::min<std::uint64_t>(
-                    p->retry_ms + 100, static_cast<std::uint64_t>(options_.wait.count()) * 1000));
+                          p->retry_ms, static_cast<std::uint64_t>(options_.wait.count()) * 1000) +
+                      100);
                 continue;
+            }
+            if (!reachable_.exchange(true)) {
+                const std::lock_guard lock(mutex_);
+                wake_.notify_all();
             }
             set_holding(true);
             first = false;
-            note_listed(p->requests);
-            cursor = p->cursor;
+            note_listed(*p, recovery.has_value());
+            if (recovery) {
+                if (p->more && p->cursor < cursor) {
+                    recovery = p->cursor;
+                } else {
+                    recovery.reset();
+                }
+                more = true;
+                continue;
+            }
+            cursor = std::max(cursor, p->cursor);
             more = p->more;
             if (const auto saved = journal_.save_cursor(options_.server, cursor); !saved) {
                 throw std::runtime_error("cannot write the cursor in " + options_.state.string());
@@ -2019,8 +2150,27 @@ std::expected<void, std::string> Runtime::run() {
     }
     // An answer waiting to be sent is sent at once after a restart; an
     // action waiting for its retry keeps its backoff (the outside system's).
+    bool reconcile = false;
     for (JournalEntry& e : journal_.entries()) {
         if (!is_final(e.stage)) {
+            if (e.stage == Stage::unverified) {
+                if (e.status == "done" || e.status == "failed") {
+                    e.stage = Stage::outcome; // send only the recorded result
+                } else if (e.attempts != 0) {
+                    // A previous worker may have touched the outside system.
+                    // Preserve the original reason alongside the warning.
+                    if (flag_uncertain(e)) {
+                        e.updated = now();
+                        if (!journal_.save(e)) {
+                            stop_connectors(false);
+                            return Fail("cannot write the journal in " + options_.state.string());
+                        }
+                    }
+                    event("reconciliation-required", e, {{"attempt", e.attempts}, {"why", e.note}});
+                } else {
+                    reconcile = true;
+                }
+            }
             if (e.stage == Stage::outcome || e.stage == Stage::answering) {
                 e.next_at = 0;
             }
@@ -2041,7 +2191,7 @@ std::expected<void, std::string> Runtime::run() {
         workers.emplace_back([this] { worker(); });
     }
     try {
-        dispatch();
+        dispatch(reconcile);
     } catch (const std::exception& error) {
         const std::lock_guard guard(mutex_);
         if (!failed_.exchange(true)) {

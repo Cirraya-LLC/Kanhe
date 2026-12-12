@@ -107,8 +107,8 @@ struct Config {
 enum class Stage : std::uint8_t {
     /// Listed by the server; not yet checked in evidence.
     seen,
-    /// Not found open in the signed evidence: never acted on. Checked
-    /// again only if the server lists it again.
+    /// Not established as open in signed evidence. Unattempted requests
+    /// can be checked again on a fresh listing, including after restart.
     unverified,
     /// Open in the verified evidence; waiting for its (next) attempt.
     verified,
@@ -170,6 +170,11 @@ struct JournalEntry {
     // When closed by another answer: its status and signer.
     std::optional<std::string> answered_status;
     std::optional<protocol::Id> answered_by;
+    /// The instance's latest listed or verified index. Only a lower
+    /// bound for freshness. Never evidence that work is due.
+    std::optional<std::uint64_t> hint;
+    /// Consecutive stale reads for this hint, across restarts.
+    std::uint32_t stale_reads = 0;
 };
 
 /// The journal's files as JSON text, and back.
