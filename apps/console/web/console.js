@@ -1959,7 +1959,9 @@ function verifyScreen() {
                                                    { spellcheck: "false", maxlength: 128, autocomplete: "off" });
     const fresh = el("button", { type: "button", text: t("verify.challenge_new") });
     challengeField.append(fresh);
-    const result = el("section", { "aria-live": "polite", "aria-labelledby": "verify-result" });
+    // The heading only exists for a completed check. Keep the live region
+    // named while it is empty or showing a validation error as well.
+    const result = el("section", { "aria-live": "polite", "aria-label": t("verify.result") });
     let proof = null;
     const files = new Map();
     const check = async () => {

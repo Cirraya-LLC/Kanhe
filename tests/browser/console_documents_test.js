@@ -166,8 +166,18 @@ async function waitRunning() {
     // The console's Verify screen: the same verdicts, in this browser.
     await page.getByRole("link", { name: "Verify" }).click();
     await page.getByRole("heading", { name: "Verify a proof" }).waitFor();
+    const result = page.getByRole("region", { name: "Result", exact: true });
+    assert.equal(await result.count(), 1);
+    assert.equal(await result.getAttribute("aria-live"), "polite");
     await page.locator("#verify-proof").setInputFiles(proof);
-    await page.getByText("Verified, but whose ledger?").waitFor();
+    await result.getByText("Verified, but whose ledger?").waitFor();
+    const challenge = page.locator("#verify-challenge");
+    await challenge.fill("a");
+    await challenge.dispatchEvent("change");
+    await result.getByRole("alert").getByText(/A challenge code is/).waitFor();
+    await challenge.fill("");
+    await challenge.dispatchEvent("change");
+    await result.getByText("Verified, but whose ledger?").waitFor();
     await page.getByLabel("Expected ledger id (optional)").fill(ledgerId);
     await page.getByLabel("Expected ledger id (optional)").dispatchEvent("change");
     await page.getByText("Verified", { exact: true }).waitFor();
@@ -181,6 +191,7 @@ async function waitRunning() {
     await page.locator("#verify-files").setInputFiles(photo);
     await page.getByLabel("Language").selectOption("zh-Hant-HK");
     await page.getByRole("heading", { name: "核實證明" }).waitFor();
+    assert.equal(await page.getByRole("region", { name: "結果", exact: true }).count(), 1);
     await page.locator("#verify-proof").setInputFiles(proof);
     await page.getByLabel("預期的賬本識別碼（可選）").fill(ledgerId);
     await page.getByLabel("預期的賬本識別碼（可選）").dispatchEvent("change");
