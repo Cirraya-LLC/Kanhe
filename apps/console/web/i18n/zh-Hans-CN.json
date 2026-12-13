@@ -127,7 +127,7 @@
   "settings.hash": "哈希算法",
   "settings.directory": "文件夹",
   "settings.language": "语言",
-  "settings.language_here": "可在顶部工具栏或手机菜单中切换当前浏览器的语言。",
+  "settings.language_here": "可在窗口底部或手机菜单中切换当前浏览器的语言。",
   "settings.default_language": "新浏览器的语言",
   "settings.browser_language": "跟随各浏览器",
   "settings.backups": "备份",
@@ -1531,5 +1531,10 @@
   "register.first_kind": "先为第一份文件设置字段。保存类型后，就能在这里填写文件。",
   "register.ask_kind": "请联系所有者或管理员创建文件类型。",
   "kinds.use_label": "用此类型登记（{name}）",
-  "register.kind_missing": "此文件类型已不可用。请重新登记并选择其他类型。"
+  "register.kind_missing": "此文件类型已不可用。请重新登记并选择其他类型。",
+  "window.console": "控制台",
+  "window.hide": "收起目录",
+  "window.show": "展开目录",
+  "window.expand": "铺满工作区",
+  "window.restore": "还原工作区"
 }

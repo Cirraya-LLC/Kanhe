@@ -127,7 +127,7 @@
   "settings.hash": "Hash algorithm",
   "settings.directory": "Folder",
   "settings.language": "Language",
-  "settings.language_here": "Choose this browser’s language in the toolbar or the mobile menu.",
+  "settings.language_here": "Choose this browser's language at the bottom of the window or in the phone menu.",
   "settings.default_language": "Language for new browsers",
   "settings.browser_language": "Each browser's own",
   "settings.backups": "Backups",
@@ -1531,5 +1531,10 @@
   "register.first_kind": "Define the fields for your first document below. After you save the kind, you can fill it in here.",
   "register.ask_kind": "Ask an owner or admin to define a document kind.",
   "kinds.use_label": "Use this kind ({name})",
-  "register.kind_missing": "This document kind is no longer available. Start a new registration to choose another kind."
+  "register.kind_missing": "This document kind is no longer available. Start a new registration to choose another kind.",
+  "window.console": "Console",
+  "window.hide": "Hide navigation",
+  "window.show": "Show navigation",
+  "window.expand": "Maximize workspace",
+  "window.restore": "Restore workspace"
 }

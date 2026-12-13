@@ -36,15 +36,23 @@ Open a record to check its proof in the browser. To register your first document
 **Register a document**. If there are no kinds yet, an owner or admin can define one
 right there. Later, **Use this kind** on a kind's card opens the matching form.
 
+The desktop console has a directory on the left. Click a folder to expand or collapse
+it. With focus in the directory, Up and Down move through visible entries. Right opens
+a folder or enters it, Left returns to the folder or closes it, and Enter follows a link.
+The two buttons at the right of the title bar hide the directory and maximize the
+workspace. Both keep your work in place. The language and sign-out controls sit at
+the bottom of the window.
+
 Use **Go to…** (Ctrl+K or ⌘K) to find a page or action by name. The search runs locally.
 Use the arrow keys and Enter to open a result, or Escape to return to your work.
 **Find a record** opens the search in **Things**. On an indexed ledger, the records and
 contract views keep their submitted filters separately in memory in this tab. Reset
 clears the current view's filters. Signing out or reloading clears both.
 
-On a phone, the menu holds the navigation, language and sign-out controls. Rows stack
-with their column labels, and **Filters** reveals the extra search fields. On long pages
-such as **Settings**, **Jump to section** moves between forms without reloading the page.
+On a phone, open the menu for the directory, language and sign-out controls. In
+**Things**, rows stack with their column labels and **Filters** reveals the extra search
+fields. On long pages such as **Settings**, **Jump to section** moves between forms
+without reloading the page.
 
 ## What it does
 

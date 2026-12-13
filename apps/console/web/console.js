@@ -133,6 +133,9 @@ const paths = {
     next: "M9 6l6 6-6 6",
     plus: "M5 12h14M12 5v14",
     menu: "M3 6h18M3 12h18M3 18h18",
+    pane: "M3 4h18v16H3zM9 4v16",
+    expand: "M3 4h18v16H3zM3 7h18",
+    restore: "M7 8V3h14v13h-4M3 8h14v13H3zM3 11h14",
     close: "M6 6l12 12M6 18 18 6",
     check: "M4 12l5 5L20 6",
     key: "M14 9a6 6 0 1 1-3.5-5.45A6 6 0 0 1 14 9ZM13 12l8 8m-5-5 3-3m0 6 2-2M7 8h.1",
@@ -156,17 +159,19 @@ function icon(name) {
     return svg;
 }
 
-// A guilloche on the cover of the ledger, like fine lines on printed paper.
-function engraving() {
-    const art = drawing("svg", { class: "engraving", viewBox: "-100 -100 200 200", "aria-hidden": "true" });
-    for (let i = 0; i < 60; ++i) {
-        art.append(drawing("ellipse", { cx: 0, cy: 0, rx: 99, ry: 42, transform: `rotate(${i * 3})` }));
-    }
-    return art;
+// A two-tone tab folder for each branch of the navigation.
+function folder() {
+    const svg = drawing("svg", { class: "folder", viewBox: "0 0 18 16", "aria-hidden": "true" });
+    svg.append(drawing("path", { d: "M1 13V2h6l2 2h6v9z", fill: "var(--folder)", stroke: "currentColor" }),
+               drawing("path", { d: "M1 14l2-8h14l-2 8z", fill: "var(--folder)", stroke: "currentColor" }),
+               drawing("path", { d: "M4 7h12", stroke: "var(--light)" }));
+    return svg;
 }
 
 function focusMain() {
-    document.getElementById("main").focus({ preventScroll: true });
+    const main = document.getElementById("main");
+    main.focus({ preventScroll: true });
+    main.scrollTop = 0;
     window.scrollTo(0, 0);
 }
 
@@ -458,7 +463,7 @@ function signInScreen(message) {
     });
     button.prepend(icon("key"));
     show(el("section", { class: "welcome" },
-            el("div", { class: "welcome-art" }, engraving(), icon("check")),
+            document.querySelector(".brand .terminal").cloneNode(true),
             el("h1", { text: t("sign_in.title") }), el("p", { text: t("sign_in.intro") }), notice,
             button, el("a", { href: "#/recover", text: t("recover.link") }),
             el("a", { class: "check-proof", href: "#/verify" }, icon("verify"), t("verify.link"), icon("arrow"))));
@@ -671,7 +676,7 @@ function registerLink() {
         : el("a", { href: "#/new", class: "button" }, icon("plus"), t("register.button"));
 }
 
-function ledgerCover(ledger, actors) {
+function ledgerCover(ledger) {
     const full = el("code", { class: "id", text: ledger.id });
     const preview = el("summary", {}, t("home.ledger"),
                        el("code", { text: `${ledger.id.slice(0, 8)}…${ledger.id.slice(-6)}` }));
@@ -687,22 +692,20 @@ function ledgerCover(ledger, actors) {
             result.textContent = t("home.copy_manually");
         }
     });
-    return el("section", { class: "cover" }, engraving(),
-              el("dl", {}, el("dt", {}, icon("parties"), t("home.organization")),
+    return el("section", { class: "cover" },
+              el("dl", {}, el("dt", { text: t("home.organization") }),
                  el("dd", { text: ledger.organization })),
-              el("details", {}, preview, full, copy, result),
-              el("div", { class: "actors" }, icon("people"), t("count.actors"), el("strong", { text: String(actors) })));
+              el("details", {}, preview, full, copy, result));
 }
 
 function totals(counts) {
     const number = new Intl.NumberFormat(state.language);
+    const targets = [["actors", "#/people"], ["records", "#/things"], ["instances", "#/things/instances"],
+                     ["contracts", "#/rules"], ["open_requests", "#/automation"]];
     return el("section", { class: "totals", "aria-label": t("home.counts") },
-              [["records", "file", "#/things"], ["instances", "instances", "#/things/instances"],
-               ["contracts", "rules", "#/rules"], ["open_requests", "inbox", "#/automation"]]
-                  .map(([key, name, href]) => el("a", { href },
-                      el("span", { class: `tile ${name}` }, icon(name)),
-                      el("span", { class: "metric" }, number.format(counts[key])),
-                      el("span", { text: t(key === "instances" ? "things.instances" : `count.${key}`) }))));
+              targets.map(([key, href]) => el("a", { href },
+                  el("span", { text: t(key === "instances" ? "things.instances" : `count.${key}`) }),
+                  el("span", { class: "metric", text: number.format(counts[key]) }))));
 }
 
 function recordStateText(value) {
@@ -735,16 +738,18 @@ async function recentInto(area, count) {
             area.replaceChildren(el("p", { class: "hint", text: t("home.recent_unavailable") }));
             return;
         }
+        const columns = ["column.type", "column.id", "column.state", "search.registered"];
+        const head = el("tr", {}, columns.map((key) => el("th", { scope: "col", text: t(key) })));
         const entries = page.records.slice(0, 5).map((record) =>
-            el("li", {}, el("a", { href: `#/thing/${record.id}` },
-                icon("file"),
-                el("span", { class: "record-name" },
-                   el("strong", { text: names.get(record.type) ?? record.type }),
-                   el("code", { text: short(record.id).text })),
-                recordState(record),
-                record.registered_at ? el("time", { datetime: record.registered_at, text: isoText(record.registered_at) }) : null,
-                icon("next"))));
-        area.replaceChildren(el("ul", { class: "recent" }, entries));
+            el("tr", {},
+               el("td", {}, el("a", { href: `#/thing/${record.id}` },
+                              icon("file"), el("span", { text: names.get(record.type) ?? record.type }))),
+               el("td", {}, el("code", { text: short(record.id).text })),
+               el("td", {}, recordState(record)),
+               el("td", {}, record.registered_at
+                   ? el("time", { datetime: record.registered_at, text: isoText(record.registered_at) }) : "—")));
+        area.replaceChildren(el("table", { class: "recent", "aria-label": t("home.recent") },
+                                el("thead", {}, head), el("tbody", {}, entries)));
     } catch {
         area.replaceChildren(el("p", { class: "hint", text: t("home.recent_unavailable") }));
     }
@@ -804,19 +809,19 @@ async function homeScreen() {
          backup.overdue || backup.problem ? problem(t("home.backup_overdue", { problem: backup.problem ?? "" })) : null,
          approvals.waiting ? el("div", { class: "attention" }, waitingPart) : null,
          ...longTermParts, inbox, documents,
-         el("div", { class: "overview" }, ledgerCover(home.ledger, home.counts.actors), totals(home.counts)),
+         el("div", { class: "overview" }, ledgerCover(home.ledger), totals(home.counts)),
          el("div", { class: "dashboard" },
             el("section", { class: "panel records" },
                el("div", { class: "panel-head" },
                   el("h2", { text: t("home.recent") }), el("a", { href: "#/things" }, t("home.all"), icon("arrow"))),
                recent),
             el("div", { class: "aside" },
-               el("section", { class: "panel shortcuts" }, el("h2", { text: t("home.actions") }),
+               el("section", { class: "shortcuts" }, el("h2", { text: t("home.actions") }),
                   approvals.waiting ? null : waitingPart,
                   el("a", { href: "#/verify" }, icon("verify"), t("verify.link"), icon("next")),
                   el("a", { href: "#/exchange" }, icon("inbox"), t("exchange.link"), icon("next"))),
-               el("section", { class: "panel backup" },
-                  el("h2", {}, icon("backup"), t("settings.backups")), backupStatus(backup),
+               el("section", { class: "backup" },
+                  el("h2", { text: t("settings.backups") }), backupStatus(backup),
                   looksAfter ? el("a", { href: "#/settings/backups" }, t("home.manage_backup"), icon("arrow")) : null))));
     recentInto(recent, home.counts.records);
     inboxInto(inbox);
@@ -7200,7 +7205,9 @@ function setMenu(open) {
     document.getElementById("jump").inert = open;
     if (open) {
         drawer.scrollTop = 0;
-        drawer.querySelector("a").focus({ preventScroll: true });
+        const target = drawer.querySelector("details[open] a[aria-current]") ?? drawer.querySelector("summary");
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: "nearest" });
     }
 }
 
@@ -7298,21 +7305,72 @@ function setupSwitcher() {
     });
 }
 
+// Keep each summary and link in the normal tab order. Arrow keys also let
+// someone work down the visible branches without opening the closed ones.
+function navigateDirectory(event) {
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey ||
+        event.metaKey || event.shiftKey) return;
+    const item = event.target.closest("summary, a");
+    if (!item) return;
+    const group = item.closest("details");
+    const header = group.querySelector("summary");
+    const visible = [...event.currentTarget.querySelectorAll("summary, details[open] a")];
+    const i = visible.indexOf(item);
+    switch (event.key) {
+        case "ArrowRight":
+            if (item !== header) return;
+            if (group.open) group.querySelector("a").focus();
+            else group.open = true;
+            break;
+        case "ArrowLeft":
+            if (item === header) group.open = false;
+            else header.focus();
+            break;
+        case "ArrowUp": visible[i - 1]?.focus(); break;
+        case "ArrowDown": visible[i + 1]?.focus(); break;
+        case "Home": visible[0].focus(); break;
+        case "End": visible.at(-1).focus(); break;
+        default: return;
+    }
+    event.preventDefault();
+}
+
+// A compact layout keeps the phone menu independent of the two desktop controls.
+function windowControls() {
+    const pane = document.getElementById("pane");
+    const expand = document.getElementById("expand");
+    const visible = !document.body.classList.contains("hide-nav");
+    const full = document.body.classList.contains("maximized");
+    pane.setAttribute("aria-expanded", String(visible));
+    expand.setAttribute("aria-pressed", String(full));
+    pane.title = t(visible ? "window.hide" : "window.show");
+    expand.title = t(full ? "window.restore" : "window.expand");
+    pane.setAttribute("aria-label", pane.title);
+    expand.setAttribute("aria-label", expand.title);
+    expand.replaceChildren(icon(full ? "restore" : "expand"));
+}
+
 function chrome() {
     setMenu(false);
     document.getElementById("switcher").close();
     const signedIn = state.who !== null;
     document.body.classList.toggle("signed-in", signedIn);
+    if (!signedIn) {
+        document.body.classList.remove("hide-nav", "maximized");
+        for (const branch of document.querySelectorAll("#nav details")) branch.open = true;
+    }
     document.getElementById("nav").hidden = !signedIn;
     document.getElementById("jump").hidden = !signedIn;
     document.getElementById("sign-out").hidden = !signedIn;
     const who = document.getElementById("who");
-    who.dataset.initial = signedIn ? [...state.who.user][0]?.toUpperCase() ?? "" : "";
+    document.getElementById("pane").hidden = !signedIn;
+    document.getElementById("expand").hidden = !signedIn;
+    windowControls();
     who.hidden = !signedIn;
     who.title = signedIn
         ? t("session.signed_in_as", { user: state.who.user, role: t(`role.${state.who.role}`) })
         : "";
-    who.replaceChildren(el("span", { text: who.title }));
+    who.replaceChildren(icon("people"), el("span", { text: who.title }));
     const hash = location.hash;
     const current = hash.startsWith("#/things") || hash.startsWith("#/new") || hash.startsWith("#/renew") ||
                     hash.startsWith("#/thing/") || hash.startsWith("#/instance/") ||
@@ -7333,6 +7391,8 @@ function chrome() {
     for (const link of document.querySelectorAll("#nav a")) {
         if (link.dataset.route === current) {
             link.setAttribute("aria-current", "page");
+            link.closest("details").open = true;
+            if (!compact.matches) link.scrollIntoView({ block: "nearest" });
         } else {
             link.removeAttribute("aria-current");
         }
@@ -7464,6 +7524,15 @@ async function start() {
         element.prepend(icon(element.dataset.icon));
     }
     document.getElementById("menu").append(icon("close"));
+    for (const heading of document.querySelectorAll("#nav summary")) heading.prepend(folder());
+    document.getElementById("pane").addEventListener("click", () => {
+        document.body.classList.toggle("hide-nav");
+        windowControls();
+    });
+    document.getElementById("expand").addEventListener("click", () => {
+        document.body.classList.toggle("maximized");
+        windowControls();
+    });
     setupSwitcher();
     document.querySelector(".skip").addEventListener("click", (event) => {
         event.preventDefault();
@@ -7476,7 +7545,9 @@ async function start() {
     document.getElementById("menu").addEventListener("click", () => {
         setMenu(!document.querySelector("header.bar").classList.contains("open"));
     });
-    document.getElementById("nav").addEventListener("click", followDestination);
+    const nav = document.getElementById("nav");
+    nav.addEventListener("click", followDestination);
+    nav.addEventListener("keydown", navigateDirectory);
     window.addEventListener("hashchange", route);
     route();
 }

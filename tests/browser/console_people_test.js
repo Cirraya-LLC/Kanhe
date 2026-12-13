@@ -115,7 +115,7 @@ async function tap(page, what) {
     run("kanhe-console", "kind", "add", sheet);
 
     // Bob is invited, and registers his passkey for the host name in his own browser.
-    await a.getByRole("link", { name: "People" }).click();
+    await a.getByRole("link", { name: "People and agents" }).click();
     await a.getByRole("heading", { name: "People", level: 1 }).waitFor();
     await a.getByLabel("Name", { exact: true }).fill("Bob");
     await a.getByRole("button", { name: "Make an invitation link" }).click();
@@ -130,7 +130,7 @@ async function tap(page, what) {
     await b.getByRole("button", { name: "Register a passkey" }).click();
     await b.getByRole("heading", { name: "Home" }).waitFor();
     // He manages no one.
-    await b.getByRole("link", { name: "People" }).click();
+    await b.getByRole("link", { name: "People", exact: true }).click();
     await b.getByRole("heading", { name: "People", level: 1 }).waitFor();
     assert.equal(await b.getByRole("heading", { name: "Invite someone" }).count(), 0);
 
@@ -172,7 +172,7 @@ async function tap(page, what) {
 
     // The owner withdraws it; his next registration is refused.
     current = alice;
-    await a.getByRole("link", { name: "People" }).click();
+    await a.getByRole("link", { name: "People", exact: true }).click();
     await a.reload();
     await a.getByRole("button", { name: "Withdraw what Bob may do" }).click();
     await tap(a, "Withdraw what they may do");

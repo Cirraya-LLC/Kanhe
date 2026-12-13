@@ -113,7 +113,7 @@ async function approveWaiting(page, what) {
     // Chan, Lee, and Wong register passkeys in their own browsers; Alice
     // approves each. What Wong signs needs 2 of Chan and Lee.
     const others = {};
-    await a.getByRole("link", { name: "People" }).click();
+    await a.getByRole("link", { name: "People", exact: true }).click();
     await a.getByRole("heading", { name: "People", level: 1 }).waitFor();
     for (const name of ["Chan Tai Man", "Lee Ka Yan", "Wong Siu Ming"]) {
       current = alice;

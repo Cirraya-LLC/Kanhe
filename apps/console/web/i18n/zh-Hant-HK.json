@@ -127,7 +127,7 @@
   "settings.hash": "雜湊演算法",
   "settings.directory": "資料夾",
   "settings.language": "語言",
-  "settings.language_here": "可在頂部工具列或手機選單切換目前瀏覽器的語言。",
+  "settings.language_here": "可在視窗底部或手機選單切換目前瀏覽器的語言。",
   "settings.default_language": "新瀏覽器的語言",
   "settings.browser_language": "跟隨各瀏覽器",
   "settings.backups": "備份",
@@ -1531,5 +1531,10 @@
   "register.first_kind": "先為第一份文件設定欄位。儲存類型後，便可在這裏填寫文件。",
   "register.ask_kind": "請聯絡擁有人或管理員建立文件類型。",
   "kinds.use_label": "以此類型登記（{name}）",
-  "register.kind_missing": "此文件類型已無法使用。請重新登記並選擇其他類型。"
+  "register.kind_missing": "此文件類型已無法使用。請重新登記並選擇其他類型。",
+  "window.console": "控制台",
+  "window.hide": "收起目錄",
+  "window.show": "展開目錄",
+  "window.expand": "放大工作區",
+  "window.restore": "還原工作區"
 }

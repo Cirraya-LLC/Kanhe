@@ -122,6 +122,36 @@ async function waitRunning() {
     await page.getByLabel("Jump to section").selectOption({ label: "Keys" });
     assert.equal(await page.getByLabel("Backup folder").inputValue(), "unfinished");
 
+    // Both window controls resize the existing page without discarding edits.
+    const main = page.locator("main");
+    const width = (await main.boundingBox()).width;
+    await page.getByRole("button", { name: "Hide navigation" }).click();
+    assert.equal(await page.locator("#nav").isVisible(), false);
+    assert.ok((await main.boundingBox()).width > width);
+    await page.getByRole("button", { name: "Maximize workspace" }).click();
+    assert.equal(await page.locator("#expand").getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator("body").evaluate((body) => body.clientWidth + body.clientLeft * 2),
+                 page.viewportSize().width);
+    await page.getByRole("button", { name: "Restore workspace" }).click();
+    await page.getByRole("button", { name: "Show navigation" }).click();
+    assert.equal((await main.boundingBox()).width, width);
+    assert.equal(await page.getByLabel("Backup folder").inputValue(), "unfinished");
+
+    // Move past a closed branch, enter it, return to its parent and close
+    // it again. Go to must still find and reveal a link inside that branch.
+    const branch = page.locator("#nav summary").nth(1);
+    await branch.focus();
+    await page.keyboard.press("ArrowLeft");
+    assert.equal(await page.locator('#nav [data-route="certificates"]').isVisible(), false);
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await page.locator("#nav summary:focus").innerText(), "Administration");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await page.locator("#nav a:focus").innerText(), "Kinds");
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowLeft");
+
     // The switcher is local, keyboard operable and dismissible. The
     // currently selected section also covers the certificates page.
     await page.keyboard.press("Control+k");
@@ -187,6 +217,9 @@ async function waitRunning() {
     await page.unroute("**/console/api/search/**");
 
     // Signing out forgets the session; signing in takes the passkey again.
+    await branch.click();
+    await page.locator("#pane").click();
+    await page.locator("#expand").click();
     await page.getByRole("button", { name: "Sign out" }).click();
     await page.getByRole("heading", { name: "Sign in" }).waitFor();
     assert.equal(JSON.parse(run("kanhe-console", "status", "--json")).sessions, 0);
@@ -194,6 +227,8 @@ async function waitRunning() {
     assert.equal(await page.locator("#nav").isVisible(), false);
     await page.getByRole("button", { name: "Sign in with a passkey" }).click();
     await page.getByRole("heading", { name: "Home" }).waitFor();
+    assert.equal(await page.locator('#nav [data-route="certificates"]').isVisible(), true);
+    assert.equal(await page.locator("#expand").getAttribute("aria-pressed"), "false");
     // Signed in while unlocked, the owner's passkey got a slot of its own...
     const slots = JSON.parse(run("kanhe-console", "key", "list", "--json")).slots.map((x) => x.kind).sort();
     assert.deepEqual(slots, ["passkey", "passphrase", "recovery"]);

@@ -154,12 +154,25 @@ async function open(page, hash) {
     // resize, and exposes a separate shortcut to the most frequent routes.
     await page.locator("#menu").tap();
     assert.equal(await page.locator("main").evaluate((main) => main.inert), true);
+    await page.locator("#nav").evaluate((nav) => { nav.scrollTop = nav.scrollHeight; });
+    for (const control of ["#language", "#sign-out"]) {
+      const box = await page.locator(control).boundingBox();
+      assert.ok(box.y > 0 && box.y + box.height <= page.viewportSize().height, control);
+    }
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#menu:focus").count(), 1);
     await page.locator("#menu").tap();
     await page.setViewportSize({ width: 1024, height: 768 });
     await page.waitForFunction(() => !document.querySelector("main").inert);
     assert.equal(await page.locator("#nav").isVisible(), true);
+    await page.locator("#pane").click();
+    assert.equal(await page.locator("#nav").isVisible(), false);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator("#menu").tap();
+    assert.equal(await page.locator("#nav").isVisible(), true, "the desktop toggle leaves the phone menu usable");
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.locator("#pane").click();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator("#jump").tap();
     await page.getByRole("dialog").getByRole("textbox").fill("register");
