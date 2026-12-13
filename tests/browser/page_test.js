@@ -117,14 +117,29 @@ async function verdict(page) {
     assert.match(v.detail, /different record/);
     await page.close();
 
-    // 3. Opened from disk; files chosen by hand.
+    // 3. Opened from disk, including the native keyboard action on the drop target.
     page = await open("file://" + pagePath);
-    await page.setInputFiles("#bundle-file", path.join(dir, "bundle.cbor"));
+    const fits = async () => assert.ok(await page.evaluate(() =>
+      document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1));
+    await page.setViewportSize({ width: 320, height: 640 });
+    await fits();
+    const picker = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Choose an evidence bundle" }).press("Space");
+    await (await picker).setFiles(path.join(dir, "bundle.cbor"));
     v = await verdict(page);
     assert.equal(v.kind, "warn", "without a ledger id the issuer is unconfirmed");
+    await fits();
+    await page.locator("#verdict-title:focus").waitFor();
+    await page.click("#jump-ledger");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "ledger");
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.fill("#ledger", ledgerId);
     await page.dispatchEvent("#ledger", "change");
     await page.waitForFunction(() => document.getElementById("verdict-title").textContent === "Verified");
+    assert.equal(await page.textContent("#current-verdict"), "Verified");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "ledger");
+    await page.click("#return-result");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "verdict-title");
     // The trusted network witnesses count as soon as they change: a key that
     // is not one is refused, and taking it out checks the evidence again.
     await page.fill("#network-witnesses", "not a verifier key");

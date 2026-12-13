@@ -7,112 +7,186 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src https: http://localhost:* http://127.0.0.1:* data:; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#1c3564">
 <title>Kanhe Verifier</title>
 <style>
+/* This verifier travels as one file, including its desktop controls. */
 :root {
-  --bg: #f6f7f9; --card: #ffffff; --text: #16191d; --muted: #5d6670; --line: #e3e6ea;
-  --accent: #2456d6; --ok: #137a3a; --ok-bg: #e7f6ec; --warn: #8a5a00; --warn-bg: #fff4dc;
-  --bad: #b3261e; --bad-bg: #fdecea; --chip: #eef1f5; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color-scheme: light;
+  --desktop: #e3e5e8; --paper: #f2f2f0; --card: #fff; --face: #eeefed;
+  --text: #191b21; --muted: #565b66; --line: #cccdcf; --edge: #97999f;
+  --light: #fff; --title: #1c3564; --accent: #1a376e; --tint: #e4e9f2;
+  --ok: #155d42; --ok-bg: #e8f3ed; --warn: #714900; --warn-bg: #faf0db;
+  --bad: #91271f; --bad-bg: #fff2ef;
+  --outset: inset 1px 1px var(--light), inset -1px -1px var(--line);
+  --inset: inset 1px 1px #11141c12, 1px 1px var(--light);
+  --mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  --pad: clamp(1rem, 2.4vw, 1.5rem);
+  font-family: Tahoma, "Segoe UI", -apple-system, "Helvetica Neue", Arial, "PingFang SC",
+    "PingFang HK", "Microsoft YaHei", sans-serif;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0f1114; --card: #171a1f; --text: #e8eaed; --muted: #9aa3ad; --line: #2a2f36;
-    --accent: #7aa2ff; --ok: #5fd08a; --ok-bg: #12261a; --warn: #f0c060; --warn-bg: #2a2210;
-    --bad: #ff8a80; --bad-bg: #2c1513; --chip: #232830;
+    color-scheme: dark;
+    --desktop: #151619; --paper: #27292d; --card: #1b1d21; --face: #36393f;
+    --text: #f3f3f4; --muted: #b2b6bf; --line: #454951; --edge: #686f7c;
+    --light: #555962; --title: #14294f; --accent: #b3cdfd; --tint: #2d3a54;
+    --ok: #99e2c1; --ok-bg: #192f28; --warn: #fadea3; --warn-bg: #453a29;
+    --bad: #ffb4ac; --bad-bg: #472a2a;
+    --inset: inset 1px 1px #111, 1px 1px var(--light);
   }
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text);
-  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "PingFang SC", sans-serif; }
-main { max-width: 860px; margin: 0 auto; padding: 32px 16px 48px; }
-header .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-header h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
-header select { padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; font-size: 13px; }
-header p { margin: 0 0 24px; color: var(--muted); }
-.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
-.drop { border: 2px dashed var(--line); border-radius: 10px; padding: 28px 16px; text-align: center; cursor: pointer; transition: border-color .15s; }
-.drop:hover, .drop.over { border-color: var(--accent); }
-.drop strong { display: block; font-size: 16px; margin-bottom: 4px; }
-.drop span { color: var(--muted); font-size: 14px; }
-label { display: block; font-weight: 600; margin: 16px 0 6px; font-size: 14px; }
-.hint { color: var(--muted); font-size: 13px; font-weight: 400; }
-.hint.block { display: block; margin-top: 2px; }
-table.kv th { width: 34%; }
-td.nowrap { white-space: nowrap; }
-input[type=text] { width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px;
-  background: var(--bg); color: var(--text); font: 13px var(--mono); }
-.row { display: flex; gap: 12px; flex-wrap: wrap; }
-.row > div { flex: 1 1 260px; }
-button.link { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0; font: inherit; }
-details.advanced { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 12px; }
-details.advanced > summary { cursor: pointer; color: var(--muted); font-weight: 600; font-size: 14px; }
-details.advanced textarea { width: 100%; }
-.short { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; font-size: 14px; }
-.short select, .short input[type=date] { padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px;
-  background: var(--card); color: var(--text); font: inherit; font-size: 13px; }
-.files { font-size: 13px; color: var(--muted); margin-top: 6px; }
-.verdict { display: flex; gap: 14px; align-items: flex-start; border-radius: 10px; padding: 16px; margin-bottom: 18px; }
-.verdict .icon { font-size: 26px; line-height: 1; }
-.verdict h2 { margin: 0 0 2px; font-size: 18px; }
-.verdict p { margin: 0; }
-.verdict.ok { background: var(--ok-bg); color: var(--ok); }
-.verdict.warn { background: var(--warn-bg); color: var(--warn); }
-.verdict.bad { background: var(--bad-bg); color: var(--bad); }
-.verdict p { color: var(--text); }
-.source { font-size: 14px; color: var(--muted); margin: -8px 0 18px; }
-.linked .verdict { padding: 22px 20px; }
-.linked .verdict .icon { font-size: 40px; }
-.linked .verdict h2 { font-size: 28px; margin-bottom: 6px; }
-dl.summary { font-size: 16px; gap: 8px 22px; margin-bottom: 4px; }
-details.technical { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 12px; }
-details.technical > summary { cursor: pointer; color: var(--muted); font-weight: 600; }
-#another { margin-top: 16px; }
-dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--desktop); color: var(--text); font-size: 0.9rem; line-height: 1.55; overflow-wrap: anywhere; }
+main {
+  width: min(100% - 2.5rem, 58rem);
+  margin: clamp(1.25rem, 5dvh, 4.5rem) auto;
+  padding: 3px; background: var(--paper);
+  border: 1px solid var(--edge); box-shadow: var(--outset), 0 12px 36px -18px #151a2630;
+}
+.top {
+  display: flex; align-items: center; gap: 0.625rem; min-height: 2.625rem;
+  padding: 0.375rem 0.5rem 0.375rem 0.75rem; background: var(--title); color: white;
+}
+.top svg { flex: none; }
+h1 { font-size: 1rem; margin: 0 auto 0 0; letter-spacing: 0.01em; }
+header p { margin: 1.125rem var(--pad); color: var(--muted); }
+section.card { margin: 0 var(--pad) 1rem; }
+#result { padding: 1rem; border: 1px solid var(--edge); background: var(--card); box-shadow: var(--inset); }
+input, textarea, select, button {
+  font: inherit; color: var(--text);
+  min-width: 0; max-width: 100%; min-height: 2.375rem; border: 1px solid var(--edge); border-radius: 0;
+  background: var(--card); box-shadow: var(--inset); padding: 0.4rem 0.625rem;
+}
+input[type="text"], textarea { display: block; width: 100%; font: 0.875rem/1.5 var(--mono); }
+textarea { resize: vertical; }
+button, select, summary { cursor: pointer; }
+button { background: var(--face); box-shadow: var(--outset); font-weight: 550; padding-inline: 0.875rem; }
+button:hover, .drop:is(:hover, .over) { background: var(--tint); border-color: var(--accent); }
+button:active { box-shadow: var(--inset); }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+header select { padding: 0.2rem 0.375rem; font-size: 0.8125rem; min-height: 1.875rem; }
+header select:focus-visible { outline: 2px solid white; outline-offset: 1px; }
+.drop {
+  display: flex; flex-direction: column; align-items: center; gap: 0.25rem;
+  width: 100%; padding: 1.25rem 1rem; background: var(--card); box-shadow: var(--inset);
+  text-align: center; font-weight: 400; outline: 1px dashed var(--line); outline-offset: -6px;
+}
+.drop svg { color: var(--accent); margin-bottom: 0.25rem; }
+.drop :is(svg, strong, span) { pointer-events: none; }
+.drop:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.drop strong { font-size: 1rem; }
+.drop span, .hint, .files { color: var(--muted); font-size: 0.8125rem; font-weight: 400; }
+.files:not(:empty) { display: block; margin-top: 0.375rem; }
+label { display: block; margin: 1.125rem 0 0.4rem; font-weight: 600; }
+.hint.block { display: block; margin-top: 0.125rem; }
+.row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); column-gap: 1.125rem; }
+.row > div { grid-column: span 2; display: flex; flex-direction: column; align-items: flex-start; }
+.row > div:nth-child(n+4) { grid-column: span 3; }
+.row label { flex: 1; }
+.row button { font-size: 0.875rem; }
+.short { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.625rem; }
+details.advanced, details.technical { margin-top: 1.25rem; border-top: 1px solid var(--line); padding-top: 0.875rem; }
+summary { color: var(--accent); font-weight: 550; }
+details.advanced > summary, details.technical > summary { display: flex; align-items: center; gap: 0.625rem; min-height: 1.75rem; }
+:is(.advanced, .technical) > summary::-webkit-details-marker { display: none; }
+:is(.advanced, .technical) > summary::before {
+  content: "+"; display: inline-grid; place-items: center; height: 0.875rem; width: 0.875rem;
+  color: var(--text); font: 0.875rem/1 var(--mono); border: 1px solid var(--edge); background: var(--card);
+}
+:is(.advanced, .technical)[open] > summary::before { content: "\2212"; }
+#details { padding-top: 1rem; }
+.verdict { display: flex; align-items: flex-start; gap: 0.875rem; padding: 1rem; margin-bottom: 1.125rem; border-left: 3px solid; }
+.verdict .icon { font-size: 1.5rem; line-height: 1.15; }
+.verdict h2 { margin: 0 0 0.125rem; font-size: 1.2rem; }
+.verdict p { margin: 0; color: var(--text); }
+.verdict.ok, #return-result.ok { background: var(--ok-bg); color: var(--ok); }
+.verdict.warn, #return-result.warn { background: var(--warn-bg); color: var(--warn); }
+.verdict.bad, #return-result.bad { background: var(--bad-bg); color: var(--bad); }
+#jump-ledger { padding: 0; min-height: 1.75rem; margin-top: 0.375rem; text-decoration: underline; text-underline-offset: 0.2em; font-size: 0.875rem; color: inherit; background: none; border: none; box-shadow: none; }
+#result:has(+ #input[hidden]) #jump-ledger, #result[hidden] + #input #return-result { display: none; }
+#return-result {
+  display: flex; align-items: center; gap: 0.75rem; text-align: left; width: 100%;
+  position: sticky; top: 0; z-index: 1; margin-bottom: 0.75rem;
+}
+#return-result span:first-child { color: var(--text); font-weight: 400; }
+#return-result span:last-child { margin-left: auto; }
+#input :is(input, button, select, textarea, summary) { scroll-margin-top: 4rem; }
+.source { color: var(--muted); margin: -0.5rem 0 1.125rem; }
+.linked .verdict h2 { font-size: 1.45rem; }
+#another { margin-top: 1rem; }
+dl.facts { display: grid; grid-template-columns: fit-content(13rem) minmax(0, 1fr); gap: 0.5rem 1.125rem; margin: 0; }
 dl.facts dt { color: var(--muted); }
-dl.facts dd { margin: 0; overflow-wrap: anywhere; }
-.mono { font-family: var(--mono); font-size: 13px; }
-h3 { font-size: 15px; margin: 22px 0 10px; }
-table { border-collapse: collapse; width: 100%; font-size: 14px; }
-td, th { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-th { color: var(--muted); font-weight: 500; }
+dl.facts dd { margin: 0; }
+dl.summary { font-size: 1rem; }
+.mono, .range-context, details.value code { font: 0.8125rem/1.5 var(--mono); }
+h3 { font-size: 1rem; margin: 1.25rem 0 0.625rem; }
+table { width: 100%; border-collapse: collapse; font-size: 0.875rem; border: 1px solid var(--line); }
+td, th { text-align: left; padding: 0.5rem 0.625rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 550; background: var(--face); box-shadow: var(--outset); }
+table.kv th { width: 32%; }
 .timeline { list-style: none; margin: 0; padding: 0; }
-.timeline li { position: relative; padding: 0 0 16px 22px; border-left: 2px solid var(--line); margin-left: 6px; }
+.timeline li { position: relative; padding: 0 0 1rem 1.375rem; border-left: 1px dotted var(--edge); margin-left: 0.4rem; }
 .timeline li:last-child { border-left-color: transparent; }
-.timeline li::before { content: ""; position: absolute; left: -7px; top: 4px; width: 12px; height: 12px; border-radius: 50%; background: var(--card); border: 2px solid var(--accent); }
+.timeline li::before { content: ""; position: absolute; left: -5px; top: 0.4rem; width: 9px; height: 9px; background: var(--card); border: 1px solid var(--accent); }
 .timeline .what { font-weight: 600; }
-.timeline .when { color: var(--muted); font-size: 13px; }
-.timeline .meta { font-size: 13px; color: var(--muted); margin-top: 2px; }
-.timeline li.group { border-left-color: transparent; margin-left: 0; padding: 4px 0 10px; font-weight: 600; color: var(--muted); }
+.timeline .when, .timeline .meta, .range-context { color: var(--muted); font-size: 0.8125rem; }
+.timeline li.group { border-left-color: transparent; margin-left: 0; padding: 0.25rem 0 0.625rem; font-weight: 600; color: var(--muted); }
 .timeline li.group::before { display: none; }
-.chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--chip); margin-right: 6px; }
-.chip.agent { background: #efe7ff; color: #5b2bbf; }
-.chip.present { background: var(--ok-bg); color: var(--ok); }
-.chip.revoked { background: var(--warn-bg); color: var(--warn); margin-left: 6px; }
-.chip.done { background: var(--ok-bg); color: var(--ok); }
-.chip.failed, .chip.expired, .chip.overdue { background: var(--warn-bg); color: var(--warn); }
-.chip.open { background: var(--chip); }
-@media (prefers-color-scheme: dark) { .chip.agent { background: #2a2040; color: #c9b3ff; } }
+.chip { display: inline-block; padding: 1px 6px; margin-right: 6px; font-size: 0.8125rem; background: var(--face); }
+.chip.agent { background: var(--tint); color: var(--accent); }
+.chip.present, .chip.done { background: var(--ok-bg); color: var(--ok); }
+.chip.revoked, .chip.failed, .chip.expired, .chip.overdue { background: var(--warn-bg); color: var(--warn); }
+.chip.revoked { margin-left: 6px; }
 .status-verified { color: var(--ok); font-weight: 600; }
 .status-mismatch { color: var(--bad); font-weight: 600; }
 .status-not-provided { color: var(--muted); }
-.range-context { font: 12px var(--mono); color: var(--muted); overflow-wrap: anywhere; margin-top: 2px; }
-details.value summary { cursor: pointer; }
-details.value code { display: block; font: 12px var(--mono); overflow-wrap: anywhere; margin-top: 4px; color: var(--text); }
-.note { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 12px; margin-top: 18px; }
-footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 24px; }
-details.licenses { text-align: left; margin-top: 12px; }
-details.licenses summary { cursor: pointer; text-align: center; }
-details.licenses ul { padding-left: 18px; }
-details.licenses li, details.licenses p { margin: 6px 0; }
-details.license-text { margin: 6px 0; }
-details.license-text pre { font: 11px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow: auto; border: 1px solid var(--line); padding: 8px; }
-[hidden] { display: none !important; }
+details.value code { display: block; margin-top: 0.25rem; }
+.note { color: var(--muted); border-top: 1px solid var(--line); padding-top: 0.75rem; margin-top: 1.125rem; font-size: 0.8125rem; }
+footer { padding: 0.75rem var(--pad); border-top: 1px solid var(--line); box-shadow: inset 0 1px var(--light); color: var(--muted); font-size: 0.8125rem; }
+details.licenses { margin-top: 0.375rem; }
+details.licenses ul { padding-left: 1.125rem; }
+details.licenses li, details.licenses p, details.license-text { margin: 0.375rem 0; }
+details.license-text pre { white-space: pre-wrap; max-height: 22rem; overflow: auto; border: 1px solid var(--line); padding: 0.5rem; background: var(--card); }
+@media (max-width: 46rem) {
+  main { margin: 0; width: 100%; padding: 0; border: none; box-shadow: none; min-height: 100dvh; }
+  .row { grid-template-columns: minmax(0, 1fr); }
+  .row > div, .row > div:nth-child(n+4) { grid-column: auto; }
+  button, input, textarea, select, header select { min-height: 2.75rem; }
+  input[type="text"], textarea { font-size: 1rem; }
+  .short select { width: 100%; }
+  dl.facts { grid-template-columns: minmax(0, 1fr); gap: 0.125rem; }
+  dl.facts dt:not(:first-child) { margin-top: 0.625rem; }
+  #result { padding: 0.75rem; }
+  .verdict { gap: 0.625rem; padding: 0.75rem; }
+  td, th { padding: 0.375rem; }
+}
+@media (forced-colors: active) {
+  .verdict, .drop, button, input, textarea, select { border: 1px solid ButtonText; }
+  .top, .chip { border: 1px solid CanvasText; }
+}
+@media print {
+  :root { color-scheme: light; }
+  body, main, .top { background: white; color: black; }
+  main { width: 100%; margin: 0; border: none; box-shadow: none; }
+  header p, header select, #another, #jump-ledger, footer, #result:not([hidden]) + #input { display: none; }
+  .verdict, tr, .timeline li { break-inside: avoid; }
+}
 </style>
 </head>
 <body>
 <main>
   <header>
     <div class="top">
+      <svg class="terminal" aria-hidden="true" viewBox="0 0 24 22" width="24" height="22" shape-rendering="crispEdges">
+        <path fill="#11141d" d="M1 1h21v16h-6v2h4v3H3v-3h4v-2H1z"/>
+        <path fill="#fafafa" d="M1 0h20v16H1zM8 16h7v3H8zm-4 3h15v2H4z"/>
+        <path fill="#bcbfc2" d="M2 1h19v15H2zM9 16h6v3H9zm-4 4h14v1H5z"/>
+        <path fill="#6d7079" d="M3 2h16v12H3zM9 16h6v1H9z"/>
+        <path fill="#121b30" d="M4 3h15v11H4z"/>
+        <path fill="#fff" d="M6 5h2v1H6zm2 1h2v1H8zm2 1h1v2h-1zM8 9h2v1H8zm-2 1h2v1H6zm5 0h5v1h-5z"/>
+      </svg>
       <h1 data-t="title">Kanhe Verifier</h1>
       <select id="language" aria-label="Language">
         <option value="en">English</option>
@@ -123,10 +197,14 @@ details.license-text pre { font: 11px var(--mono); white-space: pre-wrap; overfl
     <p data-t="intro">Check a record's or a contract's evidence on this device. Nothing is uploaded: verification runs in your browser. For a credential (.jwt), the page fetches its evidence, its issuer's DID document, and its status list from the issuer's site.</p>
   </header>
 
-  <section class="card" id="result" hidden aria-live="polite">
+  <section class="card" id="result" hidden aria-live="polite" aria-labelledby="verdict-title">
     <div class="verdict" id="verdict">
-      <div class="icon" id="verdict-icon"></div>
-      <div><h2 id="verdict-title"></h2><p id="verdict-detail"></p></div>
+      <div class="icon" id="verdict-icon" aria-hidden="true"></div>
+      <div>
+        <h2 id="verdict-title" tabindex="-1"></h2>
+        <p id="verdict-detail"></p>
+        <button type="button" id="jump-ledger" aria-controls="ledger"><span data-t="ledger">Expected ledger ID</span> &darr;</button>
+      </div>
     </div>
     <p class="source" id="source" hidden></p>
     <dl class="facts summary" id="summary" hidden></dl>
@@ -147,35 +225,44 @@ details.license-text pre { font: 11px var(--mono); white-space: pre-wrap; overfl
   </section>
 
   <section class="card" id="input">
-    <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose an evidence bundle" data-label="drop_label">
+    <button type="button" id="return-result" aria-controls="result">
+      <span data-t="status">Status</span><strong id="current-verdict"></strong><span aria-hidden="true">&uarr;</span>
+    </button>
+    <button class="drop" id="drop" type="button" aria-label="Choose an evidence bundle" data-label="drop_label">
+      <svg aria-hidden="true" viewBox="0 0 28 28" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.5">
+        <path d="M6 24V3h11l5 5v8M17 3v6h5M10 13h8m-8 4h5m-5 4h3M6 24h8"/>
+        <path d="m16 21 3.5 3.5L26 17"/>
+      </svg>
       <strong data-t="drop">Drop an evidence bundle here</strong>
       <span data-t="drop_hint">or click to choose a file (an evidence bundle, usually .cbor, or a credential, .jwt)</span>
-      <div class="files" id="bundle-name"></div>
-    </div>
+      <span class="files" id="bundle-name"></span>
+    </button>
     <input type="file" id="bundle-file" hidden>
     <label for="ledger"><span data-t="ledger">Expected ledger ID</span>
       <span class="hint block" data-t="ledger_hint">Get it from the issuer through a channel you trust: their website, a contract, or a QR code they printed.</span></label>
     <input type="text" id="ledger" placeholder="64 hex digits" data-placeholder="ledger_placeholder" spellcheck="false" autocomplete="off">
     <div class="row">
       <div>
-        <label><span data-t="attach">Attachments to check</span> <span class="hint" data-t="optional">(optional)</span></label>
+        <label for="attachment-files"><span data-t="attach">Attachments to check</span> <span class="hint" data-t="optional">(optional)</span></label>
         <button class="link" id="add-attachments" data-t="choose_files">Choose files&hellip;</button>
         <input type="file" id="attachment-files" multiple hidden>
         <div class="files" id="attachment-names"></div>
       </div>
       <div>
-        <label><span data-t="witness_keys">Trusted witness keys</span> <span class="hint" data-t="optional">(optional)</span></label>
+        <label for="witness-files"><span data-t="witness_keys">Trusted witness keys</span> <span class="hint" data-t="optional">(optional)</span></label>
         <button class="link" id="add-witnesses" data-t="choose_keys">Choose public key files&hellip;</button>
         <input type="file" id="witness-files" multiple hidden>
         <div class="files" id="witness-names"></div>
-        <label for="network-witnesses"><span data-t="network">Trusted network witnesses</span> <span class="hint" data-t="network_hint">(optional: their verifier keys, one a line)</span></label>
-        <textarea id="network-witnesses" rows="2" spellcheck="false"></textarea>
       </div>
       <div>
-        <label><span data-t="authorities">Trusted time-stamp authorities</span> <span class="hint" data-t="authorities_hint">(optional: their root certificates)</span></label>
+        <label for="timestamp-root-files"><span data-t="authorities">Trusted time-stamp authorities</span> <span class="hint" data-t="authorities_hint">(optional: their root certificates)</span></label>
         <button class="link" id="add-timestamp-roots" data-t="choose_certificates">Choose certificate files&hellip;</button>
         <input type="file" id="timestamp-root-files" multiple hidden>
         <div class="files" id="timestamp-root-names"></div>
+      </div>
+      <div>
+        <label for="network-witnesses"><span data-t="network">Trusted network witnesses</span> <span class="hint" data-t="network_hint">(optional: their verifier keys, one a line)</span></label>
+        <textarea id="network-witnesses" rows="2" spellcheck="false"></textarea>
       </div>
       <div>
         <label for="trust-nodes"><span data-t="trust_nodes">Trust nodes you believe</span> <span class="hint" data-t="trust_nodes_hint">(optional: LEDGER-ID=NAME, one a line)</span></label>
@@ -600,6 +687,8 @@ SOFTWARE.</pre>
     $("verdict-icon").textContent = kind === "ok" ? "\u2713" : kind === "warn" ? "!" : "\u2717";
     $("verdict-title").textContent = title;
     $("verdict-detail").textContent = detail;
+    $("current-verdict").textContent = title;
+    $("return-result").className = kind;
     $("result").hidden = false;
   }
 
@@ -1538,19 +1627,33 @@ SOFTWARE.</pre>
     $(input).addEventListener("change", async () => { await onFiles([...$(input).files]); $(input).value = ""; });
   }
 
+  // Bring a newly selected file's result into view. Rechecking as the user
+  // edits a field updates the status above the form without moving focus.
+  function focusVerdict() {
+    if ($("result").hidden) return;
+    $("verdict-title").focus({ preventScroll: true });
+    $("verdict").scrollIntoView({ block: "nearest" });
+  }
+
+  async function checkFile(file) {
+    if (!file) return;
+    const focus = document.activeElement;
+    await loadBundle(await readFile(file), file.name);
+    if (document.activeElement === focus) focusVerdict();
+  }
+
+  $("return-result").addEventListener("click", focusVerdict);
+  $("jump-ledger").addEventListener("click", () => $("ledger").focus());
   const drop = $("drop");
   drop.addEventListener("click", () => $("bundle-file").click());
-  drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") $("bundle-file").click(); });
   drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
   drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-  drop.addEventListener("drop", async (e) => {
+  drop.addEventListener("drop", (e) => {
     e.preventDefault(); drop.classList.remove("over");
-    const file = e.dataTransfer.files[0];
-    if (file) await loadBundle(await readFile(file), file.name);
+    checkFile(e.dataTransfer.files[0]);
   });
   $("bundle-file").addEventListener("change", async () => {
-    const file = $("bundle-file").files[0];
-    if (file) await loadBundle(await readFile(file), file.name);
+    await checkFile($("bundle-file").files[0]);
     $("bundle-file").value = "";
   });
   wireFiles("add-attachments", "attachment-files", async (files) => {
