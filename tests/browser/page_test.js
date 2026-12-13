@@ -140,6 +140,19 @@ async function verdict(page) {
     assert.equal(await page.evaluate(() => document.activeElement.id), "ledger");
     await page.click("#return-result");
     assert.equal(await page.evaluate(() => document.activeElement.id), "verdict-title");
+    // A printed report must stay legible even if the OS uses a dark theme
+    // and the printer omits background colors.
+    const printPalette = async (colorScheme) => {
+      await page.emulateMedia({ media: "print", colorScheme });
+      assert.ok(await page.isVisible("#result"));
+      assert.ok(await page.isHidden("#input"));
+      return page.evaluate(() => ["#result", "#verdict-title", "#verdict-detail", "#limits"].map((id) => {
+        const style = getComputedStyle(document.querySelector(id));
+        return [style.color, style.backgroundColor];
+      }));
+    };
+    assert.deepEqual(await printPalette("dark"), await printPalette("light"));
+    await page.emulateMedia({ media: null, colorScheme: null });
     // The trusted network witnesses count as soon as they change: a key that
     // is not one is refused, and taking it out checks the evidence again.
     await page.fill("#network-witnesses", "not a verifier key");
