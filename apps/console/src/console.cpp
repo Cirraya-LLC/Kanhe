@@ -79,6 +79,20 @@ constexpr unsigned char index_html[] = {
 #include "index.html.inc"
 #endif
 };
+constexpr unsigned char app_manifest[] = {
+#if KANHE_CONSOLE_EMBED
+#embed "../web/console.webmanifest"
+#else
+#include "console.webmanifest.inc"
+#endif
+};
+constexpr unsigned char app_icon[] = {
+#if KANHE_CONSOLE_EMBED
+#embed "../web/kanhe.svg"
+#else
+#include "kanhe.svg.inc"
+#endif
+};
 constexpr unsigned char console_css[] = {
 #if KANHE_CONSOLE_EMBED
 #embed "../web/console.css"
@@ -136,6 +150,8 @@ struct File {
 
 constexpr std::array files{
     File{"/console/", "text/html; charset=utf-8", index_html},
+    File{"/console/console.webmanifest", "application/manifest+json", app_manifest},
+    File{"/console/kanhe.svg", "image/svg+xml", app_icon},
     File{"/console/console.css", "text/css; charset=utf-8", console_css},
     File{"/console/console.js", "text/javascript; charset=utf-8", console_js},
     File{"/console/i18n/en.json", "application/json; charset=utf-8", catalog_en},

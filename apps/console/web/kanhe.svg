@@ -1,0 +1,13 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright 2026 Cirraya -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="512" height="512" shape-rendering="crispEdges">
+  <path fill="#11141d" d="M2 2h28v22h-9v2h5v4H6v-4h5v-2H2z"/>
+  <path fill="#fafafa" d="M3 3h26v20H3zm9 21h8v3h-8zm-5 3h18v2H7z"/>
+  <path fill="#bcbfc2" d="M4 4h25v19H4zm9 20h7v3h-7zm-5 4h17v1H8z"/>
+  <path fill="#767984" d="M4 22h24V4h1v19H4zm8 2h8v1h-8zm6 1h2v2h-2z"/>
+  <path fill="#606370" d="M5 5h22v15H5z"/>
+  <path fill="#1c3564" d="M6 6h21v14H6z"/>
+  <path fill="#121b30" d="M6 6h21v1H7v13H6z"/>
+  <path fill="#fff" d="M9 9h2v1h-2zm2 1h2v1h-2zm2 1h2v1h-2zm2 1h1v2h-1zm-2 2h2v1h-2zm-2 1h2v1h-2zm-2 1h2v1h-2zm8-1h6v2h-6z"/>
+  <path fill="#454958" d="M23 21h3v1h-3z"/>
+</svg>

@@ -3,6 +3,7 @@ Type=Application
 Name=Kanhe
 GenericName=Verifiable records
 Comment=Your ledger's console: records, rules, and parties, approved with your passkey
+Icon=kanhe-console
 Exec=kanhe-console open
 Terminal=false
 Categories=Office;

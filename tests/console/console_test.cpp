@@ -182,6 +182,26 @@ TEST_CASE("the console serves its page with its security headers", "[console]") 
     CHECK(api.content_type == "application/json");
 }
 
+TEST_CASE("the desktop shortcut opens the console root on the same server", "[console]") {
+    console::Console c;
+    c.set_origins(console::loopback_origins(7470));
+    const auto manifest =
+        c.handle(request("GET", "/console/console.webmanifest", "localhost:7470"));
+    REQUIRE(manifest.status == 200);
+    CHECK(manifest.content_type == "application/manifest+json");
+    CHECK(header(manifest, "Cache-Control") == "no-store");
+    const auto app = nlohmann::json::parse(body(manifest));
+    CHECK(app.at("id") == "/console/");
+    CHECK(app.at("start_url") == "./");
+    CHECK(app.at("scope") == "./");
+    CHECK(app.at("display") == "standalone");
+    CHECK(app.at("icons").at(0).at("src") == "kanhe.svg");
+    const auto icon = c.handle(request("GET", "/console/kanhe.svg", "localhost:7470"));
+    CHECK(icon.status == 200);
+    CHECK(icon.content_type == "image/svg+xml");
+    CHECK(header(icon, "Content-Security-Policy") == console::content_security_policy);
+}
+
 TEST_CASE("the console answers only for its own names (DNS rebinding)", "[console]") {
     console::Console c;
     CHECK(c.handle(request("GET", "/console/", "localhost:7470")).status == 503);

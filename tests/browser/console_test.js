@@ -84,6 +84,21 @@ async function waitRunning() {
     await page.goto(setup);
     await page.getByRole("heading", { name: "Register your passkey" }).waitFor();
     assert.ok(!page.url().includes("khi_"), "the code is taken out of the address");
+    // A shortcut installed during setup must open the console, never the invitation.
+    const manifest = await cdp.send("Page.getAppManifest");
+    assert.equal(manifest.url, base + "console.webmanifest");
+    assert.deepEqual(manifest.errors, []);
+    assert.equal(manifest.manifest.id, base);
+    assert.equal(manifest.manifest.startUrl, base);
+    assert.equal(manifest.manifest.scope, base);
+    assert.equal(manifest.manifest.display, "kStandalone");
+    const icon = await page.evaluate(async () => {
+      const image = new Image();
+      image.src = document.querySelector('link[rel="icon"]').href;
+      await image.decode();
+      return image.naturalWidth;
+    });
+    assert.ok(icon >= 512);
     await page.getByLabel("Your name").fill("Alice");
     await page.getByLabel("This device's name (optional)").fill("test laptop");
     await page.getByRole("button", { name: "Register a passkey" }).click();

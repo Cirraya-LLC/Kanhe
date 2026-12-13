@@ -25,9 +25,22 @@ organization's guardians. Not yet: Windows.
 | Path | What it holds |
 |---|---|
 | `src/` | The console's routes, beside the node's: setup, sign-in, documents and kinds, scripts and sources, things and rules, approvals and guardians, evidence for decades, range proofs, archives, parties, people, automation, backups, the witness, and the relay |
-| `web/` | The page (`index.html`, `console.js`, `console.css`) and its catalogs in three languages (`web/i18n/`) |
+| `web/` | The page (`index.html`, `console.js`, `console.css`), desktop manifest and icon, and catalogs in three languages (`web/i18n/`) |
 | `wasm/` | Its checks in the browser, built to WebAssembly (`tools/wasm/build.sh`) and embedded when `KANHE_CONSOLE_WASM_DIR` names them |
 | `cli/` | The `kanhe-console` program |
+
+## On the desktop
+
+Open **Kanhe** in Applications on macOS or in the application menu on Linux. Both
+launchers call `kanhe-console open`, which starts a stopped local console and opens
+it in your browser. The macOS launcher needs the programs installed in
+`/usr/local/bin`.
+
+For a separate window, use your browser's app installation command if available
+and choose to open Kanhe in a window. The shortcut opens the console home address
+on the same server and port. It does not start the local service. If the service is
+stopped, use the launcher or `kanhe-console open` first. The console needs a running
+node. It does not cache ledger pages for offline use.
 
 ## Getting around
 
@@ -39,9 +52,9 @@ right there. Later, **Use this kind** on a kind's card opens the matching form.
 The desktop console has a directory on the left. Click a folder to expand or collapse
 it. With focus in the directory, Up and Down move through visible entries. Right opens
 a folder or enters it, Left returns to the folder or closes it, and Enter follows a link.
-The two buttons at the right of the title bar hide the directory and maximize the
-workspace. Both keep your work in place. The language and sign-out controls sit at
-the bottom of the window.
+The title bar lets you hide the directory without leaving the page. In a browser tab
+you can also maximize the workspace. In a separate app window, use the system's
+window controls. The language and sign-out controls sit at the bottom of the window.
 
 Use **Go to…** (Ctrl+K or ⌘K) to find a page or action by name. The search runs locally.
 Use the arrow keys and Enter to open a result, or Escape to return to your work.

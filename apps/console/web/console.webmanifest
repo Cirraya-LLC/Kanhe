@@ -1,0 +1,13 @@
+{
+  "id": "/console/",
+  "name": "Kanhe",
+  "short_name": "Kanhe",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "theme_color": "#1c3564",
+  "background_color": "#f2f2f0",
+  "icons": [
+    { "src": "kanhe.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

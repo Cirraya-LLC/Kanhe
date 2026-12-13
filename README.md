@@ -148,10 +148,13 @@ On Linux there are two, each a tarball, a `.deb`, and an `.rpm`:
   (`kanhe-console.service`, not enabled, instead of `kanhe.service`; its options in
   `/etc/kanhe/console.env`).
 
-On macOS, a `.pkg` installs all four programs in `/usr/local/bin`. Every program comes with its
-shell completion. Removing a package keeps every ledger, console, and backup. Updates come the
-same way: a newer package, through the platform's package manager or the releases page. To build
-from source instead, see [Building](#building).
+On macOS, a `.pkg` installs all four programs in `/usr/local/bin` and the Kanhe launcher in
+Applications. On either desktop, open **Kanhe** to start the local console in your browser.
+See [On the desktop](apps/console/README.md#on-the-desktop) for a separate window.
+
+Every program comes with its shell completion. Removing a package keeps every ledger,
+console, and backup. Get newer packages through the platform's package manager or the
+releases page. To build from source, see [Building](#building).
 
 `SHA256SUMS` in each release lists every file's SHA-256. From 0.0.3 on, each file also carries
 signed build provenance: `gh attestation verify FILE --repo Cirraya-LLC/Kanhe` checks that the

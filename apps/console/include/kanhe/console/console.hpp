@@ -63,8 +63,8 @@ namespace http = node::http;
 /// policy: the page builds its DOM from text only).
 inline constexpr std::string_view content_security_policy =
     "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; "
-    "img-src 'self' blob: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
-    "form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
+    "img-src 'self' blob: data:; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; "
+    "base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 
 /// The Content-Security-Policy of a certificate's page to print, in place of
 /// the console's (a browser applies every policy an answer carries, and the

@@ -786,6 +786,20 @@ body:not(.signed-in) main:has(.welcome) { padding: 2.25rem 2rem 1.25rem; }
     .metric { font-size: 1.375rem; }
 }
 
+/* An installed console already has a frame and a maximize button. */
+@media (display-mode: standalone) {
+    body.signed-in {
+        width: 100%;
+        height: 100dvh;
+        max-height: none;
+        margin: 0;
+        padding: 0;
+        border: none;
+        box-shadow: none;
+    }
+    #expand { display: none; }
+}
+
 @media (max-width: 56rem) {
     :root { --bar: 3.25rem; --pad: 1.125rem; --rail: min(20rem, 86vw); }
     body.signed-in, body.signed-in.maximized {

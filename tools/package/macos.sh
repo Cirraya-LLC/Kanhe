@@ -3,8 +3,8 @@
 # Copyright 2026 Cirraya
 #
 # Kanhe's macOS package: the programs (kanhe, bo, kanhe-console,
-# kanhe-index) in /usr/local/bin, their completions, and notices, in a .pkg
-# and a tarball. Run on a Mac with Homebrew's gcc (16),
+# kanhe-index) in /usr/local/bin, their completions, a Finder launcher and
+# notices, in a .pkg and a tarball. Run on a Mac with Homebrew's gcc (16),
 # ninja, and openssl@3:
 #
 #   tools/package/macos.sh [OUT_DIR]
@@ -64,6 +64,10 @@ for p in "${PROGRAMS[@]}"; do
     codesign --verify --strict "$PAYLOAD/usr/local/bin/$p"
     "$PAYLOAD/usr/local/bin/$p" completion zsh > "$PAYLOAD/usr/local/share/zsh/site-functions/_$p"
 done
+bash "$ROOT/tools/package/macos/launcher.sh" "$PAYLOAD" "$VERSION"
+codesign --force --options runtime "$TIMESTAMP" \
+    --sign "${KANHE_DEVELOPER_APP_ID:--}" "$PAYLOAD/Applications/Kanhe.app"
+codesign --verify --strict "$PAYLOAD/Applications/Kanhe.app"
 install -m644 "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$PAYLOAD/usr/local/share/doc/kanhe/"
 if [ -n "${WASM_DIR:-}" ] && [ -f "$WASM_DIR/kanhe-verify.html" ]; then
     install -d "$PAYLOAD/usr/local/share/kanhe"
@@ -76,5 +80,6 @@ productbuild --package "$BUILD/component.pkg" \
     ${KANHE_DEVELOPER_ID:+--sign "$KANHE_DEVELOPER_ID" --timestamp} \
     "$OUT/Kanhe-$VERSION-macos-$ARCH.pkg" > /dev/null
 echo "wrote $OUT/Kanhe-$VERSION-macos-$ARCH.pkg${KANHE_DEVELOPER_ID:+ (signed)}"
-COPYFILE_DISABLE=1 tar -C "$PAYLOAD" --uid 0 --gid 0 -czf "$OUT/kanhe-$VERSION-macos-$ARCH.tar.gz" usr
+COPYFILE_DISABLE=1 tar -C "$PAYLOAD" --uid 0 --gid 0 \
+    -czf "$OUT/kanhe-$VERSION-macos-$ARCH.tar.gz" usr Applications
 echo "wrote $OUT/kanhe-$VERSION-macos-$ARCH.tar.gz"

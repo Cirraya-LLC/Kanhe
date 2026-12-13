@@ -74,6 +74,8 @@ stage kanhe-console "${CONSOLE[@]}"
 STAGE="$BUILD/stage/kanhe-console"
 install -Dm644 "$LINUX/kanhe-console.desktop" \
     "$STAGE/usr/share/applications/kanhe-console.desktop"
+install -Dm644 "$ROOT/apps/console/web/kanhe.svg" \
+    "$STAGE/usr/share/icons/hicolor/scalable/apps/kanhe-console.svg"
 install -Dm644 "$LINUX/kanhe-console.service" \
     "$STAGE/usr/lib/systemd/system/kanhe-console.service"
 install -Dm640 "$LINUX/console.env" "$STAGE/etc/kanhe/console.env"
