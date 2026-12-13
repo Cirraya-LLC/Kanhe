@@ -191,6 +191,7 @@ async function approveWaiting(page, what) {
     current = people.find((p) => p.page === l);
     await l.reload();
     await l.getByRole("link", { name: "1 waiting for your approval" }).click();
+    await l.getByRole("heading", { name: "Approvals", level: 1 }).waitFor();
     await l.getByRole("link", { name: "Register a document" }).first().click();
     await l.getByText("Ten chairs", { exact: true }).waitFor();
     await l.getByText("For the new meeting room").first().waitFor();

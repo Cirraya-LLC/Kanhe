@@ -105,6 +105,41 @@ async function waitRunning() {
     assert.equal(people.users[0].role, "owner");
     assert.equal(people.users[0].passkeys[0].label, "test laptop");
 
+    // Home links to the actual record. The complete ID is available without
+    // taking up the whole header, and the backup shortcut reaches its form.
+    const recent = page.locator(".recent a").first();
+    await recent.waitFor();
+    assert.equal(await recent.getAttribute("href"), `#/thing/${record}`);
+    assert.equal(await page.locator(".cover .id").isVisible(), false);
+    await page.locator(".cover summary").click();
+    assert.equal(await page.locator(".cover .id").innerText(), ledgerId);
+    await page.getByRole("link", { name: "Find a record" }).click();
+    await page.locator("#search-text:focus").waitFor();
+    await page.getByRole("link", { name: "Home" }).click();
+    await page.getByRole("link", { name: "Manage backups" }).click();
+    await page.locator("#backups-title:focus").waitFor();
+    await page.getByLabel("Backup folder").fill("unfinished");
+    await page.getByLabel("Jump to section").selectOption({ label: "Keys" });
+    assert.equal(await page.getByLabel("Backup folder").inputValue(), "unfinished");
+
+    // The switcher is local, keyboard operable and dismissible. The
+    // currently selected section also covers the certificates page.
+    await page.keyboard.press("Control+k");
+    const switcher = page.getByRole("dialog");
+    const query = switcher.getByRole("textbox");
+    await query.fill("zzz missing");
+    await switcher.getByText("No matching pages or actions.").waitFor();
+    await page.keyboard.press("Escape");
+    await switcher.waitFor({ state: "hidden" });
+    assert.equal(await page.getByLabel("Backup folder").inputValue(), "unfinished");
+    await page.keyboard.press("Meta+k");
+    await query.fill("cert");
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await page.locator("#switcher a:focus").innerText(), "Certificates");
+    await page.keyboard.press("Enter");
+    await page.locator('#nav [data-route="certificates"][aria-current="page"]').waitFor();
+    await page.getByRole("heading", { name: "Certificates", level: 1 }).waitFor();
+
     // Things, reached by keyboard.
     await page.getByRole("link", { name: "Things" }).focus();
     await page.keyboard.press("Enter");
@@ -115,10 +150,48 @@ async function waitRunning() {
     assert.match(snapshot, /table "Records"/);
     assert.equal(await page.getByRole("link", { name: "Things" }).getAttribute("aria-current"), "page");
 
+    // Skipping the navigation must keep the current route and its content.
+    await page.locator(".skip").focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await page.locator("main:focus").count(), 1);
+    assert.ok(page.url().endsWith("#/things"));
+
+    // A delayed page cannot replace the next destination. Its previous
+    // content stops taking input as soon as navigation starts.
+    let releaseHome;
+    const gate = new Promise((resolve) => { releaseHome = resolve; });
+    await page.route("**/console/api/home", async (route) => {
+      await gate;
+      await route.continue();
+    }, { times: 1 });
+    const fetching = page.waitForRequest("**/console/api/home");
+    await page.getByRole("link", { name: "Home" }).click();
+    await fetching;
+    assert.equal(await page.locator("main").evaluate((main) => main.inert), true);
+    await page.getByRole("link", { name: "Verify", exact: true }).click();
+    await page.locator("#verify-proof").waitFor();
+    const late = page.waitForResponse("**/console/api/home");
+    releaseHome();
+    await (await late).finished();
+    await page.waitForLoadState("networkidle");
+    assert.equal(await page.locator("#verify-proof").isVisible(), true);
+
+    // Nodes without a search index still link to their newest records.
+    await page.route("**/console/api/search/**", (route) => route.fulfill({ status: 503, json: {} }));
+    await page.getByRole("link", { name: "Home" }).click();
+    await recent.waitFor();
+    assert.equal(await recent.getAttribute("href"), `#/thing/${record}`);
+    await page.getByRole("link", { name: "Find a record" }).click();
+    await page.getByRole("cell", { name: "example.document/1", exact: true }).waitFor();
+    assert.equal(await page.locator("#search-text").count(), 0);
+    await page.unroute("**/console/api/search/**");
+
     // Signing out forgets the session; signing in takes the passkey again.
     await page.getByRole("button", { name: "Sign out" }).click();
     await page.getByRole("heading", { name: "Sign in" }).waitFor();
     assert.equal(JSON.parse(run("kanhe-console", "status", "--json")).sessions, 0);
+    assert.equal(await page.locator("#jump").isVisible(), false);
+    assert.equal(await page.locator("#nav").isVisible(), false);
     await page.getByRole("button", { name: "Sign in with a passkey" }).click();
     await page.getByRole("heading", { name: "Home" }).waitFor();
     // Signed in while unlocked, the owner's passkey got a slot of its own...
@@ -148,7 +221,7 @@ async function waitRunning() {
 
     // Prepared, then cancelled: nothing is signed.
     await page.getByRole("link", { name: "Things" }).click();
-    await page.getByRole("button", { name: "Act on this example.document/1 record" }).click();
+    await page.getByRole("button", { name: "Endorse or revoke this example.document/1 record" }).click();
     await page.getByLabel("Role of the endorsement").fill("cancelled");
     await page.getByRole("button", { name: "Prepare" }).click();
     await page.getByRole("heading", { name: "Confirm with your passkey" }).waitFor();
@@ -156,7 +229,7 @@ async function waitRunning() {
     await page.getByRole("heading", { name: "Things" }).waitFor();
 
     // Prepared and approved with one tap.
-    await page.getByRole("button", { name: "Act on this example.document/1 record" }).click();
+    await page.getByRole("button", { name: "Endorse or revoke this example.document/1 record" }).click();
     await page.getByLabel("Role of the endorsement").fill("reviewed");
     await page.getByRole("button", { name: "Prepare" }).click();
     await page.getByText("Endorse a record").waitFor();
@@ -177,7 +250,7 @@ async function waitRunning() {
       await route.fulfill({ response, json: answer });
     });
     await page.getByRole("button", { name: "Things" }).click();
-    await page.getByRole("button", { name: "Act on this example.document/1 record" }).click();
+    await page.getByRole("button", { name: "Endorse or revoke this example.document/1 record" }).click();
     await page.getByLabel("Role of the endorsement").fill("tampered");
     await page.getByRole("button", { name: "Prepare" }).click();
     await page.getByText("does not match what it asked you to sign").waitFor();
@@ -194,7 +267,7 @@ async function waitRunning() {
       await route.continue({ postData: JSON.stringify({ ...sent, signature: "AAAA" }) });
     });
     await page.getByRole("button", { name: "Things" }).click();
-    await page.getByRole("button", { name: "Act on this example.document/1 record" }).click();
+    await page.getByRole("button", { name: "Endorse or revoke this example.document/1 record" }).click();
     await page.getByLabel("Role of the endorsement").fill("refused");
     await page.getByRole("button", { name: "Prepare" }).click();
     await page.getByText("Checked in this browser").waitFor();

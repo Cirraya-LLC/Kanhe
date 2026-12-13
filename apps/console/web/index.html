@@ -13,39 +13,69 @@
 <body>
 <a class="skip" href="#main" data-text="app.skip">Skip to the content</a>
 <header class="bar">
-  <span class="brand" data-text="app.name">Kanhe</span>
-  <button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="nav" data-text="nav.menu">Menu</button>
-  <nav id="nav" aria-label="Main" data-label="nav.label" hidden>
-    <ul>
-      <li><a href="#/" data-route="home" data-text="nav.home">Home</a></li>
-      <li><a href="#/approvals" data-route="approvals" data-text="nav.approvals">Approvals</a></li>
-      <li><a href="#/things" data-route="things" data-text="nav.things">Things</a></li>
-      <li><a href="#/reports" data-route="reports" data-text="nav.reports">Reports</a></li>
-      <li><a href="#/kinds" data-route="kinds" data-text="nav.kinds">Kinds</a></li>
-      <li><a href="#/certificates" data-route="certificates" data-text="nav.certificates">Certificates</a></li>
-      <li><a href="#/rules" data-route="rules" data-text="nav.rules">Rules</a></li>
-      <li><a href="#/parties" data-route="parties" data-text="nav.parties">Parties</a></li>
-      <li><a href="#/people" data-route="people" data-text="nav.people">People</a></li>
-      <li><a href="#/automation" data-route="automation" data-text="nav.automation">Automation</a></li>
-      <li><a href="#/scripts" data-route="scripts" data-text="nav.scripts">Scripts</a></li>
-      <li><a href="#/verify" data-route="verify" data-text="nav.verify">Verify</a></li>
-      <li><a href="#/settings" data-route="settings" data-text="nav.settings">Settings</a></li>
-    </ul>
-  </nav>
-  <div class="tools">
-    <label class="language">
-      <span data-text="language.label">Language</span>
-      <select id="language">
-        <option value="en" lang="en">English</option>
-        <option value="zh-Hant-HK" lang="zh-Hant-HK">繁體中文</option>
-        <option value="zh-Hans-CN" lang="zh-Hans-CN">简体中文</option>
-      </select>
-    </label>
-    <span id="who" hidden></span>
-    <button id="sign-out" type="button" data-text="session.sign_out" hidden>Sign out</button>
+  <button id="menu" class="icon-button" type="button" aria-expanded="false" aria-controls="drawer" data-label="nav.menu" data-icon="menu"></button>
+  <div class="brand">
+    <svg aria-hidden="true" viewBox="0 0 32 32" width="32" height="32">
+      <circle cx="16" cy="16" r="15" fill="currentColor"/>
+      <path d="M9.5 16.6l4.4 4.2 8.6-9.2" fill="none" stroke="var(--paper)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <span data-text="app.name">Kanhe</span>
+  </div>
+  <button id="jump" type="button" data-label="jump.title" aria-haspopup="dialog" aria-controls="switcher" data-icon="search" hidden>
+    <span data-text="jump.title">Go to…</span><kbd></kbd>
+  </button>
+  <div id="shade" aria-hidden="true"></div>
+  <div id="drawer">
+    <nav id="nav" aria-label="Main" data-label="nav.label" hidden>
+      <p data-text="nav.workspace"></p>
+      <ul>
+        <li><a href="#/" data-route="home" data-icon="home"><span data-text="nav.home">Home</span></a></li>
+        <li><a href="#/approvals" data-route="approvals" data-icon="approvals"><span data-text="nav.approvals">Approvals</span></a></li>
+        <li><a href="#/things" data-route="things" data-icon="things"><span data-text="nav.things">Things</span></a></li>
+        <li><a href="#/verify" data-route="verify" data-icon="verify"><span data-text="nav.verify">Verify</span></a></li>
+        <li><a href="#/reports" data-route="reports" data-icon="reports"><span data-text="nav.reports">Reports</span></a></li>
+      </ul>
+      <p data-text="nav.build"></p>
+      <ul>
+        <li><a href="#/kinds" data-route="kinds" data-icon="kinds"><span data-text="nav.kinds">Kinds</span></a></li>
+        <li><a href="#/rules" data-route="rules" data-icon="rules"><span data-text="nav.rules">Rules</span></a></li>
+        <li><a href="#/certificates" data-route="certificates" data-icon="certificates"><span data-text="nav.certificates">Certificates</span></a></li>
+        <li><a href="#/scripts" data-route="scripts" data-icon="scripts"><span data-text="nav.scripts">Scripts</span></a></li>
+      </ul>
+      <p data-text="nav.manage"></p>
+      <ul>
+        <li><a href="#/people" data-route="people" data-icon="people"><span data-text="nav.people">People</span></a></li>
+        <li><a href="#/parties" data-route="parties" data-icon="parties"><span data-text="nav.parties">Parties</span></a></li>
+        <li><a href="#/automation" data-route="automation" data-icon="automation"><span data-text="nav.automation">Automation</span></a></li>
+        <li><a href="#/settings" data-route="settings" data-icon="settings"><span data-text="nav.settings">Settings</span></a></li>
+      </ul>
+    </nav>
+    <div class="tools">
+      <label class="language" data-icon="language">
+        <span class="sr-only" data-text="language.label">Language</span>
+        <select id="language">
+          <option value="en" lang="en">English</option>
+          <option value="zh-Hant-HK" lang="zh-Hant-HK">繁體中文</option>
+          <option value="zh-Hans-CN" lang="zh-Hans-CN">简体中文</option>
+        </select>
+      </label>
+      <span id="who" hidden></span>
+      <button id="sign-out" class="icon-button" type="button" data-icon="logout" data-label="session.sign_out" hidden>
+        <span data-text="session.sign_out">Sign out</span>
+      </button>
+    </div>
   </div>
 </header>
 <main id="main" tabindex="-1"></main>
 <p id="status" class="status" role="status" aria-live="polite"></p>
+<dialog id="switcher" aria-labelledby="jump-title">
+  <h2 class="sr-only" id="jump-title" data-text="jump.title">Go to…</h2>
+  <div class="jump-search" data-icon="search">
+    <input id="jump-query" type="text" autocomplete="off" data-label="jump.search" autofocus>
+    <button type="button" class="icon-button" data-icon="close" data-label="jump.close"></button>
+  </div>
+  <div id="destinations"></div>
+  <p id="no-destinations" role="status" data-text="jump.empty" hidden></p>
+</dialog>
 </body>
 </html>

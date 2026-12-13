@@ -169,6 +169,25 @@ const slotKinds = () =>
     await page.getByRole("definition").filter({ hasText: /^Alice$/ }).waitFor();
     assert.equal(await page.getByText("This console is locked").count(), 0);
 
+    // An empty ledger can start its first document from Home. Saving the
+    // kind opens that registration directly instead of sending us elsewhere.
+    await page.getByText("No records yet").waitFor();
+    await page.getByRole("link", { name: "Register a document" }).click();
+    await page.getByLabel("Name", { exact: true }).first().fill("Letter");
+    await page.getByLabel("Name of field 1").fill("Subject");
+    await page.getByRole("button", { name: "Save the kind" }).click();
+    await page.locator("#register-kind").waitFor();
+    assert.equal(await page.locator("#register-kind").inputValue(), "letter/1");
+    await page.getByRole("link", { name: "Kinds", exact: true }).click();
+    await page.getByRole("link", { name: "Use this kind (Letter)" }).click();
+    await page.locator("#register-kind").waitFor();
+    assert.equal(await page.locator("#register-kind").inputValue(), "letter/1");
+    await page.evaluate(() => { location.hash = "#/new?kind=removed%2F1"; });
+    await page.getByText(/This document kind is no longer available/).waitFor();
+    assert.equal(await page.locator("#register-kind").count(), 0);
+    await page.getByRole("link", { name: "Register a document" }).click();
+    await page.locator("#register-kind").waitFor();
+
     // Settings: the ledger, and the language new browsers start in.
     await page.getByRole("link", { name: "Settings" }).click();
     await page.getByRole("heading", { name: "Settings" }).waitFor();

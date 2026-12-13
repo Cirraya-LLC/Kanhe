@@ -124,6 +124,7 @@ async function open(page, hash) {
     await page.getByLabel("Your name").fill("Alice");
     await page.getByRole("button", { name: "Create my passkey" }).tap();
     await page.getByRole("heading", { name: "Your recovery code" }).waitFor();
+    assert.equal(await page.locator("#language").isDisabled(), true, "keep the one-time sheet on screen");
     await fits(page, "en-setup-recovery");
     await page.getByLabel("I have printed or saved my recovery code").tap();
     await page.getByRole("button", { name: "Continue" }).tap();
@@ -149,6 +150,22 @@ async function open(page, hash) {
     await page.getByRole("heading", { name: "Done" }).waitFor();
     await fits(page, "en-done");
 
+    // The drawer is dismissible, never leaves the page inert across a
+    // resize, and exposes a separate shortcut to the most frequent routes.
+    await page.locator("#menu").tap();
+    assert.equal(await page.locator("main").evaluate((main) => main.inert), true);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#menu:focus").count(), 1);
+    await page.locator("#menu").tap();
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.waitForFunction(() => !document.querySelector("main").inert);
+    assert.equal(await page.locator("#nav").isVisible(), true);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator("#jump").tap();
+    await page.getByRole("dialog").getByRole("textbox").fill("register");
+    await page.keyboard.press("Enter");
+    await page.getByRole("heading", { name: "Register a document" }).waitFor();
+
     // Every screen, in English, then in Chinese.
     for (const [language, prefix] of [["en", "en"], ["zh-Hans-CN", "zh"]]) {
       if (language !== "en") {
@@ -162,6 +179,39 @@ async function open(page, hash) {
         await fits(page, `${prefix}-${hash.replace("#/", "") || "home"}`);
       }
     }
+    await open(page, "#/things");
+    const expand = page.locator('[aria-controls="extra-filters"]');
+    assert.equal(await page.locator("#search-kind").isVisible(), false);
+    await expand.tap();
+    await page.locator("#search-kind").selectOption("example.org.letter/1");
+    await page.locator("#menu").tap();
+    await page.locator('#nav a[href="#/things"]').tap();
+    assert.equal(await page.locator("#search-kind").inputValue(), "example.org.letter/1", "reselecting keeps edits");
+    await expand.tap();
+    assert.equal(await expand.getAttribute("aria-expanded"), "false");
+    assert.match(await expand.textContent(), /1/);
+    await page.getByRole("button", { name: "重置" }).tap();
+    await expand.tap();
+    assert.equal(await page.locator("#search-kind").inputValue(), "");
+
+    // Short, narrow screens, and tablet widths either side of the sidebar.
+    for (const width of [320, 768, 900, 1280]) {
+      await page.setViewportSize({ width, height: 710 });
+      for (const hash of ["#/", "#/things", "#/new", "#/settings"]) {
+        const previous = await page.locator("main h1").elementHandle();
+        await page.evaluate((h) => { location.hash = h; }, hash);
+        await previous.waitForElementState("hidden");
+        await page.locator("main h1").waitFor();
+        await fits(page, `zh-${width}-${hash.slice(2) || "home"}`);
+      }
+    }
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.locator("#jump").tap();
+    await page.getByRole("dialog").getByRole("textbox").fill("核验");
+    await page.keyboard.press("Enter");
+    await page.locator("#verify-proof").waitFor();
+    assert.equal(await page.locator("#switcher").isVisible(), false);
+    await fits(page, "zh-narrow-verify");
     assert.deepEqual(violations, []);
     console.log("console on a phone: passed");
   } finally {

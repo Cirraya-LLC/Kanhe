@@ -85,6 +85,8 @@ async function setLanguage(language, remember = true) {
     for (const element of document.querySelectorAll("[data-label]")) {
         element.setAttribute("aria-label", t(element.dataset.label));
     }
+    document.getElementById("jump-query").placeholder = t("jump.search");
+    document.getElementById("sign-out").title = t("session.sign_out");
     document.title = t("app.name");
 }
 
@@ -108,13 +110,86 @@ function el(tag, attributes = {}, ...children) {
     return element;
 }
 
+// Small line drawings stay local, including in a console with no network.
+// Only the paths in this table are drawn. Labels always come from the catalog.
+const paths = {
+    home: "M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z",
+    approvals: "M9 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3M9 3h6v4H9zM8 14l3 3 5-6",
+    things: "M3 7h7l2 2h9v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM5 4h6l2 2h6",
+    verify: "M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8.5 11.5l2.5 2.6 4.8-5",
+    reports: "M3 3v18h18M8 16v-5m5 5V5m5 11V8",
+    kinds: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+    rules: "M7 3h13v18H7a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3zM4 18a3 3 0 0 1 3-3h13M9 8h6",
+    certificates: "M15 14v7l-3-2-3 2v-7M19 9A7 7 0 1 1 5 9a7 7 0 0 1 14 0ZM9.5 9l1.5 1.5 3.5-3.5",
+    scripts: "M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16",
+    people: "M13 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM2 20a7 6 0 0 1 14 0m1-15a3 3 0 0 1 0 6m1 4q4 1 4 5",
+    parties: "M9 8V5H3v14H1m2 0h20M9 19V9l6-5 6 5v10M13 12h.1m3.9 0h.1M13 15h.1m3.9 0h.1",
+    automation: "M3 3h7v6H3zM14 15h7v6h-7zM7 9v6q0 3 3 3h4M14 6h4q2 0 2 2v2m-3-2 3 3 3-3",
+    settings: "M3 6h9m4 0h5M3 12h4m4 0h10M3 18h11m4 0h3M16 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM11 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM18 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z",
+    language: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM2 12h20M12 2q-8 10 0 20 8-10 0-20Z",
+    logout: "M10 4H4v16h6M9 12h12m-5-5 5 5-5 5",
+    search: "M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM16 16l5 5",
+    arrow: "M5 12h14m-6-6 6 6-6 6",
+    next: "M9 6l6 6-6 6",
+    plus: "M5 12h14M12 5v14",
+    menu: "M3 6h18M3 12h18M3 18h18",
+    close: "M6 6l12 12M6 18 18 6",
+    check: "M4 12l5 5L20 6",
+    key: "M14 9a6 6 0 1 1-3.5-5.45A6 6 0 0 1 14 9ZM13 12l8 8m-5-5 3-3m0 6 2-2M7 8h.1",
+    file: "M5 3h9l5 5v13H5zM14 3v6h5m-10 4h6m-6 4h4",
+    instances: "M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5m-9 5v10",
+    inbox: "M2 13l4-9h12l4 9v7H2zM2 13h6l2 3h4l2-3h6",
+    backup: "M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l4 2",
+    upload: "M4 15v5h16v-5m-8 0V3m-5 5 5-5 5 5",
+    copy: "M8 8h12v13H8zM4 16H3V3h12v1",
+};
+
+function drawing(tag, attributes) {
+    const shape = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [name, value] of Object.entries(attributes)) shape.setAttribute(name, value);
+    return shape;
+}
+
+function icon(name) {
+    const svg = drawing("svg", { class: "icon", viewBox: "0 0 24 24", "aria-hidden": "true" });
+    svg.append(drawing("path", { d: paths[name] }));
+    return svg;
+}
+
+// A guilloche on the cover of the ledger, like fine lines on printed paper.
+function engraving() {
+    const art = drawing("svg", { class: "engraving", viewBox: "-100 -100 200 200", "aria-hidden": "true" });
+    for (let i = 0; i < 60; ++i) {
+        art.append(drawing("ellipse", { cx: 0, cy: 0, rx: 99, ry: 42, transform: `rotate(${i * 3})` }));
+    }
+    return art;
+}
+
+function focusMain() {
+    document.getElementById("main").focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+}
+
+// A second navigation can finish while a slower screen is fetching its
+// data. Only the current visit may replace the visible page.
+let navigation = 0;
+
 function show(...children) {
     const main = document.getElementById("main");
     main.replaceChildren(...children.filter((c) => c !== null));
+    // Forms and confirmation steps can occupy the same URL as their
+    // starting screen. Re-selecting an unchanged page preserves edits.
+    main.toggleAttribute("data-step", !main.hasAttribute("aria-busy"));
+    main.removeAttribute("aria-busy");
+    main.inert = document.querySelector(".bar").classList.contains("open");
+    const current = document.querySelector("#nav a[aria-current] span");
+    document.title = state.who && current ? `${current.textContent} · ${t("app.name")}` : t("app.name");
+    // Switching languages reloads the route. Keep the one-time recovery
+    // sheet in place until the owner has saved it.
+    document.getElementById("language").disabled = !!main.querySelector("#recovery-code");
     // A new screen starts at the top, the bar (a phone's menu button) in
     // view; the focus moves to it all the same, for screen readers.
-    main.focus({ preventScroll: true });
-    window.scrollTo(0, 0);
+    focusMain();
 }
 
 function status(text) {
@@ -288,6 +363,7 @@ async function signIn() {
 // --- Screens -------------------------------------------------------------------
 
 function signedIn(answer, next = home) {
+    state.filters = {};
     store(sessionStorage, SESSION, answer.session);
     state.who = { user: answer.user, role: answer.role, keys: answer.keys ?? "none",
                   // A new passkey that could not unlock the console yet.
@@ -380,9 +456,12 @@ function signInScreen(message) {
             status("");
         }
     });
-    show(el("h1", { text: t("sign_in.title") }), el("p", { text: t("sign_in.intro") }), notice,
-         button, el("p", {}, el("a", { href: "#/recover", text: t("recover.link") })),
-         el("p", {}, el("a", { href: "#/verify", text: t("verify.link") })));
+    button.prepend(icon("key"));
+    show(el("section", { class: "welcome" },
+            el("div", { class: "welcome-art" }, engraving(), icon("check")),
+            el("h1", { text: t("sign_in.title") }), el("p", { text: t("sign_in.intro") }), notice,
+            button, el("a", { href: "#/recover", text: t("recover.link") }),
+            el("a", { class: "check-proof", href: "#/verify" }, icon("verify"), t("verify.link"), icon("arrow"))));
 }
 
 function field(id, label, hint, attributes = {}) {
@@ -576,7 +655,8 @@ function recoverScreen() {
             status("");
         }
     });
-    show(el("h1", { text: t("recover.title") }), el("p", { text: t("recover.intro") }), form);
+    show(el("h1", { text: t("recover.title") }), el("p", { text: t("recover.intro") }), form,
+         el("a", { class: "return", href: "#/", text: t("sign_in.title") }));
 }
 
 /// A message for the next screen only.
@@ -586,13 +666,99 @@ function flash() {
     return message ? el("p", { class: "notice", role: "status", text: message }) : null;
 }
 
+function registerLink() {
+    return state.who.role === "viewer" ? null
+        : el("a", { href: "#/new", class: "button" }, icon("plus"), t("register.button"));
+}
+
+function ledgerCover(ledger, actors) {
+    const full = el("code", { class: "id", text: ledger.id });
+    const preview = el("summary", {}, t("home.ledger"),
+                       el("code", { text: `${ledger.id.slice(0, 8)}…${ledger.id.slice(-6)}` }));
+    const copy = el("button", { type: "button" }, icon("copy"), t("home.copy_id"));
+    const result = el("span", { role: "status" });
+    copy.addEventListener("click", async () => {
+        try {
+            await navigator.clipboard.writeText(ledger.id);
+            result.textContent = t("home.copied");
+        } catch {
+            // The whole identifier is selectable even without clipboard access.
+            window.getSelection().selectAllChildren(full);
+            result.textContent = t("home.copy_manually");
+        }
+    });
+    return el("section", { class: "cover" }, engraving(),
+              el("dl", {}, el("dt", {}, icon("parties"), t("home.organization")),
+                 el("dd", { text: ledger.organization })),
+              el("details", {}, preview, full, copy, result),
+              el("div", { class: "actors" }, icon("people"), t("count.actors"), el("strong", { text: String(actors) })));
+}
+
+function totals(counts) {
+    const number = new Intl.NumberFormat(state.language);
+    return el("section", { class: "totals", "aria-label": t("home.counts") },
+              [["records", "file", "#/things"], ["instances", "instances", "#/things/instances"],
+               ["contracts", "rules", "#/rules"], ["open_requests", "inbox", "#/automation"]]
+                  .map(([key, name, href]) => el("a", { href },
+                      el("span", { class: `tile ${name}` }, icon(name)),
+                      el("span", { class: "metric" }, number.format(counts[key])),
+                      el("span", { text: t(key === "instances" ? "things.instances" : `count.${key}`) }))));
+}
+
+function recordStateText(value) {
+    return ["registered", "confirmed", "revoked", "superseded"].includes(value) ? t(`value.${value}`) : value;
+}
+
+function recordState(record) {
+    const old = record.superseded_by || record.superseded;
+    const label = recordStateText(record.revoked ? "revoked" : old ? "superseded" : record.state);
+    return el("span", { class: `badge${record.revoked ? " bad" : old ? " old" : ""}`, text: label });
+}
+
+// Read just the newest page on indexed nodes. A list is a shortcut to a
+// record, never a verification result. Opening the record checks its proof.
+async function recentInto(area, count) {
+    if (!count) {
+        area.replaceChildren(el("div", { class: "empty" }, icon("things"),
+                                el("strong", { text: t("home.no_records") }),
+                                el("p", { text: t("home.first_record") })));
+        return;
+    }
+    try {
+        const newest = api("GET", "search/records?limit=5").catch((error) => {
+            if (error.status === 503) return api("GET", "things");
+            throw error;
+        });
+        const [page, listed] = await Promise.all([newest, api("GET", "kinds").catch(() => ({ kinds: [] }))]);
+        const names = new Map(listed.kinds.map((k) => [k.type, k.name]));
+        if (!page.records.length) {
+            area.replaceChildren(el("p", { class: "hint", text: t("home.recent_unavailable") }));
+            return;
+        }
+        const entries = page.records.slice(0, 5).map((record) =>
+            el("li", {}, el("a", { href: `#/thing/${record.id}` },
+                icon("file"),
+                el("span", { class: "record-name" },
+                   el("strong", { text: names.get(record.type) ?? record.type }),
+                   el("code", { text: short(record.id).text })),
+                recordState(record),
+                record.registered_at ? el("time", { datetime: record.registered_at, text: isoText(record.registered_at) }) : null,
+                icon("next"))));
+        area.replaceChildren(el("ul", { class: "recent" }, entries));
+    } catch {
+        area.replaceChildren(el("p", { class: "hint", text: t("home.recent_unavailable") }));
+    }
+}
+
 async function homeScreen() {
+    const visit = navigation;
     let home;
     try {
         home = await api("GET", "home");
     } catch (error) {
         // Locked: Home waits for the unlock, and says how.
         if (error instanceof ApiError && error.status === 423) {
+            if (visit !== navigation) return;
             state.who.keys = "locked";
             show(flash(), keysNotice(), el("h1", { text: t("home.title") }),
                  el("p", { class: "hint", text: t("home.locked") }));
@@ -600,22 +766,18 @@ async function homeScreen() {
         }
         throw error;
     }
-    const counts = el("dl", { class: "facts" });
-    const inbox = el("section", { "aria-live": "polite" });
-    const documents = el("section", { "aria-live": "polite" });
-    for (const key of ["actors", "records", "contracts", "instances", "open_requests"]) {
-        counts.append(el("dt", { text: t(`count.${key}`) }),
-                      el("dd", { text: String(home.counts[key]) }));
-    }
+    const inbox = el("section", { class: "pending", "aria-live": "polite" });
+    const documents = el("section", { class: "pending", "aria-live": "polite" });
+    const recent = el("div", { "aria-live": "polite" }, el("p", { class: "hint", text: t("status.working") }));
     const backup = home.backup ?? {};
     // What waits for this person's approval, and what they sent (spec v0.20).
     const approvals = home.approvals ?? { waiting: 0, sent: 0 };
-    const waitingPart = approvals.waiting || approvals.sent
-        ? el("section", { class: approvals.waiting ? "notice" : null },
-             el("h2", { text: t("approvals.waiting_title") }),
-             el("p", {}, el("a", { href: "#/approvals", text: t("home.approvals_waiting", { n: approvals.waiting }) })),
-             approvals.sent ? el("p", { class: "hint", text: t("home.approvals_sent", { n: approvals.sent }) }) : null)
-        : null;
+    const waitingPart = el("a", { class: approvals.waiting ? "waiting" : "", href: "#/approvals" },
+        icon(approvals.waiting ? "approvals" : "check"),
+        el("span", {}, approvals.waiting ? t("home.approvals_waiting", { n: approvals.waiting })
+                                        : t("approvals.none_waiting"),
+           approvals.sent ? el("small", { text: t("home.approvals_sent", { n: approvals.sent }) }) : null),
+        icon("next"));
     // Reminders for the long term, for those who look after the console:
     // today's log key, and time-stamp certificates that expire soon.
     const looksAfter = state.who.role === "owner" || state.who.role === "admin";
@@ -623,23 +785,40 @@ async function homeScreen() {
     const longTermParts = [];
     if (longTerm?.log_key_classical) {
         longTermParts.push(el("p", { class: "hint", id: "home-long-term" },
-                              el("a", { href: "#/settings", text: t("home.long_term") })));
+                              el("a", { href: "#/settings/long-term", text: t("home.long_term") })));
     }
     if (longTerm?.certificates_expiring?.length) {
         const c = longTerm.certificates_expiring[0];
         longTermParts.push(el("p", { class: "hint", id: "home-certificates" },
-                              el("a", { href: "#/settings", text: t(c.days_left < 0 ? "home.certificate_expired"
+                              el("a", { href: "#/settings/long-term", text: t(c.days_left < 0 ? "home.certificate_expired"
                                                                                     : "home.certificate_expiring", {
                                   authority: c.authority, date: isoText(c.not_after), days: c.days_left }) })));
     }
-    show(flash(), keysNotice(), slotNotice(), el("h1", { text: t("home.title") }),
+    if (visit !== navigation) return;
+    show(flash(), keysNotice(), slotNotice(),
+         el("div", { class: "page-head" },
+            el("h1", { text: t("home.title") }),
+            el("div", { class: "actions" },
+               el("a", { class: "secondary", href: "#/things/search" }, icon("search"), t("home.find")),
+               registerLink())),
          backup.overdue || backup.problem ? problem(t("home.backup_overdue", { problem: backup.problem ?? "" })) : null,
-         waitingPart, ...longTermParts,
-         el("dl", { class: "facts" },
-            el("dt", { text: t("home.organization") }), el("dd", { text: home.ledger.organization }),
-            el("dt", { text: t("home.ledger") }), el("dd", { class: "id", text: home.ledger.id })),
-         el("h2", { text: t("home.counts") }), counts, backupStatus(backup),
-         el("p", {}, el("a", { href: "#/exchange", text: t("exchange.link") })), inbox, documents);
+         approvals.waiting ? el("div", { class: "attention" }, waitingPart) : null,
+         ...longTermParts, inbox, documents,
+         el("div", { class: "overview" }, ledgerCover(home.ledger, home.counts.actors), totals(home.counts)),
+         el("div", { class: "dashboard" },
+            el("section", { class: "panel records" },
+               el("div", { class: "panel-head" },
+                  el("h2", { text: t("home.recent") }), el("a", { href: "#/things" }, t("home.all"), icon("arrow"))),
+               recent),
+            el("div", { class: "aside" },
+               el("section", { class: "panel shortcuts" }, el("h2", { text: t("home.actions") }),
+                  approvals.waiting ? null : waitingPart,
+                  el("a", { href: "#/verify" }, icon("verify"), t("verify.link"), icon("next")),
+                  el("a", { href: "#/exchange" }, icon("inbox"), t("exchange.link"), icon("next"))),
+               el("section", { class: "panel backup" },
+                  el("h2", {}, icon("backup"), t("settings.backups")), backupStatus(backup),
+                  looksAfter ? el("a", { href: "#/settings/backups" }, t("home.manage_backup"), icon("arrow")) : null))));
+    recentInto(recent, home.counts.records);
     inboxInto(inbox);
     accessInto(documents);
 }
@@ -767,8 +946,12 @@ const isoText = (iso) => (iso ? timeText(new Date(iso).getTime()) : "");
 /// index (by kind, state, text, and time, a page at a time), or the newest
 /// of each where the node keeps no index.
 async function thingsScreen() {
-    const listed = await api("GET", "kinds").catch(() => ({ kinds: [] }));
-    const rules = await api("GET", "rules").catch(() => ({ contracts: [] }));
+    const visit = navigation;
+    const [listed, rules] = await Promise.all([
+        api("GET", "kinds").catch(() => ({ kinds: [] })),
+        api("GET", "rules").catch(() => ({ contracts: [] })),
+    ]);
+    const names = new Map(listed.kinds.map((k) => [k.type, k.name]));
     const recordsArea = el("div");
     const instancesArea = el("div");
     const kind = el("select", { id: "search-kind" }, el("option", { value: "", text: t("search.any_kind") }),
@@ -781,16 +964,32 @@ async function thingsScreen() {
                         rules.contracts.filter((c) => c.name)
                             .map((c) => el("option", { value: c.name, text: c.name })));
     const status = el("input", { id: "search-status", type: "text", maxlength: 200 });
-    const nextDay = (date) => (date ? new Date(new Date(`${date}T00:00:00`).getTime() + 86400000).toISOString().slice(0, 10) : "");
-    const dayStart = (date) => (date ? String(new Date(`${date}T00:00:00`).getTime()) : "");
+    // Only the submitted filters survive a trip to a detail page. They stay
+    // in this tab's memory and leave with the session, never in the URL.
+    const saved = state.filters ??= {};
+    const recordFields = { kind, text, since, until, old };
+    const instanceFields = { contract, status };
+    for (const [key, field] of Object.entries({ ...recordFields, ...instanceFields })) {
+        if (saved[key] === undefined) continue;
+        if (field === old) field.checked = saved[key];
+        else field.value = saved[key];
+        if (field.selectedIndex === -1) field.selectedIndex = 0;
+    }
+    // Include the whole final day, even across a local clock change.
+    const dayStart = (date, plus = 0) => {
+        if (!date) return "";
+        const local = new Date(`${date}T00:00:00`);
+        return String(local.setDate(local.getDate() + plus));
+    };
     const recordQuery = () => ({
         type: kind.value, q: text.value.trim(), current: old.checked ? "" : "1",
-        since: dayStart(since.value), until: until.value ? dayStart(nextDay(until.value)) : "",
+        since: dayStart(since.value), until: dayStart(until.value, 1),
     });
     const recordColumns = [
-        ["column.type", (r) => el("a", { href: `#/thing/${r.id}`, text: r.type })],
-        ["column.state", (r) => (r.revoked ? t("value.revoked")
-                                 : r.superseded_by ? t("value.superseded") : r.state)],
+        ["column.type", (r) => el("a", { href: `#/thing/${r.id}`, class: "record-name" },
+                                  names.get(r.type) ? el("strong", { text: names.get(r.type) }) : null,
+                                  el("code", { text: r.type }))],
+        ["column.state", recordState],
         ["search.public", (r) => Object.entries(r.metadata).map(([k, v]) => `${k}: ${v}`).join(", ")],
         ["search.registered", (r) => isoText(r.registered_at)],
         ["column.id", (r) => short(r.id)],
@@ -810,92 +1009,168 @@ async function thingsScreen() {
         ["column.open_requests", (i) => String(i.open_requests)],
         ["column.id", (i) => short(i.id)],
     ];
-    // A page, and "More" for the next; each search starts again.
+    // Keep the two searches independent. A previous response must not
+    // overwrite a newer query, even when the user clears a slow search.
     const paged = async (area, caption, path, query, columns, key) => {
+        const initial = !area.isConnected;
+        const results = el("div", { "aria-busy": "true" }, el("p", { class: "hint", text: t("status.working") }));
+        area.replaceChildren(results);
         const rows = [];
         const more = async (cursor) => {
             const page = await api("GET", `${path}${queryOf({ ...query, limit: "50", cursor })}`);
             rows.push(...page[key]);
-            const next = page.next
-                ? el("button", { type: "button", text: t("search.more") }) : null;
-            next?.addEventListener("click", () => more(page.next).catch(failed(area)));
-            area.replaceChildren(...table(caption, columns, rows), next ?? "");
+            const next = page.next ? el("button", { type: "button", text: t("search.more") }) : null;
+            next?.addEventListener("click", async () => {
+                next.disabled = true;
+                try {
+                    await more(page.next);
+                } catch (error) {
+                    next.disabled = false;
+                    results.append(problem(t("error.server", { message: error.message })));
+                }
+            });
+            results.replaceChildren(...table(caption, columns, rows), next ?? "");
         };
-        await more(undefined);
+        try {
+            await more(undefined);
+        } catch (error) {
+            if (initial) throw error; // Check for a node without an index.
+            results.replaceChildren(problem(t("error.server", { message: error.message })));
+        } finally {
+            results.removeAttribute("aria-busy");
+        }
     };
-    const failed = (area) => (error) => area.replaceChildren(problem(t("error.server", { message: error.message })));
     const searchRecords = () => paged(recordsArea, t("things.records"), "search/records", recordQuery(),
                                       recordColumns, "records");
     const searchInstances = () => paged(instancesArea, t("things.instances"), "search/instances",
                                         { contract_name: contract.value, status: status.value.trim() },
                                         instanceColumns, "instances");
-    const recordForm = el("form", { class: "search", role: "search" },
-        el("div", { class: "field" }, el("label", { for: "search-text", text: t("search.text") }), text),
-        el("div", { class: "field" }, el("label", { for: "search-kind", text: t("register.kind") }), kind),
-        el("div", { class: "field" }, el("label", { for: "search-since", text: t("search.since") }), since),
-        el("div", { class: "field" }, el("label", { for: "search-until", text: t("search.until") }), until),
-        el("label", { class: "check" }, old, " ", t("search.old_versions")),
-        el("button", { type: "submit", class: "primary", text: t("search.button") }));
-    recordForm.addEventListener("submit", (event) => {
-        event.preventDefault();
-        searchRecords().catch(failed(recordsArea));
-    });
-    const instanceForm = el("form", { class: "search", role: "search" },
-        el("div", { class: "field" }, el("label", { for: "search-rules", text: t("search.rules") }), contract),
-        el("div", { class: "field" }, el("label", { for: "search-status", text: t("column.status") }), status),
-        el("button", { type: "submit", text: t("search.button") }));
-    instanceForm.addEventListener("submit", (event) => {
-        event.preventDefault();
-        searchInstances().catch(failed(instancesArea));
-    });
-    const register = state.who.role === "viewer" ? null
-        : el("p", {}, el("a", { href: "#/new", class: "button", text: t("register.button") }), " ",
-             el("a", { href: "#/renew", text: t("renew.link") }));
+    const filter = (control, label) => el("div", { class: "field" },
+        el("label", { for: control.id, text: t(label) }), control);
+    const filters = (fields, label, search, ...inputs) => {
+        const clear = el("button", { type: "button", text: t("search.clear") });
+        const form = el("form", { class: "search", role: "search", "aria-label": t(label) }, inputs,
+            el("div", { class: "actions" }, el("button", { type: "submit", class: "primary" },
+                icon("search"), t("search.button")), clear));
+        form.addEventListener("submit", (event) => {
+            event.preventDefault();
+            for (const [key, field] of Object.entries(fields)) saved[key] = field === old ? field.checked : field.value;
+            search();
+        });
+        clear.addEventListener("click", () => {
+            form.reset();
+            form.requestSubmit();
+        });
+        return form;
+    };
+    // Keep results within reach on a phone. Applied filters are expanded
+    // when returning to the list and remain visible in the button's count.
+    const extra = el("div", { id: "extra-filters" }, filter(kind, "register.kind"),
+        filter(since, "search.since"), filter(until, "search.until"),
+        el("label", { class: "check" }, old, " ", t("search.old_versions")));
+    const filterCount = el("span");
+    const toggle = el("button", { type: "button", "aria-controls": extra.id },
+                      icon("settings"), t("search.filters"), filterCount);
+    const update = (open) => {
+        const count = [kind.value, since.value, until.value, old.checked].filter(Boolean).length;
+        toggle.setAttribute("aria-expanded", String(open ?? count > 0));
+        filterCount.textContent = count ? String(count) : "";
+    };
+    update();
+    toggle.addEventListener("click", () => update(toggle.getAttribute("aria-expanded") !== "true"));
+    extra.addEventListener("input", () => update(true));
+    const recordForm = filters(recordFields, "things.records", searchRecords,
+        filter(text, "search.text"), toggle, extra);
+    recordForm.addEventListener("reset", () => queueMicrotask(() => update(false)));
+    const instanceForm = filters(instanceFields, "things.instances", searchInstances,
+        filter(contract, "search.rules"), filter(status, "column.status"));
+
+    let indexed = true;
+    let more = false;
     try {
-        await searchRecords();
-        await searchInstances();
-        show(el("h1", { text: t("things.title") }), el("p", { class: "hint", text: t("things.hint") }),
-             register, recordForm, recordsArea, instanceForm, instancesArea,
-             el("p", { class: "hint", text: t("search.hint") }));
+        await Promise.all([searchRecords(), searchInstances()]);
     } catch (error) {
-        if (!(error instanceof ApiError) || error.status !== 503) {
-            throw error;
-        }
+        if (!(error instanceof ApiError) || error.status !== 503) throw error;
         // No index on this node: the newest of each, as before.
         const things = await api("GET", "things");
-        show(el("h1", { text: t("things.title") }), el("p", { class: "hint", text: t("things.hint") }),
-             register, ...table(t("things.records"), recordColumns.filter(([k]) => k !== "search.public" && k !== "search.registered"), things.records),
-             ...table(t("things.instances"), instanceColumns.filter(([k]) => k !== "search.fields"), things.instances),
-             things.more ? el("p", { class: "hint", text: t("things.more") }) : null);
+        indexed = false;
+        more = things.more;
+        recordsArea.replaceChildren(...table(t("things.records"),
+            recordColumns.filter(([k]) => k !== "search.public" && k !== "search.registered"), things.records));
+        instancesArea.replaceChildren(...table(t("things.instances"),
+            instanceColumns.filter(([k]) => k !== "search.fields"), things.instances));
     }
+    const records = el("section", { id: "records" }, indexed ? recordForm : null, recordsArea);
+    const instances = el("section", { id: "instances" }, indexed ? instanceForm : null, instancesArea);
+    const views = el("div", { class: "views", role: "group", "aria-label": t("things.title") });
+    const choose = (selected) => {
+        for (const button of views.children) {
+            const active = button.getAttribute("aria-controls") === selected.id;
+            button.setAttribute("aria-pressed", String(active));
+        }
+        records.hidden = selected !== records;
+        instances.hidden = selected !== instances;
+    };
+    for (const section of [records, instances]) {
+        const button = el("button", { type: "button", "aria-controls": section.id },
+                          icon(section === records ? "file" : "instances"), t(`things.${section.id}`));
+        button.addEventListener("click", () => {
+            choose(section);
+            history.replaceState(null, "", section === records ? "#/things" : "#/things/instances");
+        });
+        views.append(button);
+    }
+    choose(location.hash === "#/things/instances" ? instances : records);
+    if (visit !== navigation) return;
+    show(el("div", { class: "page-head" },
+            el("h1", { text: t("things.title") }),
+            state.who.role === "viewer" ? null : el("div", { class: "actions" },
+               el("a", { class: "secondary", href: "#/renew", text: t("renew.link") }), registerLink())),
+         el("p", { class: "hint", text: t("things.hint") }),
+         el("div", { class: "panel listing" }, views, records, instances),
+         indexed || more ? el("p", { class: "hint", text: t(indexed ? "search.hint" : "things.more") }) : null);
+    if (indexed && location.hash === "#/things/search") text.focus();
 }
 
 /// Reports: counts by kind and state, by day, and things by rules and
 /// state with a number field's totals; each also as a CSV file.
 async function reportsScreen() {
+    const visit = navigation;
     const offset = utcOffset();
     const area = el("div");
     const rules = await api("GET", "rules").catch(() => ({ contracts: [] }));
     const names = new Map(rules.contracts.map((c) => [c.id, c.name ?? short(c.id).text]));
-    const keyText = (b, value) => (b === "contract" ? names.get(value) ?? short(value).text : value);
     const group = (labels, path, query) => {
-        const box = el("section");
+        const keyText = (key, value) => {
+            if (key === "contract") return names.get(value) ?? short(value).text;
+            if (path === "reports/records" && key === "state") return recordStateText(value);
+            return value;
+        };
+        const box = el("section", { class: "panel report" });
         const load = async () => {
-            const report = await api("GET", `${path}${queryOf({ ...query(), utc_offset: offset })}`);
+            const params = { ...query(), utc_offset: offset };
+            const report = await api("GET", `${path}${queryOf(params)}`);
+            const highest = report.groups.reduce((n, g) => Math.max(n, g.count), 0);
+            const compare = report.groups.some((g) => g.count < highest);
             const summed = report.groups.some((g) => g.sum !== undefined);
             const columns = [
                 ...report.by.map((b) => [`report.by.${b}`, (g) => keyText(b, g.key[b] ?? "")]),
-                ["report.count", (g) => String(g.count)],
+                ["report.count", (g) => compare
+                    ? el("span", { class: "comparison" },
+                         el("meter", { min: 0, max: highest, value: g.count, "aria-hidden": "true" }), String(g.count))
+                    : String(g.count)],
                 ...(summed ? [["report.sum", (g) => String(g.sum ?? "")],
                               ["report.min", (g) => String(g.min ?? "")],
                               ["report.max", (g) => String(g.max ?? "")]] : []),
             ];
             const csv = el("button", { type: "button", text: t("report.csv") });
             csv.addEventListener("click", () =>
-                saveDownload(`${path}${queryOf({ ...query(), utc_offset: offset, format: "csv" })}`, {},
+                saveDownload(`${path}${queryOf({ ...params, format: "csv" })}`, {},
                              "report.csv").catch((error) =>
                     box.append(problem(t("error.server", { message: error.message })))));
-            box.replaceChildren(...table(labels, columns, report.groups), csv,
+            const rows = table(labels, columns, report.groups);
+            const title = rows[0].caption ? el("h2", { text: labels }) : rows.shift();
+            box.replaceChildren(el("div", { class: "panel-head" }, title, csv), ...rows,
                                 report.truncated ? el("p", { class: "hint", text: t("report.truncated") }) : "");
         };
         return { box, load };
@@ -905,7 +1180,7 @@ async function reportsScreen() {
     const sum = el("input", { id: "report-sum", type: "text", maxlength: 100 });
     const byRules = group(t("report.things_by_rules"), "reports/instances",
                           () => ({ by: "contract,state", sum: sum.value.trim() }));
-    const sumForm = el("form", { class: "search" },
+    const sumForm = el("form", { class: "search sum" },
         el("div", { class: "field" }, el("label", { for: "report-sum", text: t("report.sum_field") }), sum,
            el("span", { class: "hint", text: t("report.sum_hint") })),
         el("button", { type: "submit", text: t("report.update") }));
@@ -917,12 +1192,14 @@ async function reportsScreen() {
         await Promise.all([byKind.load(), byDay.load(), byRules.load()]);
     } catch (error) {
         if (error instanceof ApiError && error.status === 503) {
+            if (visit !== navigation) return;
             show(el("h1", { text: t("report.title") }), el("p", { text: t("report.unavailable") }));
             return;
         }
         throw error;
     }
-    area.replaceChildren(byKind.box, byDay.box, sumForm, byRules.box);
+    area.replaceChildren(byKind.box, byDay.box, el("div", { class: "report-query" }, sumForm, byRules.box));
+    if (visit !== navigation) return;
     show(el("h1", { text: t("report.title") }),
          el("p", { class: "hint", text: t("report.hint", { offset }) }), area);
 }
@@ -956,13 +1233,14 @@ async function saveDownload(path, options, fallback) {
 }
 
 async function thingScreen(id) {
+    const visit = navigation;
     const thing = await api("GET", `records/${id}`);
     const facts = el("dl", { class: "facts" });
     const fact = (key, value, attributes = {}) => {
         facts.append(el("dt", { text: t(key) }), el("dd", { text: String(value), ...attributes }));
     };
     fact("column.type", thing.type);
-    fact("column.state", thing.revoked ? t("value.revoked") : thing.state);
+    fact("column.state", recordStateText(thing.revoked ? "revoked" : thing.state));
     fact("column.registrant", thing.registrant.name ?? short(thing.registrant.id).text);
     fact("thing.entry", thing.index);
     fact("column.id", thing.id, { class: "id" });
@@ -1094,6 +1372,7 @@ async function thingScreen(id) {
         actions.append(" ", confirm);
     }
     parts.push(actions);
+    if (visit !== navigation) return;
     show(...parts);
 }
 
@@ -1576,7 +1855,7 @@ function reportView(given, challenge = "") {
     }
     if (report.kind === "record") {
         fact("column.type", report.record.type);
-        fact("column.state", report.record.revoked ? t("value.revoked") : report.record.state);
+        fact("column.state", recordStateText(report.record.revoked ? "revoked" : report.record.state));
         fact("column.id", report.record.id, { class: "id" });
         if (report.record.superseded_by) {
             fact("verify.superseded", t("verify.superseded_value", { id: report.record.superseded_by }));
@@ -1738,7 +2017,7 @@ function verifyScreen() {
     ledgerInput.addEventListener("change", check);
     challengeInput.addEventListener("change", check);
     const drop = el("section", { class: "drop", "aria-label": t("verify.drop") },
-                    el("p", { text: t("verify.drop") }));
+                    icon("upload"), el("p", { text: t("verify.drop") }));
     drop.addEventListener("dragover", (event) => {
         event.preventDefault();
         drop.classList.add("over");
@@ -1749,12 +2028,15 @@ function verifyScreen() {
         drop.classList.remove("over");
         await take(event.dataTransfer.files);
     });
-    show(el("h1", { text: t("verify.title") }), el("p", { text: t("verify.intro") }), drop,
-         el("div", { class: "field" }, el("label", { for: "verify-proof", text: t("verify.proof") }),
-            proofInput),
-         el("div", { class: "field" }, el("label", { for: "verify-files", text: t("verify.with_files") }),
-            filesInput),
-         ledgerField, challengeField, result);
+    show(el("div", { class: "page-head" }, el("h1", { text: t("verify.title") }),
+            state.who ? null : el("a", { href: "#/", text: t("sign_in.title") })),
+         el("p", { class: "hint", text: t("verify.intro") }),
+         el("div", { class: "panel proof" }, drop,
+            el("div", { class: "field" }, el("label", { for: "verify-proof", text: t("verify.proof") }),
+               proofInput),
+            el("div", { class: "field" }, el("label", { for: "verify-files", text: t("verify.with_files") }),
+               filesInput),
+            ledgerField, challengeField), result);
 }
 
 // --- Kinds and new documents --------------------------------------------------------
@@ -1767,11 +2049,18 @@ function kindType(name) {
 }
 
 async function kindsScreen() {
+    const visit = navigation;
     const listed = await api("GET", "kinds");
-    const parts = [el("h1", { text: t("kinds.title") }), el("p", { class: "hint", text: t("kinds.hint") })];
-    if (listed.kinds.length === 0) {
-        parts.push(el("p", { text: t("kinds.none") }));
-    }
+    const create = listed.may_change && listed.kinds.length
+        ? el("button", { type: "button", class: "primary" }, icon("plus"), t("register.define")) : null;
+    create?.addEventListener("click", () => {
+        focusSection(document.getElementById("kind-new"));
+        document.getElementById("kind-name").focus({ preventScroll: true });
+    });
+    const cards = el("div", { class: "templates" });
+    const parts = [el("div", { class: "page-head" }, el("h1", { text: t("kinds.title") }), create),
+                   el("p", { class: "hint", text: t("kinds.hint") }),
+                   listed.kinds.length ? cards : el("p", { text: t("kinds.none") })];
     for (const kind of listed.kinds) {
         const fields = el("ul", {}, kind.fields.map((f) => el("li", {
             text: t(f.private ? "kinds.field_private" : "kinds.field_public",
@@ -1790,6 +2079,12 @@ async function kindsScreen() {
                            kind.answers?.length
                                ? el("p", { text: t("kinds.answers_list", { fields: kind.answers.join(", ") }) })
                                : null);
+        const actions = el("div", { class: "actions" });
+        if (state.who.role !== "viewer") {
+            actions.append(el("a", { href: `#/new?kind=${encodeURIComponent(kind.type)}`,
+                                     "aria-label": t("kinds.use_label", { name: kind.name }) },
+                              t("kinds.use"), icon("arrow")));
+        }
         if (listed.may_change) {
             const remove = el("button", { type: "button", text: t("kinds.remove"),
                                           "aria-label": t("kinds.remove_label", { name: kind.name }) });
@@ -1797,13 +2092,15 @@ async function kindsScreen() {
                 await api("POST", "kinds", { remove: kind.type });
                 route();
             });
-            section.append(remove);
+            actions.append(remove);
         }
-        parts.push(section);
+        if (actions.childElementCount) section.append(actions);
+        cards.append(section);
     }
     if (listed.may_change) {
         parts.push(kindForm());
     }
+    if (visit !== navigation) return;
     show(...parts);
 }
 
@@ -1937,18 +2234,28 @@ function kindForm() {
 
 /// Registering a document: a kind, its fields, its files, then the tap.
 async function newDocumentScreen(supersedes = null) {
+    const visit = navigation;
     const listed = await api("GET", "kinds");
     const old = supersedes ? await api("GET", `records/${supersedes}`) : null;
+    if (visit !== navigation) return;
+    const selected = old?.type ?? new URLSearchParams(location.hash.split("?")[1]).get("kind");
+    // A saved shortcut can outlive the kind. Do not silently open another form.
+    if (!old && selected !== null && !listed.kinds.some((k) => k.type === selected)) {
+        show(el("h1", { text: t("register.title") }),
+             el("p", { class: "notice", text: t("register.kind_missing") }), registerLink());
+        return;
+    }
     if (listed.kinds.length === 0) {
-        show(el("h1", { text: t("register.title") }), el("p", { text: t("register.no_kinds") }),
-             el("p", {}, el("a", { href: "#/kinds", text: t("register.define") })));
+        // Saving the first kind reloads this same screen with its form ready.
+        show(el("h1", { text: t("register.title") }),
+             el("p", { class: "hint", text: t("register.no_kinds") }),
+             el("p", { text: t(listed.may_change ? "register.first_kind" : "register.ask_kind") }),
+             listed.may_change ? kindForm() : null);
         return;
     }
     const chooser = el("select", { id: "register-kind" },
                        listed.kinds.map((k) => el("option", { value: k.type, text: k.name })));
-    if (old && listed.kinds.some((k) => k.type === old.type)) {
-        chooser.value = old.type;
-    }
+    if (listed.kinds.some((k) => k.type === selected)) chooser.value = selected;
     const area = el("div");
     const notice = el("div");
     const inputs = new Map();
@@ -1996,12 +2303,14 @@ async function newDocumentScreen(supersedes = null) {
     render();
     const madeFrom = await madeFromPart();
     const prepare = el("button", { type: "submit", class: "primary", text: t("act.prepare") });
-    const form = el("form", { novalidate: true },
+    const form = el("form", { novalidate: true, class: "registration" },
                     old ? el("p", { class: "notice", text: t("register.replaces_hint", {
                         name: old.kind ?? old.type, id: old.id }) }) : null,
                     el("div", { class: "field" },
                        el("label", { for: "register-kind", text: t("register.kind") }), chooser),
-                    area, madeFrom.part, notice, prepare);
+                    area, madeFrom.part, notice,
+                    el("div", { class: "actions" }, prepare,
+                       el("a", { href: "#/things", class: "secondary", text: t("approve.cancel") })));
     form.addEventListener("submit", async (event) => {
         event.preventDefault();
         prepare.disabled = true;
@@ -2045,6 +2354,7 @@ async function newDocumentScreen(supersedes = null) {
             status("");
         }
     });
+    if (visit !== navigation) return;
     show(el("h1", { text: t(old ? "register.new_version_title" : "register.title") }), form);
 }
 
@@ -2124,7 +2434,7 @@ async function madeFromPart() {
     const script = el("select", { id: "register-script" },
                       el("option", { value: "", text: t("register.script_none") }),
                       made.scripts.map((s) => el("option", { value: s.id, text: `${s.name} ${s.version}` })));
-    const part = el("fieldset", {}, el("legend", { text: t("register.made_from") }),
+    const part = el("details", { class: "sources" }, el("summary", { text: t("register.made_from") }),
                     el("p", { class: "hint", text: t("register.made_from_hint") }), list,
                     made.records.length
                         ? el("div", { class: "field" },
@@ -2154,7 +2464,46 @@ async function madeFromPart() {
 
 // --- Settings ----------------------------------------------------------------------
 
+function focusSection(section) {
+    if (!section) return;
+    section.tabIndex = -1;
+    section.focus({ preventScroll: true });
+    section.scrollIntoView({ block: "start" });
+}
+
+// Group long administration pages by their existing headings. Jumping
+// moves focus in place, without reloading a form or losing unsaved edits.
+function showSections(...parts) {
+    const page = [];
+    const sections = [];
+    const picker = el("select", { "aria-label": t("jump.section") },
+                      el("option", { value: "", text: t("jump.section") }));
+    let current;
+    for (const part of parts) {
+        if (!part) continue;
+        const heading = part.matches("h2") ? part : part.querySelector(":scope > h2, :scope > caption");
+        if (heading) {
+            current = el("div", { class: "panel block" });
+            page.push(current);
+            picker.append(el("option", { value: sections.length, text: heading.textContent }));
+            sections.push(current);
+        }
+        if (current) current.append(part);
+        else page.push(part);
+    }
+    const title = page.findIndex((element) => element.matches("h1"));
+    if (title !== -1 && sections.length > 2) {
+        picker.addEventListener("change", () => {
+            if (picker.value !== "") focusSection(sections[picker.value]);
+            picker.value = "";
+        });
+        page[title] = el("div", { class: "page-head sections" }, page[title], picker);
+    }
+    show(...page);
+}
+
 async function settingsScreen() {
+    const visit = navigation;
     const settings = await api("GET", "settings");
     const parts = [el("h1", { text: t("settings.title") })];
     const ledger = settings.ledger;
@@ -2189,7 +2538,7 @@ async function settingsScreen() {
                   el("label", { for: "default-language", text: t("settings.default_language") }),
                   language));
 
-    parts.push(el("h2", { text: t("settings.backups") }));
+    parts.push(el("h2", { id: "backups-title", text: t("settings.backups") }));
     const [folderField, folder] = field("settings-backup", t("backup.folder"),
                                         t("backup.folder_hint"),
                                         { value: settings.backup_folder ?? "",
@@ -2253,7 +2602,10 @@ async function settingsScreen() {
     if (changeable) {
         parts.push(archivesView(), ...await tokensView(), ...await activityView());
     }
-    show(flash(), keysNotice(), ...parts);
+    if (visit !== navigation) return;
+    showSections(flash(), keysNotice(), ...parts);
+    if (location.hash === "#/settings/backups") focusSection(document.getElementById("backups-title"));
+    if (location.hash === "#/settings/long-term") focusSection(document.getElementById("long-term-title"));
 }
 
 // --- Archives that keep this ledger ------------------------------------------------
@@ -2740,6 +3092,7 @@ function machineWords(d, listed) {
 /// (each with its QR code, its page to print, and Withdraw), and a table
 /// issued by the console's machine once a passkey approves the batch.
 async function certificatesScreen() {
+    const visit = navigation;
     const listed = await api("GET", "certificates");
     const notice = el("div", { role: "status" });
     const parts = [flash(), el("h1", { text: t("certificates.title") }),
@@ -2750,6 +3103,7 @@ async function certificatesScreen() {
     if (listed.kinds.length === 0) {
         parts.push(el("p", { text: t("certificates.no_kinds") }),
                    el("p", {}, el("a", { href: "#/kinds", text: t("certificates.to_kinds") })));
+        if (visit !== navigation) return;
         show(...parts);
         return;
     }
@@ -2771,7 +3125,8 @@ async function certificatesScreen() {
     if (listed.may_issue) {
         parts.push(issueForm(listed));
     }
-    show(...parts);
+    if (visit !== navigation) return;
+    showSections(...parts);
 }
 
 /// Certificates as W3C credentials, for digital wallets: on once an owner
@@ -3002,6 +3357,7 @@ async function issueBatch(type, table, button, result) {
 }
 
 async function automationScreen() {
+    const visit = navigation;
     const listed = await api("GET", "automation");
     const notice = el("div", { role: "status" });
     const parts = [flash(), el("h1", { text: t("automation.title") }),
@@ -3019,7 +3375,8 @@ async function automationScreen() {
                                                                " ", el("a", { href: `#/instance/${d.instance}`, text: t("automation.open_thing") }))))
                    : el("p", { text: t("automation.nothing_due") }));
     if (!listed.may_change) {
-        show(...parts);
+        if (visit !== navigation) return;
+        showSections(...parts);
         return;
     }
     parts.push(...table(t("automation.machines"), [
@@ -3057,7 +3414,8 @@ async function automationScreen() {
                    })));
     }
     parts.push(notice, executorForm(listed), agentForm(listed));
-    show(...parts);
+    if (visit !== navigation) return;
+    showSections(...parts);
 }
 
 /// Adds a machine in two taps (its actor, then its delegation), then hands
@@ -3260,6 +3618,7 @@ const whenText = (ms) => (ms ? timeText(ms) : "");
 /// Scripts: what the ledger approved, in person, by its files' digests,
 /// and what was withdrawn; owners and admins approve one here.
 async function scriptsScreen() {
+    const visit = navigation;
     const listed = await api("GET", "scripts");
     const parts = [flash(), keysNotice(), el("h1", { text: t("scripts.title") }),
                    el("p", { class: "hint", text: t("scripts.intro") })];
@@ -3275,7 +3634,8 @@ async function scriptsScreen() {
     if (listed.may_approve) {
         parts.push(approveScriptForm(listed));
     }
-    show(...parts);
+    if (visit !== navigation) return;
+    showSections(...parts);
 }
 
 /// Approving a script: its name, version, files (their digests computed
@@ -3350,6 +3710,7 @@ function approveScriptForm(listed) {
 /// A script's page: its approval, its files, a check of files in this
 /// browser against them, and its withdrawal.
 async function scriptScreen(id) {
+    const visit = navigation;
     const s = await api("GET", `scripts/${id}`);
     const facts = el("dl", { class: "facts" });
     const fact = (key, value, attributes = {}) => {
@@ -3379,6 +3740,7 @@ async function scriptScreen(id) {
     parts.push(el("p", { class: "actions" },
                   el("a", { href: `#/thing/${s.id}`, class: "button", text: t("scripts.open_record") }), " ",
                   goButton(t("nav.scripts"), "#/scripts")));
+    if (visit !== navigation) return;
     show(...parts);
 }
 
@@ -3486,6 +3848,7 @@ function mayWords(d, listed) {
 }
 
 async function peopleScreen() {
+    const visit = navigation;
     const listed = await api("GET", "people");
     const notice = el("div", { role: "status" });
     const parts = [flash(), el("h1", { text: t("people.title") }), el("p", { class: "hint", text: t("people.intro") })];
@@ -3597,7 +3960,8 @@ async function peopleScreen() {
         });
         parts.push(el("h2", { text: t("people.invite_title") }), form);
     }
-    show(...parts);
+    if (visit !== navigation) return;
+    showSections(...parts);
 }
 
 /// What an enrolled person may do, chosen in plain words, then approved in
@@ -4128,6 +4492,7 @@ function slug(text) {
 
 /// The rules on this ledger, and retiring them.
 async function rulesScreen() {
+    const visit = navigation;
     const listed = await api("GET", "rules");
     const writes = mayWriteRules();
     const rows = table(t("rules.deployed"), [
@@ -4154,11 +4519,12 @@ async function rulesScreen() {
             return el("div", { class: "toolbar" }, create, button);
         }]] : []),
     ], listed.contracts);
-    show(keysNotice(), el("h1", { text: t("rules.title") }),
+    if (visit !== navigation) return;
+    show(keysNotice(),
+         el("div", { class: "page-head" }, el("h1", { text: t("rules.title") }),
+            writes ? el("a", { href: "#/rules/new", class: "button" }, icon("plus"), t("rules.write")) : null),
          el("p", { class: "hint", text: t("rules.hint") }),
-         writes ? el("p", {}, el("a", { href: "#/rules/new", class: "button", text: t("rules.write") }))
-                : null,
-         ...rows);
+         el("section", { class: "panel" }, rows));
 }
 
 function retireScreen(contract) {
@@ -4199,7 +4565,9 @@ function saveText(text, name, type) {
 /// and a deploy is approved with a passkey. The draft lives as long as the
 /// page.
 async function rulesEditor() {
+    const visit = navigation;
     if (!mayWriteRules()) {
+        if (visit !== navigation) return;
         show(el("h1", { text: t("rules.editor_title") }), el("p", { text: t("rules.read_only") }));
         return;
     }
@@ -4211,6 +4579,7 @@ async function rulesEditor() {
             draft.packs = (await api("GET", "rules/packs")).packs.filter((p) => p.id !== "core");
         } catch (error) {
             if (error instanceof ApiError && error.status === 501) {
+                if (visit !== navigation) return;
                 show(el("h1", { text: t("rules.editor_title") }),
                      el("p", { text: t("rules.no_compiler") }));
                 return;
@@ -4505,6 +4874,7 @@ async function rulesEditor() {
     for (const b of buttons) {
         b.addEventListener("click", () => setTimeout(() => saveDraft(draft)));
     }
+    if (visit !== navigation) return;
     show(keysNotice(), el("h1", { text: t("rules.editor_title") }),
          el("p", { class: "hint", text: t("rules.editor_intro") }),
          el("div", { class: "toolbar", role: "group", "aria-label": t("rules.view") },
@@ -4700,6 +5070,7 @@ function askByFile(intentOf) {
 /// The parties this console works with: inviting one, accepting an
 /// invitation (which invites back), and the parties connected.
 async function partiesScreen() {
+    const visit = navigation;
     const [listed, access, witnesses, relay] = await Promise.all([
         api("GET", "parties"), api("GET", "access"), api("GET", "witnesses"), api("GET", "relay")]);
     const parts = [flash(), el("h1", { text: t("parties.title") }), el("p", { class: "hint", text: t("parties.intro") }),
@@ -4730,7 +5101,8 @@ async function partiesScreen() {
     parts.push(...documentsView(access, listed.peers.filter((p) => p.online)));
     parts.push(...witnessesView(witnesses), ...relayView(relay));
     if (!listed.may_change) {
-        show(...parts);
+        if (visit !== navigation) return;
+        showSections(...parts);
         return;
     }
     // Invite: a name, then the code to send them.
@@ -4771,7 +5143,8 @@ async function partiesScreen() {
     });
     parts.push(el("h2", { text: t("parties.invite_title") }), inviteForm,
                el("h2", { text: t("parties.accept_title") }), acceptForm);
-    show(...parts);
+    if (visit !== navigation) return;
+    showSections(...parts);
 }
 
 /// The public witnesses this ledger asks to cosign its checkpoints: who,
@@ -5112,9 +5485,11 @@ function questionForm(online) {
 
 /// A request a party sent: what it asks, and what to share, granted with a tap.
 async function accessRequestScreen(id) {
+    const visit = navigation;
     const r = await api("GET", `access/requests/${id}`);
     const parts = [el("h1", { text: t(r.condition ? "access.question_from" : "access.request_title", { peer: r.peer ?? "" }) })];
     if (r.problem) {
+        if (visit !== navigation) return;
         show(...parts, problem(t("access.unreadable", { message: r.problem })), goButton(t("nav.parties"), "#/parties"));
         return;
     }
@@ -5162,6 +5537,7 @@ async function accessRequestScreen(id) {
     if (r.missing || !r.may_grant) {
         parts.push(el("p", { class: "hint", text: t(r.missing ? "access.missing"
             : r.locked ? "home.locked" : "access.cannot_grant") }), notice, dismiss);
+        if (visit !== navigation) return;
         show(...parts);
         return;
     }
@@ -5199,6 +5575,7 @@ async function accessRequestScreen(id) {
         }
     });
     parts.push(el("h2", { text: t("access.share_title") }), form);
+    if (visit !== navigation) return;
     show(...parts);
 }
 
@@ -5245,11 +5622,13 @@ function answerForm(r, parts, notice, dismiss) {
 /// What a party shared for one of this ledger's requests: opened and
 /// verified here, and accepted with a tap (the receipt goes back).
 async function accessDeliveryScreen(request) {
+    const visit = navigation;
     let d;
     try {
         d = await api("GET", `access/deliveries/${request}`);
     } catch (error) {
         if (error instanceof ApiError && error.status === 422) {
+            if (visit !== navigation) return;
             show(el("h1", { text: t("access.delivery_title", { peer: "" }) }),
                  problem(t("access.not_verified", { message: error.message })),
                  goButton(t("nav.parties"), "#/parties"));
@@ -5484,6 +5863,7 @@ async function ledgerFacts() {
 
 /// Putting a new thing under deployed rules.
 async function createScreen(contractId) {
+    const visit = navigation;
     const [page, ledger] = await Promise.all([
         api("GET", `rules/${contractId}?language=${encodeURIComponent(state.language)}`),
         ledgerFacts(),
@@ -5491,9 +5871,11 @@ async function createScreen(contractId) {
     const name = page.contract.name ?? short(page.contract.id).text;
     const creation = (page.calls ?? []).find((c) => c.kind === "create");
     if (!creation) {
+        if (visit !== navigation) return;
         show(el("h1", { text: t("thing.create_title", { name }) }), el("p", { text: t("thing.no_calls") }));
         return;
     }
+    if (visit !== navigation) return;
     show(el("h1", { text: t("thing.create_title", { name }) }),
          el("p", { class: "hint", text: t("thing.create_intro") }),
          creation.clauses.length ? el("details", {}, el("summary", { text: t("thing.what_it_does") }),
@@ -5552,7 +5934,9 @@ async function fetchBlob(path) {
 
 /// An action link: the thing's page, at that action's form.
 async function actionLinkScreen(instance, action) {
+    const visit = navigation;
     await instanceScreen(instance);
+    if (visit !== navigation) return;
     const section = [...document.querySelectorAll("section[data-function]")]
         .find((s) => s.dataset.function === action);
     if (!section) {
@@ -5565,6 +5949,7 @@ async function actionLinkScreen(instance, action) {
 }
 
 async function instanceScreen(id) {
+    const visit = navigation;
     const [view, ledger] = await Promise.all([
         api("GET", `instances/${id}?language=${encodeURIComponent(state.language)}`),
         ledgerFacts(),
@@ -5733,6 +6118,7 @@ async function instanceScreen(id) {
     });
     parts.push(el("h2", { text: t("share.title") }), el("p", { text: t("thing.share_intro") }), share,
                shared);
+    if (visit !== navigation) return;
     show(...parts);
 }
 
@@ -6608,6 +6994,7 @@ function proposalItem(p) {
 
 /// Waiting for your approval, and what you sent for approval.
 async function approvalsScreen() {
+    const visit = navigation;
     const listed = await api("GET", `approvals?language=${encodeURIComponent(state.language)}`);
     const parts = [flash(), el("h1", { text: t("approvals.title") }), el("p", { class: "hint", text: t("approvals.intro") })];
     parts.push(el("h2", { text: t("approvals.waiting_title") }));
@@ -6646,7 +7033,8 @@ async function approvalsScreen() {
             return item;
         })));
     }
-    show(...parts);
+    if (visit !== navigation) return;
+    showSections(...parts);
 }
 
 /// Someone else's statement, waiting for approvals: decoded here from its
@@ -6654,10 +7042,12 @@ async function approvalsScreen() {
 /// root), compared with what the console says of it, then approved with a
 /// passkey tap, declined, or withdrawn.
 async function approvalScreen(id) {
+    const visit = navigation;
     const [view, check] = await Promise.all([api("GET", `approvals/${id}`), loadChecker()]);
     const held = view.held;
     const summary = view.summary;
     if (!summary) {
+        if (visit !== navigation) return;
         show(el("h1", { text: t("approvals.review_title") }), problem(t("approvals.not_yours", { why: view.why_not ?? "" })),
              goButton(t("approvals.open_list"), "#/approvals"));
         return;
@@ -6674,6 +7064,7 @@ async function approvalScreen(id) {
             !heldAgrees(check, decoded, summary, read.fields) ||
             (decoded.actor ?? null) !== (held.signer?.id ?? null) ||
             (decoded.delegation ?? null) !== (held.delegation ?? null) || decoded.issued_at !== held.issued_at) {
+            if (visit !== navigation) return;
             show(el("h1", { text: t("approvals.review_title") }), problem(t("approvals.mismatch")),
                  goButton(t("approvals.open_list"), "#/approvals"));
             return;
@@ -6741,6 +7132,7 @@ async function approvalScreen(id) {
                     client_data_json: toBase64url(credential.response.clientDataJSON),
                     signature: toBase64url(credential.response.signature),
                 });
+                if (visit !== navigation) return;
                 show(el("h1", { text: t("approvals.done_title") }),
                      el("p", { role: "status", text: done.statement_id ? t("approvals.registered", { index: done.index })
                                                                        : t("approvals.kept") }),
@@ -6785,27 +7177,140 @@ async function approvalScreen(id) {
         });
         buttons.push(" ", withdraw);
     }
+    if (visit !== navigation) return;
     show(...parts, notice, ...buttons, " ", goButton(t("approvals.open_list"), "#/approvals"));
 }
 
 // --- Navigation ------------------------------------------------------------------
 
-/// Folds the menu of a phone's bar (see console.css), or opens it.
+const compact = matchMedia("(max-width: 56rem)");
+
 function setMenu(open) {
-    document.querySelector("header.bar").classList.toggle("open", open);
-    document.getElementById("menu").setAttribute("aria-expanded", String(open));
+    const menu = document.getElementById("menu");
+    const drawer = document.getElementById("drawer");
+    const bar = document.querySelector("header.bar");
+    if (!open && bar.classList.contains("open") && compact.matches) menu.focus();
+    bar.classList.toggle("open", open);
+    menu.setAttribute("aria-expanded", String(open));
+    menu.setAttribute("aria-label", t(open ? "jump.close" : "nav.menu"));
+    const main = document.getElementById("main");
+    main.inert = open || main.hasAttribute("aria-busy");
+    document.getElementById("jump").inert = open;
+    if (open) {
+        drawer.scrollTop = 0;
+        drawer.querySelector("a").focus({ preventScroll: true });
+    }
+}
+
+// An in-place step (such as Done after registration) shares the address
+// of its starting screen. Choosing that screen again must still open it.
+function followDestination(event) {
+    const link = event.target.closest("a");
+    if (!link || event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    setMenu(false);
+    document.getElementById("switcher").close();
+    if (link.hash === location.hash) {
+        event.preventDefault();
+        const main = document.getElementById("main");
+        if (main.hasAttribute("data-step")) route();
+        else if (link.hash === "#/settings/backups") focusSection(document.getElementById("backups-title"));
+        else if (link.hash === "#/things/search" && main.querySelector("#search-text")) {
+            main.querySelector("#search-text").focus();
+        } else focusMain();
+    }
+}
+
+// A searchable list of destinations, built from the same translated links
+// as the sidebar. It never reads a document or submits an action.
+function setupSwitcher() {
+    const dialog = document.getElementById("switcher");
+    const query = document.getElementById("jump-query");
+    const list = document.getElementById("destinations");
+    const trigger = document.getElementById("jump");
+    const menu = document.getElementById("menu");
+    const kbd = trigger.querySelector("kbd");
+    kbd.textContent = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
+    const filter = () => {
+        const words = query.value.trim().toLocaleLowerCase().split(/\s+/);
+        let any = false;
+        for (const link of list.children) {
+            const match = words.every((word) => link.textContent.toLocaleLowerCase().includes(word));
+            link.hidden = !match;
+            any ||= match;
+        }
+        document.getElementById("no-destinations").hidden = any;
+        list.scrollTop = 0;
+    };
+    const open = () => {
+        if (trigger.hidden || dialog.open) return;
+        setMenu(false);
+        const links = Array.from(document.querySelectorAll("#nav a"), (a) =>
+            [a.hash, a.dataset.route, a.textContent]);
+        if (state.who.role !== "viewer") links.unshift(["#/new", "plus", t("register.button")]);
+        links.push(["#/things/search", "search", t("home.find")]);
+        if (["owner", "admin"].includes(state.who.role)) {
+            links.push(["#/settings/backups", "backup", t("home.manage_backup")]);
+        }
+        links.push(["#/exchange", "inbox", t("exchange.link")]);
+        if (state.who.role !== "viewer") links.push(["#/renew", "backup", t("renew.link")]);
+        list.replaceChildren(...links.map(([href, name, label]) =>
+            el("a", { href }, icon(name), label, icon("arrow"))));
+        query.value = "";
+        filter();
+        dialog.showModal();
+        query.focus();
+    };
+    trigger.addEventListener("click", open);
+    query.addEventListener("input", filter);
+    dialog.querySelector("button").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => {
+        if (!dialog.open) list.replaceChildren();
+    });
+    dialog.addEventListener("click", (event) => {
+        if (event.target === dialog) dialog.close();
+    });
+    list.addEventListener("click", followDestination);
+    dialog.addEventListener("keydown", (event) => {
+        if (event.isComposing) return;
+        const links = [...list.querySelectorAll("a:not([hidden])")];
+        if (event.key === "Enter" && event.target === query) {
+            event.preventDefault();
+            links[0]?.click();
+        } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            const items = [query, ...links];
+            const step = event.key === "ArrowDown" ? 1 : -1;
+            items[(items.indexOf(event.target) + step + items.length) % items.length].focus();
+        }
+    });
+    document.addEventListener("keydown", (event) => {
+        if (event.defaultPrevented || event.isComposing) return;
+        if (!trigger.hidden && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey &&
+            event.key.toLowerCase() === "k") {
+            event.preventDefault();
+            if (dialog.open) dialog.close();
+            else open();
+        } else if (event.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
+            setMenu(false);
+        }
+    });
 }
 
 function chrome() {
     setMenu(false);
+    document.getElementById("switcher").close();
     const signedIn = state.who !== null;
+    document.body.classList.toggle("signed-in", signedIn);
     document.getElementById("nav").hidden = !signedIn;
+    document.getElementById("jump").hidden = !signedIn;
     document.getElementById("sign-out").hidden = !signedIn;
     const who = document.getElementById("who");
+    who.dataset.initial = signedIn ? [...state.who.user][0]?.toUpperCase() ?? "" : "";
     who.hidden = !signedIn;
-    who.textContent = signedIn
+    who.title = signedIn
         ? t("session.signed_in_as", { user: state.who.user, role: t(`role.${state.who.role}`) })
         : "";
+    who.replaceChildren(el("span", { text: who.title }));
     const hash = location.hash;
     const current = hash.startsWith("#/things") || hash.startsWith("#/new") || hash.startsWith("#/renew") ||
                     hash.startsWith("#/thing/") || hash.startsWith("#/instance/") ||
@@ -6818,11 +7323,12 @@ function chrome() {
         : hash.startsWith("#/scripts") || hash.startsWith("#/script/") ? "scripts"
         : hash.startsWith("#/approval") ? "approvals"
         : hash.startsWith("#/reports") ? "reports"
+        : hash.startsWith("#/certificates") ? "certificates"
         : hash.startsWith("#/kinds") ? "kinds"
         : hash.startsWith("#/rules") ? "rules"
         : hash.startsWith("#/verify") ? "verify"
         : hash.startsWith("#/settings") ? "settings" : "home";
-    for (const link of document.querySelectorAll("nav a")) {
+    for (const link of document.querySelectorAll("#nav a")) {
         if (link.dataset.route === current) {
             link.setAttribute("aria-current", "page");
         } else {
@@ -6832,7 +7338,11 @@ function chrome() {
 }
 
 async function route() {
+    const visit = ++navigation;
     const hash = location.hash;
+    const main = document.getElementById("main");
+    main.setAttribute("aria-busy", "true");
+    main.inert = true;
     // An invitation's code is read once and taken out of the address bar and
     // the history at once.
     const enroll = hash.match(/^#\/enroll\/(khi_[A-Za-z0-9_-]{43})$/);
@@ -6849,8 +7359,10 @@ async function route() {
     if (state.who === null && stored(sessionStorage, SESSION)) {
         try {
             const me = await api("GET", "session");
+            if (visit !== navigation) return;
             state.who = { user: me.user, role: me.role, keys: me.keys ?? "none" };
         } catch {
+            if (visit !== navigation) return;
             store(sessionStorage, SESSION, null);
         }
     }
@@ -6904,8 +7416,10 @@ async function route() {
             : hash.startsWith("#/rules") ? rulesScreen()
             : hash.startsWith("#/settings") ? settingsScreen() : homeScreen());
     } catch (error) {
+        if (visit !== navigation) return;
         if (error instanceof ApiError && error.status === 401) {
             state.who = null;
+            state.filters = {};
             store(sessionStorage, SESSION, null);
             chrome();
             signInScreen();
@@ -6924,6 +7438,7 @@ async function signOut() {
     store(sessionStorage, SESSION, null);
     state.who = null;
     state.rules = undefined;
+    state.filters = {};
     store(sessionStorage, RULES_DRAFT, null);
     home();
 }
@@ -6943,14 +7458,23 @@ async function start() {
         await setLanguage(event.target.value);
         route();
     });
+    for (const element of document.querySelectorAll("[data-icon]")) {
+        element.prepend(icon(element.dataset.icon));
+    }
+    document.getElementById("menu").append(icon("close"));
+    setupSwitcher();
+    document.querySelector(".skip").addEventListener("click", (event) => {
+        event.preventDefault();
+        setMenu(false);
+        focusMain();
+    });
+    compact.addEventListener("change", () => setMenu(false));
+    document.getElementById("shade").addEventListener("click", () => setMenu(false));
     document.getElementById("sign-out").addEventListener("click", signOut);
     document.getElementById("menu").addEventListener("click", () => {
         setMenu(!document.querySelector("header.bar").classList.contains("open"));
     });
-    // Any entry closes it, the page already shown too (no hash change then).
-    document.getElementById("nav").addEventListener("click", (event) => {
-        if (event.target.closest("a")) setMenu(false);
-    });
+    document.getElementById("nav").addEventListener("click", followDestination);
     window.addEventListener("hashchange", route);
     route();
 }

@@ -280,6 +280,28 @@ async function waitRunning() {
     await page.getByRole("button", { name: "Search", exact: true }).first().click();
     await rowsOfFirstTable(2);
     await page.getByRole("cell", { name: "superseded" }).waitFor();
+    // The views have separate filters. Switching or opening a result and
+    // going back keeps the submitted query, while Reset clears it.
+    await page.getByRole("button", { name: "Under contracts" }).click();
+    assert.equal(await page.locator("#search-text").isVisible(), false);
+    await page.locator("#search-status").fill("pending");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await page.getByRole("button", { name: "Records", exact: true }).click();
+    assert.equal(await page.locator("#search-old").isChecked(), true);
+    await page.getByRole("table", { name: "Records" }).getByRole("link").first().click();
+    await page.getByRole("heading", { name: "Photo", level: 1 }).waitFor();
+    await page.goBack();
+    await rowsOfFirstTable(2);
+    assert.equal(await page.locator("#search-kind").inputValue(), "example.org.photo/1");
+    assert.equal(await page.locator("#search-old").isChecked(), true);
+    await page.getByRole("button", { name: "Reset" }).click();
+    assert.equal(await page.locator("#search-kind").inputValue(), "");
+    assert.equal(await page.locator("#search-old").isChecked(), false);
+    await page.getByRole("button", { name: "Under contracts" }).click();
+    assert.equal(await page.locator("#search-status").inputValue(), "pending");
+    await page.getByRole("button", { name: "Reset" }).click();
+    assert.equal(await page.locator("#search-status").inputValue(), "");
+
     // Reports: counted by kind and state, and as a CSV file.
     await page.getByRole("link", { name: "Reports" }).click();
     await page.getByRole("heading", { name: "Reports", level: 1 }).waitFor();

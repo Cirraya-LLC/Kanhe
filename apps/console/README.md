@@ -29,6 +29,23 @@ organization's guardians. Not yet: Windows.
 | `wasm/` | Its checks in the browser, built to WebAssembly (`tools/wasm/build.sh`) and embedded when `KANHE_CONSOLE_WASM_DIR` names them |
 | `cli/` | The `kanhe-console` program |
 
+## Getting around
+
+Home shows what needs your approval, the ledger totals and up to five recent records.
+Open a record to check its proof in the browser. To register your first document, choose
+**Register a document**. If there are no kinds yet, an owner or admin can define one
+right there. Later, **Use this kind** on a kind's card opens the matching form.
+
+Use **Go to…** (Ctrl+K or ⌘K) to find a page or action by name. The search runs locally.
+Use the arrow keys and Enter to open a result, or Escape to return to your work.
+**Find a record** opens the search in **Things**. On an indexed ledger, the records and
+contract views keep their submitted filters separately in memory in this tab. Reset
+clears the current view's filters. Signing out or reloading clears both.
+
+On a phone, the menu holds the navigation, language and sign-out controls. Rows stack
+with their column labels, and **Filters** reveals the extra search fields. On long pages
+such as **Settings**, **Jump to section** moves between forms without reloading the page.
+
 ## What it does
 
 ```sh

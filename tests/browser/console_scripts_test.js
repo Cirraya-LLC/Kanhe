@@ -156,6 +156,7 @@ async function tap(page, what) {
     await a.getByRole("link", { name: "Register a document" }).click();
     await a.getByRole("heading", { name: "Register a document" }).waitFor();
     await a.getByLabel("Title (required)").fill("Monthly report");
+    await a.getByText("Where it came from (optional)").click();
     await a.locator("#register-source").selectOption(first);
     await a.getByRole("button", { name: "Add it" }).click();
     await a.getByText(`Report (${first.slice(0, 12)}...), on this ledger`).waitFor();
@@ -188,7 +189,7 @@ async function tap(page, what) {
 
     // The first revoked: the second warns, and stays as it is.
     await go(`#/thing/${first}`);
-    await a.getByRole("button", { name: "Act on this example.org.report/1 record" }).click();
+    await a.getByRole("button", { name: "Endorse or revoke this example.org.report/1 record" }).click();
     await a.getByLabel("Revoke it").check();
     await a.getByLabel("Reason").fill("figures restated");
     await a.getByRole("button", { name: "Prepare" }).click();
