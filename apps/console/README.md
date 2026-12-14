@@ -116,8 +116,10 @@ kanhe-console settings show
   due. Then the recovery sheet (the
   recovery code, shown once, to print or save) and a backup folder, and Home. For scripts,
   `console setup --name NAME --credential FILE [--long-term]` does the same with a passkey from
-  `presence enroll`. The console's own witness key follows the answer too; people's passkeys
-  stay as they are (there are no post-quantum passkeys yet).
+  `presence enroll`. The console's own witness key follows the answer too. With long-term
+  protection, the key store, vault and sealed backups use ML-KEM-768. The recovery code has
+  52 base32 characters in 13 groups. The other choice keeps X25519 and a 26-character code.
+  The owner's and machine's signatures and the passkey type stay the same.
 - **A lost passkey.** "Lost your passkey?" on the sign-in page takes the recovery code and a
   new passkey: the root key makes the new passkey the owner's only one on the ledger, the lost
   one stops signing in, confirming, and unlocking, and the owner's other sessions end; while the
@@ -319,11 +321,12 @@ kanhe-console settings show
   backup into the backup folder: the ledger's backup, signed by its log key, with the console's
   folder (its sealed keys, users, kinds, settings, the witness's state, party tokens), checked by
   restoring it in memory, then sealed so that the folder (an external disk, a synced folder)
-  learns only the ledger's id and the time: only the recovery code opens it. The folder keeps the
+  can see the ledger id, time, storage version and size. The recovery code opens it. The folder keeps the
   newest seven and one a week for four weeks; Home shows the last backup, and warns after two
   days without one. `kanhe-console restore FILE --ledger DIR` restores the ledger and its
-  console on any computer with the recovery code; `console backup now|list` do the rest from the
-  command line.
+  console on another compatible computer. `kanhe-console backup list --folder DIR --json`
+  reports each file's declared algorithm. A successful restore tests the code and the backup.
+  See [Upgrade storage](#upgrade-storage) before changing a console's storage keys.
 
 - **People.** Each user has a role (owner, admin, member, or viewer) and one or more passkeys.
   Roles gate the console, never the ledger: what someone may do on the ledger stays in their
@@ -373,7 +376,11 @@ kanhe-console settings show
   hours at most, on signing out, when the console stops, or with
   `kanhe-console session revoke ID` (`console session list` shows them).
 - **Sealed keys, unlocked by a passkey.** `console key init` makes the console's node key and
-  prints its recovery code once; `console key import NAME FILE` seals a key in the console. The
+  prints its recovery code once. Add `--post-quantum` for ML-KEM-768 on a new key store.
+  `kanhe-console key list` identifies the console storage key and the vault key separately.
+  In JSON, `storage` and `vault_algorithm` can differ after importing a vault key.
+  Import a signing key with
+  `kanhe-console key import NAME FILE` or a matching vault key with `key import vault FILE`. The
   node key is stored only wrapped: under the recovery code, a passphrase or an unlock file
   (`console run --unlock-file`), and each owner's or admin's passkey (its PRF output). A
   console starts locked and signs nothing until a passkey's sign-in, a passphrase, or the
@@ -486,3 +493,51 @@ kanhe-console settings show
   only for the console's own names, so a page on another name that resolves to this address
   cannot reach it; and a request from another site's page is refused, while one that changes
   something must come from the console's own page.
+
+## Upgrade storage
+
+Use this procedure for a single console that holds its own vault key. All readers and
+writers need a version that supports ML-KEM-768, including any separate client that
+uploads records. A normal restore keeps the original format. Changing the ledger's
+signatures in Settings also leaves the storage format alone.
+
+1. Finish or withdraw pending approvals. Stop writes and the old console. Make a
+   sealed backup to a protected folder and keep its recovery code. Check the ledger
+   ID and latest checkpoint against an independent copy before switching.
+2. Restore the backup into a directory that does **not** exist. The command prompts
+   for the old code. Use `--recovery-code-file FILE` to read the first line of a
+   protected file instead. Add `--unlock-file FILE` to set a fresh passphrase slot.
+
+   ```sh
+   kanhe-console backup now --ledger OLD_DIR --folder OLD_BACKUPS
+   kanhe-console restore FILE.kanhebackup --ledger NEW_DIR --post-quantum
+   kanhe status --ledger NEW_DIR --json
+   kanhe audit --ledger NEW_DIR
+   ```
+
+3. **Save the new recovery code immediately.** It appears once, including in
+   `--json` output. Keep that output out of logs. The command reopens the new
+   slots, signing and relay keys, private records, kept attachments and pending
+   request keys, and audits the restored ledger before publishing the directory.
+   Existing signing keys, passkey identities and the ledger ID stay the same.
+4. Make a backup of the new directory to a **different** folder. Restore it with the
+   new code to a disposable directory, audit it and check representative documents.
+   Never run the old and new copies as concurrent writers.
+
+   ```sh
+   kanhe-console backup now --ledger NEW_DIR --folder NEW_BACKUPS
+   kanhe-console restore NEW_FILE.kanhebackup --ledger CHECK_DIR
+   kanhe audit --ledger CHECK_DIR
+   ```
+
+5. Point the console at the verified directory. Unlock with the new code or unlock file.
+   While unlocked, sign in again with each owner's or admin's PRF-capable passkey
+   to enable automatic unlock. The old unlock slots do not carry over. Select a new
+   automatic backup folder in Settings. The upgrade clears that setting to avoid
+   pruning old copies.
+
+Before any new writes, you can switch back to the original directory or restore the
+original backup with its original code. After new writes, switching back would lose
+those entries. Protect previous copies under your retention policy. Re-encryption
+cannot change copies already taken or repair an exposed signing key. For a standalone
+vault, use [vault rekey](../../README.md#the-vault).

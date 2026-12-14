@@ -126,7 +126,7 @@ vectors (`testvectors/`), the [examples](examples/), the tests, and the tools. B
 - **Crypto agility.** These algorithm families can coexist in one ledger, chosen per signature:
   - international algorithms (Ed25519 and ECDSA P-256 signatures, SHA-2 hashes)
   - Chinese national standards (SM2 signatures, SM3 hashes)
-  - post-quantum signatures (ML-DSA)
+  - post-quantum signatures (ML-DSA) and optional ML-KEM-768 storage protection
 - **Built on open standards.** Deterministic CBOR (RFC 8949), COSE signatures (RFC 9052), Merkle
   trees and proofs as in RFC 9162, C2SP's witness protocols (tlog-witness, tlog-cosignature) for
   [open witness networks](#open-witness-networks), RFC 3161 time stamps, WebAuthn passkeys,
@@ -349,11 +349,35 @@ the [web console's](apps/console/README.md), and `kanhe-index` the
 
 ### The vault
 
-Private field values never sit on disk in the clear. They are sealed with HPKE (RFC 9180: X25519,
-HKDF-SHA256, AES-256-GCM) to the ledger's vault key, and each sealed file is bound to its ledger and
-record. Anyone who may issue records, AI agents included, can add to the vault, but only holders of
-the vault private key can read it. The vault private key can be kept off the ledger host
-(`vault keygen`, `init --vault-public-key`) and rotated at any time (`vault rekey`).
+The vault seals private fields, their salts and kept attachments to the ledger's vault key.
+Anyone allowed to issue records can add to it. Opening the data requires the private key.
+Each sealed file is bound to its ledger and record. Keep the private key off the host with
+`vault keygen` and `init --vault-public-key` if the host should only write records.
+
+For new ledgers, `kanhe init --vault-kem ml-kem-768` uses ML-KEM-768 and AES-256-GCM.
+The standalone CLI still defaults to X25519 HPKE (RFC 9180). A new console with long-term
+protection selected uses ML-KEM-768 for its private keys, vault and sealed backups, and
+ML-DSA-65 for root, log and witness signatures. Upgrade every reader and writer first.
+Older builds cannot open the [new storage format](spec/README.md#local-storage-formats).
+
+For a **standalone vault**, stop writes, verify a backup and finish pending approvals.
+Run the first two commands to inspect the key and validate every stored item before switching.
+
+```sh
+kanhe vault status --ledger DIR
+kanhe vault rekey --ledger DIR --vault-kem ml-kem-768 --dry-run
+kanhe vault rekey --ledger DIR --vault-kem ml-kem-768
+```
+
+Rekeying covers kept attachments and pending access request keys too. With a locally generated
+key, Kanhe reopens the new key and checks every item. With `--new-public-key` the private key
+is elsewhere, so verify a read there before retiring the old vault. A later rekey preserves
+the algorithm unless you choose another. Protect the retained `vault.old-*` as carefully as
+the original. Existing backups and copies keep their original protection.
+
+For a **console-managed vault**, [restore a sealed backup to a new directory](apps/console/README.md#upgrade-storage)
+so the key store, backup recipient and vault move together. Changing storage preserves signing
+identities. If a signing key may have been exposed, rotate it separately.
 
 ## Proof of presence
 
@@ -606,8 +630,10 @@ active people's, agent and device signing keys and presence credentials by algor
 It identifies the public keys used for new vault files, console keys and console backups.
 The same check is available in Settings and through the read-only MCP ledger status tool.
 It never unlocks a key. A remote mirror leaves the server's storage unchecked. TLS connections
-and previous backups are outside this check. Use `kanhe verify` with the witnesses you trust
-to establish coverage of an individual proof file.
+and previous backups are outside this check. Delivery and relay messages and executor secrets
+still use X25519. Use `kanhe verify` with the witnesses you trust to establish coverage of an
+individual proof file. The storage format has interoperability tests and still needs an
+independent security review.
 
 ```sh
 # A ledger begun with classical keys has exported evidence.cbor; its status advises.
@@ -1383,7 +1409,11 @@ cmake --preset clang-fuzz && cmake --build --preset clang-fuzz
 
 The Bo compiler's lowering is GCC-only and libFuzzer is Clang-only, so its fuzzer, `bo_build_fuzz`, is a GCC program that drives itself: it generates contracts from random bytes, compiles them written in English and in mixed languages (which must give the same bytes), and runs the code on generated calls (`build/gcc-asan/tests/bo_build_fuzz -max_total_time=120`).
 
-Test vectors in `testvectors/` come from implementations independent of Kanhe. `tools/testvectors/generate.py` regenerates them; `tools/testvectors/bo_vectors.py` writes the Bo compiler's from a GCC build.
+Test vectors in `testvectors/` come from implementations independent of Kanhe.
+`tools/testvectors/generate.py` generates the protocol cases and `tools/testvectors/bo_vectors.py`
+writes the Bo compiler's from a GCC build. [NIST ACVP cases](spec/README.md#18-test-vectors)
+check all three ML-DSA signature sizes in both verifiers and ML-KEM-768 public key validation
+in the storage backend. The tests run offline.
 
 `tools/ci-local.sh` runs the Linux jobs of the CI workflow in CI's container image under Podman (or Docker), with logs in `build/ci-local/`.
 
