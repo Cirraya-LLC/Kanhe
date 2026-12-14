@@ -362,7 +362,7 @@ http::Response Console::inbox_route(const http::Request& request) const {
             }
         }
     }
-    return json(200, {{"inbox", items}, {"problems", problems}});
+    return json(200, {{"time", services_.clock->now()}, {"inbox", items}, {"problems", problems}});
 }
 
 http::Response Console::inbox_open_route(const http::Request& request) const {

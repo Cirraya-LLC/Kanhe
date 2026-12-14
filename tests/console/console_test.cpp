@@ -2624,6 +2624,7 @@ TEST_CASE("approvals: sent for approval, approved by two in person, then registe
     // Alice sees it sent; Chan sees it waiting; Home counts both.
     const auto mine = json_of(w.get("/console/api/approvals", w.alice.token));
     REQUIRE(mine["sent"].size() == 1);
+    CHECK(json_of(w.get("/console/api/approvals?open=1", w.alice.token))["sent"] == mine["sent"]);
     CHECK(mine["sent"][0]["id"] == id);
     CHECK(mine["waiting"].empty());
     const auto chans = json_of(w.get("/console/api/approvals", w.chan.token));
@@ -2725,6 +2726,7 @@ TEST_CASE("approvals: sent for approval, approved by two in person, then registe
     const auto after = json_of(w.get("/console/api/approvals", w.alice.token));
     REQUIRE(after["sent"].size() == 1);
     CHECK(after["sent"][0]["state"] == "registered");
+    CHECK(json_of(w.get("/console/api/approvals?open=1", w.alice.token))["sent"].empty());
     CHECK(json_of(w.get("/console/api/home", w.alice.token))["approvals"]["sent"] == 0);
 }
 
@@ -3998,7 +4000,12 @@ TEST_CASE("a thing with rules: created, acted on, and answered by hand, each wit
     REQUIRE(view["requests"].size() == 1);
     CHECK(view["requests"][0]["kind"] == "sync");
     const std::string request = view["requests"][0]["id"].get<std::string>();
+    const auto work = answer_of(f.w.get("/console/api/automation?work=1", owner));
+    REQUIRE(work["requests"].size() == 1);
+    CHECK(work["requests"][0]["id"] == request);
+    CHECK(work["requests"][0]["instance"] == thing);
     act(f, owner, {{"action", "request.answer"}, {"request", request}, {"status", "done"}});
+    CHECK(answer_of(f.w.get("/console/api/automation?work=1", owner))["requests"].empty());
     view = answer_of(f.w.get("/console/api/instances/" + thing, owner));
     CHECK(view["instance"]["status"] == "synced");
     CHECK(view["requests"].empty());
@@ -4076,6 +4083,11 @@ TEST_CASE("a time rule that is due is shown, and called with a tap", "[console][
     auto view = answer_of(f.w.get("/console/api/instances/" + plan, owner));
     REQUIRE(view["due"].size() == 1);
     CHECK(view["due"][0]["function"] == "when.suspend");
+    const auto queue = answer_of(f.w.get("/console/api/automation?work=1", owner));
+    REQUIRE(queue["due"].size() == 1);
+    CHECK(queue["due"][0]["function"] == "when.suspend");
+    CHECK(queue["due"][0]["time"].is_number_unsigned());
+    CHECK(queue["due"][0]["time"] < queue["time"]);
     // The console's machine, which the node runs as the keeper, may make
     // that call: its delegation covers it.
     served.session.ledger().read_state([&](const kanhe::protocol::LedgerState& state) {
@@ -4270,6 +4282,7 @@ TEST_CASE("two consoles become parties with one code each way", "[console][parti
     CHECK(listed["waiting"].empty());
     // Bob's console is not listening here: the inbox says so, by party.
     const auto inbox = answer_of(fb.w.get("/console/api/inbox?refresh=1", b));
+    CHECK(inbox["time"].is_number_unsigned());
     CHECK(inbox["inbox"].empty());
     REQUIRE(inbox["problems"].size() == 1);
     CHECK(inbox["problems"][0]["peer"] == "alice");
@@ -4378,6 +4391,7 @@ TEST_CASE("documents between two consoles: asked, granted, delivered, and accept
     const std::string request = approved_id(fb.w, b, asked, fb.alice);
     CHECK(std::filesystem::exists(bob_dir / "vault" / "access" / (request + ".cbor")));
     auto bobs = answer_of(fb.w.get("/console/api/access", b));
+    CHECK(bobs["time"].is_number_unsigned());
     REQUIRE(bobs["asked_by_us"].size() == 1);
     CHECK(bobs["asked_by_us"][0]["status"] == "waiting");
     CHECK(bobs["asked_by_us"][0]["peer"] == "alice");
@@ -5465,6 +5479,17 @@ TEST_CASE("automation: an executor and an AI agent added with two taps, keys han
     CHECK_FALSE(agent.contains("config"));
 
     const auto view = answer_of(f.w.get("/console/api/automation", owner));
+    const auto work = answer_of(f.w.get("/console/api/automation?work=1", owner));
+    CHECK(work["scan"] == "complete");
+    CHECK(work["refused"].empty());
+    CHECK(work["time"].is_number_unsigned());
+    CHECK(work["requests"] == view["requests"]);
+    CHECK(work["due"] == view["due"]);
+    CHECK_FALSE(work.contains("machines"));
+    CHECK_FALSE(work.contains("people"));
+    CHECK_FALSE(work.contains("set_up"));
+    CHECK_FALSE(work.contains("contracts"));
+    CHECK(f.w.get("/console/api/automation?work=1", "khs_nobody").status == 401);
     std::vector<std::string> names;
     for (const auto& m : view["machines"]) {
         names.push_back(m["name"].get<std::string>() + ":" + m["kind"].get<std::string>());

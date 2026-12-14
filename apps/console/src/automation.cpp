@@ -69,6 +69,55 @@ std::vector<std::string> text_list(const nlohmann::json& value) {
     return out;
 }
 
+// The work list and the Automation screen must agree even when the keeper
+// scan stops at its limit or a dry run would be refused.
+nlohmann::json automation_work(const crypto::Provider& provider, const protocol::LedgerState& state,
+                               protocol::Timestamp now, bool explain) {
+    using nlohmann::json;
+    std::vector<json> requests;
+    for (const auto& [key, r] : state.requests()) {
+        if (!r.status) {
+            requests.push_back({{"id", hex_of(protocol::Id(r.id))},
+                                {"kind", r.kind},
+                                {"instance", hex_of(protocol::Id(r.instance))},
+                                {"deadline", r.deadline},
+                                {"overdue", now >= r.deadline}});
+        }
+    }
+    std::ranges::sort(requests, {},
+                      [](const json& r) { return r["deadline"].get<protocol::Timestamp>(); });
+    json out{{"time", now},
+             {"requests", std::move(requests)},
+             {"due", json::array()},
+             {"refused", json::array()},
+             {"scan", "unavailable"}};
+    node::DueOptions options;
+    options.now = now;
+    options.parallel = false;
+    if (auto work = node::find_due(provider, state, options)) {
+        out["scan"] = work->next ? "partial" : "complete";
+        for (const node::DueRule& rule : work->rules) {
+            out["due"].push_back({{"kind", "rule"},
+                                  {"instance", hex_of(rule.instance)},
+                                  {"function", rule.function},
+                                  {"time", rule.time ? json(*rule.time) : json(nullptr)}});
+        }
+        for (const node::DueExpiry& expiry : work->expiries) {
+            out["due"].push_back({{"kind", "expiry"},
+                                  {"instance", hex_of(expiry.instance)},
+                                  {"request", hex_of(expiry.request)}});
+        }
+        for (const node::DueRefusal& r : work->refused) {
+            out["refused"].push_back(
+                {{"instance", hex_of(r.instance)},
+                 {"function", r.function},
+                 {"request", r.request ? json(hex_of(*r.request)) : json(nullptr)},
+                 {"reason", explain ? json(r.reason) : json(nullptr)}});
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 http::Response Console::automation_route(const http::Request& request) const {
@@ -84,13 +133,18 @@ http::Response Console::automation_route(const http::Request& request) const {
     }
     const protocol::Timestamp now = services_.clock->now();
     if (request.path == "/console/api/automation" && request.method == "GET") {
+        // Do not assemble people, delegations or setup details for Home.
+        const bool work_only = request.query.contains("work");
+        nlohmann::json out;
         nlohmann::json machines = nlohmann::json::array();
-        nlohmann::json requests = nlohmann::json::array();
         nlohmann::json contracts = nlohmann::json::array();
         nlohmann::json people = nlohmann::json::array();
-        nlohmann::json due = nlohmann::json::array();
-        const People users = load_people(services_.directory);
+        const People users = work_only ? People{} : load_people(services_.directory);
         served->read_state([&](const protocol::LedgerState& state) {
+            out = automation_work(*services_.provider, state, now, may_change);
+            if (work_only) {
+                return;
+            }
             auto name_of_contract = [&](const protocol::Id& id) {
                 const auto* c = state.contract(id);
                 return c != nullptr && c->name ? nlohmann::json(*c->name) : nlohmann::json();
@@ -136,16 +190,6 @@ http::Response Console::automation_route(const http::Request& request) const {
                                                          : nlohmann::json()},
                      {"delegations", delegations}});
             }
-            for (const auto& [key, r] : state.requests()) {
-                if (r.status) {
-                    continue;
-                }
-                requests.push_back({{"id", hex_of(protocol::Id(r.id))},
-                                    {"kind", r.kind},
-                                    {"instance", hex_of(protocol::Id(r.instance))},
-                                    {"deadline", r.deadline},
-                                    {"overdue", now >= r.deadline}});
-            }
             for (const auto& [key, c] : state.contracts()) {
                 if (c.retired) {
                     continue;
@@ -165,23 +209,12 @@ http::Response Console::automation_route(const http::Request& request) const {
                     }
                 }
             }
-            // What the keeper (the console's machine) would do now.
-            node::DueOptions options;
-            options.now = now;
-            options.parallel = false;
-            if (auto work = node::find_due(*services_.provider, state, options)) {
-                for (const node::DueRule& rule : work->rules) {
-                    due.push_back({{"kind", "rule"},
-                                   {"instance", hex_of(rule.instance)},
-                                   {"function", rule.function}});
-                }
-                for (const node::DueExpiry& expiry : work->expiries) {
-                    due.push_back({{"kind", "expiry"},
-                                   {"instance", hex_of(expiry.instance)},
-                                   {"request", hex_of(expiry.request)}});
-                }
-            }
         });
+        out["locked"] = services_.keys == nullptr || !services_.keys->unlocked();
+        out["may_change"] = may_change;
+        if (work_only) {
+            return json(200, out);
+        }
         // Machines whose key waits here for this user, with a delegation
         // signed since (sent for approval, or granted by the console itself
         // once their registration was approved): set up once it is on the
@@ -210,19 +243,11 @@ http::Response Console::automation_route(const http::Request& request) const {
                 }
             }
         });
-        std::vector<nlohmann::json> by_deadline(requests.begin(), requests.end());
-        std::ranges::sort(by_deadline, {}, [](const nlohmann::json& r) {
-            return r["deadline"].get<protocol::Timestamp>();
-        });
-        requests = by_deadline;
-        return json(200, {{"machines", may_change ? machines : nlohmann::json::array()},
-                          {"requests", requests},
-                          {"contracts", contracts},
-                          {"people", people},
-                          {"due", due},
-                          {"set_up", may_change ? ready : nlohmann::json::array()},
-                          {"locked", services_.keys == nullptr || !services_.keys->unlocked()},
-                          {"may_change", may_change}});
+        out["machines"] = may_change ? std::move(machines) : nlohmann::json::array();
+        out["contracts"] = std::move(contracts);
+        out["people"] = std::move(people);
+        out["set_up"] = may_change ? std::move(ready) : nlohmann::json::array();
+        return json(200, out);
     }
     if (request.path == "/console/api/automation/setup" && request.method == "POST") {
         // A machine's key, once, after its two taps: encrypted with the

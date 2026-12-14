@@ -697,6 +697,10 @@ http::Response Console::approvals_route(const http::Request& request) const {
                 return owner && a != nullptr && a->is_organization();
             };
             for (const bool done : {false, true}) {
+                // Home needs the open work, never the archive of past decisions.
+                if (done && request.query.contains("open")) {
+                    break;
+                }
                 for (const auto& [id, held] : node::held_statements(ledger_dir, done)) {
                     if (done && held.ended_at < now && now - held.ended_at > node::held_history) {
                         continue;

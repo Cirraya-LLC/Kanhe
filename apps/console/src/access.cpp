@@ -797,7 +797,8 @@ http::Response Console::access_route(const http::Request& request) const {
             machine = machine_actor(state).has_value();
         });
         return json(200,
-                    {{"asked_of_us", asked_of_us},
+                    {{"time", now},
+                     {"asked_of_us", asked_of_us},
                      {"asked_by_us", asked_by_us},
                      {"granted", granted},
                      {"answered", answered},
