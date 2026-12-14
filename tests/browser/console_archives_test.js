@@ -54,22 +54,7 @@ async function tap(page) {
   for (let i = 0; i < 300 && !fs.existsSync(path.join(ledger, "console", "setup-link")); i++) {
     await new Promise((r) => setTimeout(r, 100));
   }
-  // The archive: its address for a ledger answers that ledger's latest
-  // checkpoint, which it takes from the ledger's own server here.
-  const asked = [];
-  const archive = http.createServer(async (req, res) => {
-    asked.push(req.url);
-    const found = /^\/a\/([0-9a-f]{64})\/v1\/checkpoint$/.exec(req.url);
-    if (!found) {
-      res.writeHead(404).end();
-      return;
-    }
-    const own = await fetch(`http://127.0.0.1:${port}/v1/checkpoint`);
-    res.writeHead(own.status, { "Content-Type": "application/cose" });
-    res.end(Buffer.from(await own.arrayBuffer()));
-  });
-  await new Promise((resolve) => archive.listen(0, "127.0.0.1", resolve));
-  const archiveServer = `http://127.0.0.1:${archive.address().port}`;
+  const archive = http.createServer();
 
   const browser = await chromium.launch();
   const context = await browser.newContext({ locale: "en-GB" });
@@ -117,8 +102,29 @@ async function tap(page) {
     assert.ok(plain, before);
     const ledgerId = plain[1];
     const token = decodeURIComponent(plain[3]).split("/c/")[1];
-    // Its evidence, fetched once, so that the ledger has a checkpoint.
-    assert.equal((await fetch(decodeURIComponent(plain[3]).replace("localhost", "127.0.0.1"))).status, 200);
+    // Fetch the certificate's evidence to make a checkpoint. Copy it before
+    // the console checks the archive, just as an independent archive would.
+    // Fetching it inside the archive handler can call back into the very
+    // same console worker that is waiting for the archive's reply.
+    const evidence = await fetch(decodeURIComponent(plain[3]).replace("localhost", "127.0.0.1"));
+    assert.equal(evidence.status, 200);
+    await evidence.arrayBuffer();
+    const own = await fetch(`http://127.0.0.1:${port}/v1/checkpoint`);
+    assert.equal(own.status, 200);
+    const checkpoint = Buffer.from(await own.arrayBuffer());
+    assert.ok(checkpoint.length > 0);
+    const address = `/a/${ledgerId}/v1/checkpoint`;
+    const asked = [];
+    archive.on("request", (req, res) => {
+      asked.push(req.url);
+      if (req.method !== "GET" || req.url !== address) {
+        res.writeHead(404).end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/cose" }).end(checkpoint);
+    });
+    await new Promise((resolve) => archive.listen(0, "127.0.0.1", resolve));
+    const archiveServer = `http://127.0.0.1:${archive.address().port}`;
 
     // Settings: no archive yet, and what adding one does to links.
     await a.getByRole("link", { name: "Settings" }).click();
@@ -137,10 +143,10 @@ async function tap(page) {
     await a.getByRole("button", { name: "Add the archive" }).click();
     const kept = `${archiveServer}/a/${ledgerId}`;
     await a.getByText(new RegExp(`The archive at ${kept.replace(/[.]/g, "\\.")} keeps this ledger: its latest copy has \\d+ entries`)).waitFor();
-    // (Asked when added, and again as Settings lists it.)
-    assert.ok(asked.length >= 1 && asked.every((p) => p === `/a/${ledgerId}/v1/checkpoint`), asked.join(", "));
     await a.getByRole("cell", { name: kept, exact: true }).waitFor();
     await a.getByRole("cell", { name: /^\d+ entries, as of / }).waitFor();
+    // Asked when added, and again as Settings lists it.
+    assert.ok(asked.length >= 2 && asked.every((p) => p === address), asked.join(", "));
     const listed = JSON.parse(fs.readFileSync(path.join(ledger, "trust", "archives.json"), "utf8"));
     assert.deepEqual(listed.archives.map((x) => x.url), [kept]);
     assert.match(JSON.parse(run("kanhe-console", "settings", "show", "--json")).archives[0].url, new RegExp(`/a/${ledgerId}$`));
