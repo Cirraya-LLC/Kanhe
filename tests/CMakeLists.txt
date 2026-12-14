@@ -343,6 +343,12 @@ add_test(NAME ranges_end_to_end
 add_test(NAME verifier_python_end_to_end
     COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/verifiers/python_verifier.sh $<TARGET_FILE:kanhe>)
 set_tests_properties(verifier_python_end_to_end PROPERTIES SKIP_RETURN_CODE 77)
+# Cross-read the local storage formats with Python's cryptography APIs.
+add_test(NAME storage_interop
+    COMMAND bash -c [=[exec "${KANHE_PYTHON:-python3}" -B "$@"]=] _
+        ${CMAKE_CURRENT_SOURCE_DIR}/crypto/storage_interop.py
+        $<TARGET_FILE:kanhe> $<TARGET_FILE:kanhe-console>)
+set_tests_properties(storage_interop PROPERTIES SKIP_RETURN_CODE 77 LABELS apps)
 # The conformance suite (testvectors/evidence-v1.json), made apart from both
 # verifiers, through the command line; the Python verifier runs it too.
 if(Python3_Interpreter_FOUND)

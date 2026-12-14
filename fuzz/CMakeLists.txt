@@ -136,6 +136,8 @@ if(TARGET kanhe_node)
     kanhe_add_fuzzer(exchange_file_fuzz kanhe::core)
     # Invitation codes between organizations (khp_...).
     kanhe_add_fuzzer(invitation_fuzz kanhe::client)
+    # Storage recipients and sealed request keys from a console or backup.
+    kanhe_add_fuzzer(storage_keys_fuzz kanhe::client kanhe::crypto_openssl)
     # A peer's condition checked against a record's private data.
     kanhe_add_fuzzer(claim_check_fuzz kanhe::client)
     # A public witness's registrations and cosign requests, from anyone.
@@ -167,6 +169,10 @@ endif()
 add_executable(make_seeds make_seeds.cpp)
 target_link_libraries(make_seeds PRIVATE kanhe::ledger kanhe::crypto_openssl kanhe::verifier
     nlohmann_json::nlohmann_json OpenSSL::Crypto)
+if(TARGET storage_keys_fuzz)
+    target_link_libraries(make_seeds PRIVATE kanhe::client)
+    target_compile_definitions(make_seeds PRIVATE KANHE_HAVE_CLIENT=1)
+endif()
 # The test time-stamp authority (tests/support).
 target_include_directories(make_seeds PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 if(TARGET kanhe_bo_front)

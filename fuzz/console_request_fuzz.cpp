@@ -6,7 +6,7 @@
 // Every answer carries the console's CSP; a request is answered with 200
 // only for one of the console's own names, and one that changes something
 // only from the console's own page. The bearer token reader accepts only
-// "khs_" and 43 base64url characters, and the recovery code reader only 26
+// "khs_" and 43 base64url characters, and the recovery code reader only 26 or 52
 // base32 letters and digits (with any dashes and spaces), in upper case.
 
 #include <algorithm>
@@ -65,7 +65,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         require(token->size() == 47 && token->starts_with("khs_"));
     }
     if (const auto code = console::canonical_recovery_code(input)) {
-        require(code->size() == 26 && std::ranges::all_of(*code, [](char c) {
+        require((code->size() == 26 || code->size() == 52) &&
+                std::ranges::all_of(*code, [](char c) {
                     return (c >= 'A' && c <= 'Z') || (c >= '2' && c <= '7');
                 }));
         require(console::canonical_recovery_code(*code) == code);

@@ -47,6 +47,9 @@
 #include <kanhe/bo/vocab.hpp>
 #endif
 #include <kanhe/core/bytes.hpp>
+#if defined(KANHE_HAVE_CLIENT)
+#include <kanhe/client/access.hpp>
+#endif
 #include <kanhe/core/cbor.hpp>
 #include <kanhe/core/cose.hpp>
 #include <kanhe/core/merkle.hpp>
@@ -482,6 +485,36 @@ void record_file_seeds(const Seeds& seeds) {
          {cbor::Value::integer(4), cbor::Value::bytes(Bytes(21, 9))}});
     const Bytes file = must(cbor::encode(sealed), "encode");
     seeds.write("record_files_fuzz", "sealed", file);
+    using cbor::Value;
+    const auto pq = Value::map({{Value::integer(1), Value::integer(2)},
+                                {Value::integer(2), Value::text("ML-KEM-768/AES-256-GCM")},
+                                {Value::integer(3), Value::bytes(Bytes(1100, 7))},
+                                {Value::integer(4), Value::bytes(Bytes(21, 9))}});
+    seeds.write("record_files_fuzz", "ml-kem", must(cbor::encode(pq), "encode"));
+    for (const bool ml : {false, true}) {
+        using crypto::openssl::StorageKem;
+        const auto key = must(
+            crypto::openssl::StorageKey::generate(ml ? StorageKem::ml_kem_768 : StorageKem::x25519),
+            "generating a disposable storage key");
+        const auto der = must(key.to_pkcs8(), "encoding the disposable key");
+        seeds.write("storage_keys_fuzz", ml ? "pkcs8-ml" : "pkcs8-old", der.view());
+#if defined(KANHE_HAVE_CLIENT)
+        const auto request = must(protocol::Id::from_bytes(Bytes(32, 3)), "request id");
+        const auto delivery = must(crypto::openssl::HpkeKey::generate(), "request key");
+        const auto wrapped = client::seal_request_key(key.public_key(), request, delivery);
+        const auto input = Value::array({Value::bytes(der.view()), Value::bytes(wrapped)});
+        seeds.write("storage_keys_fuzz", ml ? "request-ml" : "request-old",
+                    must(cbor::encode(input), "encode"));
+#endif
+        const auto pub = key.public_key();
+        const auto descriptor =
+            Value::map({{Value::integer(1), ml ? Value::text("ML-KEM-768") : Value::integer(32)},
+                        {Value::integer(2), Value::bytes(pub)}});
+        seeds.write("storage_keys_fuzz", ml ? "vault-ml" : "vault-old",
+                    must(cbor::encode(descriptor), "encode"));
+        seeds.write("storage_keys_fuzz", ml ? "node-ml" : "node-old",
+                    (ml ? "ML-KEM-768:" : "") + to_base64url(pub) + "\n");
+    }
     seeds.write(
         "record_files_fuzz", "list",
         must(cbor::encode(cbor::Value::array(
@@ -627,19 +660,22 @@ void text_seeds(const Seeds& seeds) {
     seeds.write("sealed_backup_fuzz", "slot", "console/slots/passkey-AbC_9-x.p8");
     seeds.write("sealed_backup_fuzz", "kept", "vault/files/" + id + "/12.cbor");
     seeds.write("sealed_backup_fuzz", "escape", "console/keys/../../etc.sealed");
-    // A sealed backup's shape, its fields empty.
-    seeds.write(
-        "sealed_backup_fuzz", "sealed",
-        kanhe::cbor::encode(
-            kanhe::cbor::Value::map(
-                {{kanhe::cbor::Value::integer(1), kanhe::cbor::Value::text("kanhe-sealed-backup")},
-                 {kanhe::cbor::Value::integer(2), kanhe::cbor::Value::integer(1)},
-                 {kanhe::cbor::Value::integer(3), kanhe::cbor::Value::bytes(Bytes(32, 7))},
-                 {kanhe::cbor::Value::integer(4), kanhe::cbor::Value::unsigned_integer(1)},
-                 {kanhe::cbor::Value::integer(5), kanhe::cbor::Value::bytes(Bytes(8, 1))},
-                 {kanhe::cbor::Value::integer(6), kanhe::cbor::Value::bytes(Bytes(32, 2))},
-                 {kanhe::cbor::Value::integer(7), kanhe::cbor::Value::bytes(Bytes(48, 3))}}))
-            .value());
+    // Both sealed backup versions with dummy recovery slots.
+    for (const bool ml : {false, true}) {
+        using cbor::Value;
+        const auto header =
+            Value::map({{Value::integer(1), Value::text("kanhe-sealed-backup")},
+                        {Value::integer(2), Value::integer(ml ? 2 : 1)},
+                        {Value::integer(3), Value::bytes(Bytes(32, 7))},
+                        {Value::integer(4), Value::unsigned_integer(1)},
+                        {Value::integer(5), Value::bytes(Bytes(8, 1))},
+                        {Value::integer(6), Value::bytes(Bytes(ml ? 1100U : 32U, 2))},
+                        {Value::integer(7), Value::bytes(Bytes(48, 3))}});
+        seeds.write("sealed_backup_fuzz", ml ? "ml-kem" : "sealed",
+                    must(cbor::encode(header), "encode"));
+    }
+    seeds.write("console_request_fuzz", "recovery-legacy", std::string(26, 'A'));
+    seeds.write("console_request_fuzz", "recovery-ml", std::string(52, 'B'));
     seeds.write("console_request_fuzz", "page",
                 "GET /console/ HTTP/1.1\r\nHost: localhost:7470\r\n\r\n");
     seeds.write("console_request_fuzz", "session",
