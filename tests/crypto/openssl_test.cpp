@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Cirraya
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 
@@ -307,6 +308,73 @@ TEST_CASE("encrypted keys decode through OpenSSL's generic decoder", "[crypto][o
     OPENSSL_free(plain);
     REQUIRE(reloaded);
     CHECK(reloaded->public_key() == key->public_key());
+}
+
+TEST_CASE("ML-KEM storage authenticates the purpose, identity, nonce and object",
+          "[crypto][openssl][storage]") {
+    using namespace crypto::openssl;
+    auto key = StorageKey::generate(StorageKem::ml_kem_768);
+    REQUIRE(key);
+    REQUIRE(key->public_key().size() == ml_kem_public_size);
+    CHECK(key->kem() == StorageKem::ml_kem_768);
+    REQUIRE(storage_recipient(key->public_key()) == StorageKem::ml_kem_768);
+    CHECK_FALSE(storage_recipient(key->public_key().first(ml_kem_public_size - 1)));
+    CHECK_FALSE(storage_recipient(Bytes(ml_kem_public_size, 0xff)));
+    CHECK_FALSE(hpke_seal(key->public_key(), {}, {}, {}));
+    const auto other = StorageKey::generate(StorageKem::ml_kem_768);
+    REQUIRE(other);
+
+    const auto info = as_bytes("ab");
+    const auto aad = as_bytes("c");
+    for (const auto& message : {Bytes{}, Bytes{0, 1, 0xff}, Bytes(65536, 7)}) {
+        const auto sealed = seal_storage(key->public_key(), info, aad, message);
+        REQUIRE(sealed);
+        CHECK(sealed->encapsulated_key.size() == ml_kem_ciphertext_size + storage_nonce_size);
+        CHECK(sealed->ciphertext.size() == message.size() + storage_tag_size);
+        const auto again = seal_storage(key->public_key(), info, aad, message);
+        REQUIRE(again);
+        CHECK(again->encapsulated_key != sealed->encapsulated_key);
+        const auto opened = key->open(*sealed, info, aad);
+        REQUIRE(opened);
+        CHECK(std::ranges::equal(opened->view(), message));
+        CHECK_FALSE(other->open(*sealed, info, aad));
+        CHECK_FALSE(key->open(*sealed, as_bytes("a"), as_bytes("bc")));
+        CHECK_FALSE(key->open(*sealed, info, as_bytes("d")));
+        for (const auto index : {std::size_t{0}, ml_kem_ciphertext_size}) {
+            auto altered = *sealed;
+            altered.encapsulated_key[index] ^= 1;
+            CHECK_FALSE(key->open(altered, info, aad));
+        }
+        auto altered = *sealed;
+        altered.ciphertext.front() ^= 1;
+        CHECK_FALSE(key->open(altered, info, aad));
+        altered = *sealed;
+        altered.ciphertext.pop_back();
+        CHECK_FALSE(key->open(altered, info, aad));
+        altered = *sealed;
+        altered.encapsulated_key.resize(hpke_public_key_size);
+        CHECK_FALSE(key->open(altered, info, aad));
+    }
+
+    const auto plain = key->to_pkcs8();
+    REQUIRE(plain);
+    const auto from_plain = StorageKey::from_pkcs8(plain->view());
+    REQUIRE(from_plain);
+    CHECK(std::ranges::equal(from_plain->public_key(), key->public_key()));
+    CHECK_FALSE(HpkeKey::from_pkcs8(plain->view()));
+    const auto encrypted = key->to_encrypted_pkcs8("test passphrase");
+    REQUIRE(encrypted);
+    const auto restored = StorageKey::from_encrypted_pkcs8(*encrypted, "test passphrase");
+    REQUIRE(restored);
+    CHECK(std::ranges::equal(restored->public_key(), key->public_key()));
+    CHECK_FALSE(StorageKey::from_encrypted_pkcs8(*encrypted, "incorrect"));
+
+    const auto legacy = HpkeKey::generate();
+    REQUIRE(legacy);
+    const auto old = seal_storage(legacy->public_key(), info, aad, as_bytes("legacy"));
+    REQUIRE(old);
+    REQUIRE(legacy->open(*old, info, aad));
+    CHECK_FALSE(key->open(*old, info, aad));
 }
 
 TEST_CASE("HPKE seals to a public key and opens only with its private key",

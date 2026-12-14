@@ -159,29 +159,44 @@ struct HpkeSealed {
 [[nodiscard]] Result<HpkeSealed> hpke_seal(ByteView recipient, ByteView info, ByteView aad,
                                            ByteView plaintext);
 
-/// An X25519 private key for HPKE. Stored as PKCS #8, like signing keys.
-class HpkeKey {
+/// Local storage keys are separate from the fixed X25519 keys in peer messages.
+/// ML-KEM-768 encapsulates a fresh AES-256-GCM key for each stored object
+/// (NIST SP 800-227, section 5.2.1). No draft HPKE suite identifier is used.
+enum class StorageKem : std::uint8_t { x25519, ml_kem_768 };
+
+inline constexpr std::size_t ml_kem_public_size = 1184;
+inline constexpr std::size_t ml_kem_ciphertext_size = 1088;
+inline constexpr std::size_t storage_nonce_size = 12;
+inline constexpr std::size_t storage_tag_size = 16;
+
+[[nodiscard]] std::string_view storage_name(StorageKem kem) noexcept;
+/// Identify and validate a public key whose type the file format permits.
+[[nodiscard]] Result<StorageKem> storage_recipient(ByteView public_key);
+
+/// Seal to a local storage key. X25519 uses the original HPKE encoding.
+/// With ML-KEM, encapsulated_key holds the KEM ciphertext followed by the
+/// nonce. ciphertext includes the authentication tag. Both formats bind
+/// the purpose (info) and the object's identity (aad).
+[[nodiscard]] Result<HpkeSealed> seal_storage(ByteView recipient, ByteView info, ByteView aad,
+                                              ByteView plaintext);
+
+class StorageKey {
 public:
-    [[nodiscard]] static Result<HpkeKey> generate();
-    /// Loads an X25519 PKCS #8 PrivateKeyInfo (DER).
-    [[nodiscard]] static Result<HpkeKey> from_pkcs8(ByteView der);
-    /// Loads a passphrase-protected X25519 PKCS #8 key. Fails with
-    /// `Errc::verification_failed` if the passphrase is wrong.
-    [[nodiscard]] static Result<HpkeKey> from_encrypted_pkcs8(ByteView der,
-                                                              std::string_view passphrase);
+    [[nodiscard]] static Result<StorageKey> generate(StorageKem kem);
+    [[nodiscard]] static Result<StorageKey> from_pkcs8(ByteView der);
+    [[nodiscard]] static Result<StorageKey> from_encrypted_pkcs8(ByteView der,
+                                                                 std::string_view passphrase);
 
-    HpkeKey(HpkeKey&&) noexcept;
-    HpkeKey& operator=(HpkeKey&&) noexcept;
-    HpkeKey(const HpkeKey&) = delete;
-    HpkeKey& operator=(const HpkeKey&) = delete;
-    ~HpkeKey();
+    StorageKey(StorageKey&&) noexcept;
+    StorageKey& operator=(StorageKey&&) noexcept;
+    StorageKey(const StorageKey&) = delete;
+    StorageKey& operator=(const StorageKey&) = delete;
+    virtual ~StorageKey();
 
-    /// The 32-byte X25519 public key; empty if moved from.
+    [[nodiscard]] StorageKem kem() const noexcept;
+    /// Empty after a move.
     [[nodiscard]] ByteView public_key() const noexcept;
-
-    /// Decrypts data sealed to this key. Fails with
-    /// `Errc::verification_failed` if it was sealed to another key, or if the
-    /// ciphertext, `info`, or `aad` differ from what was sealed.
+    /// The key determines the only algorithm tried on decryption.
     [[nodiscard]] Result<SecureBytes> open(const HpkeSealed& sealed, ByteView info,
                                            ByteView aad) const;
 
@@ -191,8 +206,21 @@ public:
 
 private:
     struct Impl;
-    explicit HpkeKey(std::unique_ptr<Impl> impl) noexcept;
+    explicit StorageKey(std::unique_ptr<Impl> impl) noexcept;
     std::unique_ptr<Impl> impl_;
+};
+
+/// A recipient on the existing HPKE wire protocols can only be X25519.
+class HpkeKey final : public StorageKey {
+public:
+    [[nodiscard]] static Result<HpkeKey> generate();
+    [[nodiscard]] static Result<HpkeKey> from_pkcs8(ByteView der);
+    [[nodiscard]] static Result<HpkeKey> from_encrypted_pkcs8(ByteView der,
+                                                              std::string_view passphrase);
+    [[nodiscard]] static Result<HpkeKey> require_x25519(StorageKey key);
+
+private:
+    explicit HpkeKey(StorageKey key) noexcept;
 };
 
 } // namespace kanhe::crypto::openssl

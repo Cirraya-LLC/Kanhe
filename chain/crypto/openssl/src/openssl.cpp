@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -765,41 +766,241 @@ Result<HpkeSealed> hpke_seal(ByteView recipient, ByteView info, ByteView aad, By
     return sealed;
 }
 
-struct HpkeKey::Impl {
+namespace {
+
+// The local ML-KEM envelope follows SP 800-227 section 5.2.1. Use the
+// 256-bit secret once, for one AES-GCM operation. OpenSSL performs both
+// primitives and checks the tag before the caller receives any plaintext.
+using CipherCtxPtr = std::unique_ptr<EVP_CIPHER_CTX, Deleter<&EVP_CIPHER_CTX_free>>;
+
+struct ContentKey {
+    std::array<std::uint8_t, 32> bytes{};
+    ContentKey() = default;
+    ContentKey(const ContentKey&) = delete;
+    ContentKey& operator=(const ContentKey&) = delete;
+    ~ContentKey() { secure_wipe(bytes); }
+};
+
+Result<PkeyPtr> ml_kem_recipient(ByteView public_key) {
+    if (public_key.size() != ml_kem_public_size) {
+        return fail(Errc::invalid_argument, "an ML-KEM-768 public key is 1184 bytes");
+    }
+    PkeyPtr key(EVP_PKEY_new_raw_public_key_ex(nullptr, "ML-KEM-768", nullptr, public_key.data(),
+                                               public_key.size()));
+    PkeyCtxPtr check(key ? EVP_PKEY_CTX_new_from_pkey(nullptr, key.get(), nullptr) : nullptr);
+    if (!check || EVP_PKEY_public_check(check.get()) != 1) {
+        return openssl_fail(Errc::invalid_argument, "invalid ML-KEM-768 public key");
+    }
+    return key;
+}
+
+Result<Bytes> storage_public(EVP_PKEY* key) {
+    if (EVP_PKEY_is_a(key, "ML-KEM-768") != 1) {
+        return x25519_public_key(key);
+    }
+    Bytes public_key(ml_kem_public_size);
+    std::size_t length = public_key.size();
+    if (EVP_PKEY_get_raw_public_key(key, public_key.data(), &length) != 1 ||
+        length != public_key.size()) {
+        return openssl_fail(Errc::crypto_failure, "could not export the ML-KEM-768 public key");
+    }
+    return public_key;
+}
+
+// Authenticate a fixed domain, the KEM ciphertext and nonce, a length-prefixed
+// purpose and the object identity. An identical byte sequence split between
+// purpose and identity in two different ways must never authenticate.
+Result<CipherCtxPtr> storage_cipher(const ContentKey& secret, bool encrypt, ByteView enc,
+                                    ByteView info, ByteView aad) {
+    constexpr auto limit = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    if (info.size() > limit || aad.size() > limit ||
+        enc.size() != ml_kem_ciphertext_size + storage_nonce_size) {
+        return fail(Errc::invalid_argument, "invalid storage encryption parameters");
+    }
+    CipherCtxPtr ctx(EVP_CIPHER_CTX_new());
+    if (!ctx ||
+        EVP_CipherInit_ex2(ctx.get(), EVP_aes_256_gcm(), secret.bytes.data(),
+                           enc.last(storage_nonce_size).data(), encrypt ? 1 : 0, nullptr) != 1) {
+        return openssl_fail(Errc::crypto_failure, "cannot initialize storage encryption");
+    }
+    const auto bind = [&](ByteView bytes) {
+        int written = 0;
+        return EVP_CipherUpdate(ctx.get(), nullptr, &written, data_or_empty(bytes),
+                                static_cast<int>(bytes.size())) == 1;
+    };
+    const std::array length{static_cast<std::uint8_t>(info.size() >> 24U),
+                            static_cast<std::uint8_t>(info.size() >> 16U),
+                            static_cast<std::uint8_t>(info.size() >> 8U),
+                            static_cast<std::uint8_t>(info.size())};
+    if (!bind(as_bytes("Kanhe storage v2 ML-KEM-768 AES-256-GCM")) || !bind(enc) || !bind(length) ||
+        !bind(info) || !bind(aad)) {
+        return openssl_fail(Errc::crypto_failure, "cannot authenticate storage context");
+    }
+    return ctx;
+}
+
+Result<SecureBytes> open_ml_kem(EVP_PKEY* key, const HpkeSealed& sealed, ByteView info,
+                                ByteView aad) {
+    const ByteView enc = sealed.encapsulated_key;
+    const ByteView ct = sealed.ciphertext;
+    constexpr std::string_view error = "decryption failed: wrong key, or the data was altered";
+    if (enc.size() != ml_kem_ciphertext_size + storage_nonce_size || ct.size() < storage_tag_size ||
+        ct.size() - storage_tag_size > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        return fail(Errc::verification_failed, error);
+    }
+    PkeyCtxPtr kem(EVP_PKEY_CTX_new_from_pkey(nullptr, key, nullptr));
+    ContentKey secret;
+    std::size_t size = secret.bytes.size();
+    if (!kem || EVP_PKEY_decapsulate_init(kem.get(), nullptr) != 1 ||
+        EVP_PKEY_decapsulate(kem.get(), secret.bytes.data(), &size, enc.data(),
+                             ml_kem_ciphertext_size) != 1 ||
+        size != secret.bytes.size()) {
+        return openssl_fail(Errc::verification_failed, error);
+    }
+    auto ctx = storage_cipher(secret, false, enc, info, aad);
+    if (!ctx) {
+        return std::unexpected(ctx.error());
+    }
+    const auto length = static_cast<int>(ct.size() - storage_tag_size);
+    std::array<std::uint8_t, storage_tag_size> tag{};
+    std::ranges::copy(ct.last(tag.size()), tag.begin());
+    Bytes plain(ct.size());
+    int written = 0;
+    int final_size = 0;
+    if (EVP_CIPHER_CTX_ctrl(ctx->get(), EVP_CTRL_AEAD_SET_TAG, static_cast<int>(tag.size()),
+                            tag.data()) != 1 ||
+        EVP_DecryptUpdate(ctx->get(), plain.data(), &written, ct.data(), length) != 1 ||
+        written != length ||
+        EVP_DecryptFinal_ex(ctx->get(), plain.data() + written, &final_size) != 1 ||
+        final_size != 0) {
+        secure_wipe(plain);
+        return openssl_fail(Errc::verification_failed, error);
+    }
+    plain.resize(static_cast<std::size_t>(written));
+    return SecureBytes(std::move(plain));
+}
+
+} // namespace
+
+std::string_view storage_name(StorageKem kem) noexcept {
+    switch (kem) {
+    case StorageKem::x25519:
+        return "X25519";
+    case StorageKem::ml_kem_768:
+        return "ML-KEM-768";
+    }
+    return "unknown";
+}
+
+Result<StorageKem> storage_recipient(ByteView public_key) {
+    if (public_key.size() == hpke_public_key_size) {
+        if (std::ranges::all_of(public_key, [](std::uint8_t byte) { return byte == 0; })) {
+            return fail(Errc::invalid_argument, "invalid X25519 recipient");
+        }
+        return StorageKem::x25519;
+    }
+    auto checked = ml_kem_recipient(public_key);
+    if (!checked) {
+        return std::unexpected(checked.error());
+    }
+    return StorageKem::ml_kem_768;
+}
+
+Result<HpkeSealed> seal_storage(ByteView recipient, ByteView info, ByteView aad,
+                                ByteView plaintext) {
+    if (recipient.size() == hpke_public_key_size) {
+        return hpke_seal(recipient, info, aad, plaintext);
+    }
+    if (plaintext.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        return fail(Errc::limit_exceeded, "storage plaintext is too large");
+    }
+    auto key = ml_kem_recipient(recipient);
+    if (!key) {
+        return std::unexpected(key.error());
+    }
+    PkeyCtxPtr kem(EVP_PKEY_CTX_new_from_pkey(nullptr, key->get(), nullptr));
+    ContentKey secret;
+    std::size_t secret_size = secret.bytes.size();
+    HpkeSealed sealed;
+    auto& enc = sealed.encapsulated_key;
+    enc.resize(ml_kem_ciphertext_size + storage_nonce_size);
+    std::size_t enc_size = ml_kem_ciphertext_size;
+    if (!kem || EVP_PKEY_encapsulate_init(kem.get(), nullptr) != 1 ||
+        EVP_PKEY_encapsulate(kem.get(), enc.data(), &enc_size, secret.bytes.data(), &secret_size) !=
+            1 ||
+        enc_size != ml_kem_ciphertext_size || secret_size != secret.bytes.size()) {
+        return openssl_fail(Errc::crypto_failure, "ML-KEM-768 encapsulation failed");
+    }
+    if (auto random = random_bytes(std::span(enc).last(storage_nonce_size)); !random) {
+        return std::unexpected(random.error());
+    }
+    auto ctx = storage_cipher(secret, true, enc, info, aad);
+    if (!ctx) {
+        return std::unexpected(ctx.error());
+    }
+    auto& out = sealed.ciphertext;
+    out.resize(plaintext.size() + storage_tag_size);
+    int written = 0;
+    int final_size = 0;
+    const int length = static_cast<int>(plaintext.size());
+    if (EVP_EncryptUpdate(ctx->get(), out.data(), &written, data_or_empty(plaintext), length) !=
+            1 ||
+        written != length ||
+        EVP_EncryptFinal_ex(ctx->get(), out.data() + written, &final_size) != 1 ||
+        final_size != 0 ||
+        EVP_CIPHER_CTX_ctrl(ctx->get(), EVP_CTRL_AEAD_GET_TAG, static_cast<int>(storage_tag_size),
+                            out.data() + written) != 1) {
+        return openssl_fail(Errc::crypto_failure, "storage encryption failed");
+    }
+    return sealed;
+}
+
+struct StorageKey::Impl {
     PkeyPtr pkey;
     Bytes public_key;
 };
 
-HpkeKey::HpkeKey(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
-HpkeKey::HpkeKey(HpkeKey&&) noexcept = default;
-HpkeKey& HpkeKey::operator=(HpkeKey&&) noexcept = default;
-HpkeKey::~HpkeKey() = default;
+StorageKey::StorageKey(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
+StorageKey::StorageKey(StorageKey&&) noexcept = default;
+StorageKey& StorageKey::operator=(StorageKey&&) noexcept = default;
+StorageKey::~StorageKey() = default;
 
-Result<HpkeKey> HpkeKey::generate() {
-    PkeyPtr pkey(EVP_PKEY_Q_keygen(nullptr, nullptr, "X25519"));
-    if (!pkey) {
-        return openssl_fail(Errc::crypto_failure, "X25519 key generation failed");
+Result<StorageKey> StorageKey::generate(StorageKem kem) {
+    if (kem != StorageKem::x25519 && kem != StorageKem::ml_kem_768) {
+        return fail(Errc::unsupported, "unknown storage algorithm");
     }
-    auto public_key = x25519_public_key(pkey.get());
+    PkeyCtxPtr ctx(EVP_PKEY_CTX_new_from_name(nullptr, storage_name(kem).data(), nullptr));
+    EVP_PKEY* raw = nullptr;
+    if (!ctx || EVP_PKEY_keygen_init(ctx.get()) != 1 || EVP_PKEY_generate(ctx.get(), &raw) != 1) {
+        return openssl_fail(Errc::crypto_failure, "storage key generation failed");
+    }
+    PkeyPtr pkey(raw);
+    auto public_key = storage_public(pkey.get());
     if (!public_key) {
         return std::unexpected(public_key.error());
     }
-    return HpkeKey(std::make_unique<Impl>(Impl{std::move(pkey), std::move(*public_key)}));
+    return StorageKey(std::make_unique<Impl>(Impl{std::move(pkey), std::move(*public_key)}));
 }
 
-Result<HpkeKey> HpkeKey::from_pkcs8(ByteView der) {
+Result<StorageKey> StorageKey::from_pkcs8(ByteView der) {
     auto pkey = decode_private_key_info(der);
     if (!pkey) {
         return std::unexpected(pkey.error());
     }
-    auto public_key = x25519_public_key(pkey->get());
+    if (EVP_PKEY_is_a(pkey->get(), "ML-KEM-768") == 1) {
+        PkeyCtxPtr check(EVP_PKEY_CTX_new_from_pkey(nullptr, pkey->get(), nullptr));
+        if (!check || EVP_PKEY_pairwise_check(check.get()) != 1) {
+            return openssl_fail(Errc::invalid_argument, "inconsistent ML-KEM-768 key pair");
+        }
+    }
+    auto public_key = storage_public(pkey->get());
     if (!public_key) {
         return std::unexpected(public_key.error());
     }
-    return HpkeKey(std::make_unique<Impl>(Impl{std::move(*pkey), std::move(*public_key)}));
+    return StorageKey(std::make_unique<Impl>(Impl{std::move(*pkey), std::move(*public_key)}));
 }
 
-Result<HpkeKey> HpkeKey::from_encrypted_pkcs8(ByteView der, std::string_view passphrase) {
+Result<StorageKey> StorageKey::from_encrypted_pkcs8(ByteView der, std::string_view passphrase) {
     const auto plain = decrypt_pkcs8(der, passphrase);
     if (!plain) {
         return std::unexpected(plain.error());
@@ -807,13 +1008,20 @@ Result<HpkeKey> HpkeKey::from_encrypted_pkcs8(ByteView der, std::string_view pas
     return from_pkcs8(plain->view());
 }
 
-ByteView HpkeKey::public_key() const noexcept {
+StorageKem StorageKey::kem() const noexcept {
+    return public_key().size() == ml_kem_public_size ? StorageKem::ml_kem_768 : StorageKem::x25519;
+}
+
+ByteView StorageKey::public_key() const noexcept {
     return impl_ ? ByteView(impl_->public_key) : ByteView{};
 }
 
-Result<SecureBytes> HpkeKey::open(const HpkeSealed& sealed, ByteView info, ByteView aad) const {
+Result<SecureBytes> StorageKey::open(const HpkeSealed& sealed, ByteView info, ByteView aad) const {
     if (!impl_) {
         return fail(Errc::invalid_argument, "key has been moved from");
+    }
+    if (kem() == StorageKem::ml_kem_768) {
+        return open_ml_kem(impl_->pkey.get(), sealed, info, aad);
     }
     HpkeCtxPtr ctx(OSSL_HPKE_CTX_new(OSSL_HPKE_MODE_BASE, openssl_suite, OSSL_HPKE_ROLE_RECEIVER,
                                      nullptr, nullptr));
@@ -838,18 +1046,39 @@ Result<SecureBytes> HpkeKey::open(const HpkeSealed& sealed, ByteView info, ByteV
     return SecureBytes(std::move(plain));
 }
 
-Result<SecureBytes> HpkeKey::to_pkcs8() const {
+Result<SecureBytes> StorageKey::to_pkcs8() const {
     if (!impl_) {
         return fail(Errc::invalid_argument, "key has been moved from");
     }
     return encode_pkcs8(impl_->pkey.get());
 }
 
-Result<Bytes> HpkeKey::to_encrypted_pkcs8(std::string_view passphrase) const {
+Result<Bytes> StorageKey::to_encrypted_pkcs8(std::string_view passphrase) const {
     if (!impl_) {
         return fail(Errc::invalid_argument, "key has been moved from");
     }
     return encrypt_pkcs8(impl_->pkey.get(), passphrase);
+}
+
+HpkeKey::HpkeKey(StorageKey key) noexcept : StorageKey(std::move(key)) {}
+
+Result<HpkeKey> HpkeKey::require_x25519(StorageKey key) {
+    if (key.public_key().size() != hpke_public_key_size) {
+        return fail(Errc::unsupported, "an HPKE key must be an X25519 key");
+    }
+    return HpkeKey(std::move(key));
+}
+
+Result<HpkeKey> HpkeKey::generate() {
+    return StorageKey::generate(StorageKem::x25519).and_then(require_x25519);
+}
+
+Result<HpkeKey> HpkeKey::from_pkcs8(ByteView der) {
+    return StorageKey::from_pkcs8(der).and_then(require_x25519);
+}
+
+Result<HpkeKey> HpkeKey::from_encrypted_pkcs8(ByteView der, std::string_view passphrase) {
+    return StorageKey::from_encrypted_pkcs8(der, passphrase).and_then(require_x25519);
 }
 
 } // namespace kanhe::crypto::openssl
