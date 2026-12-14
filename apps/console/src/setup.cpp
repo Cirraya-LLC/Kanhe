@@ -170,14 +170,16 @@ FirstRun make_first_run(const SetUp& request, KeyStore& keys, ledger::Entropy& e
     auto root = crypto::openssl::KeyPair::generate(ledger_keys);
     auto log = crypto::openssl::KeyPair::generate(ledger_keys);
     auto owner = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
-    auto vault = crypto::openssl::HpkeKey::generate();
+    const auto storage = request.long_term ? crypto::openssl::StorageKem::ml_kem_768
+                                           : crypto::openssl::StorageKem::x25519;
+    auto vault = crypto::openssl::StorageKey::generate(storage);
     auto machine = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
     auto witness = crypto::openssl::KeyPair::generate(ledger_keys);
     if (!root || !log || !owner || !vault || !machine || !witness) {
         throw std::runtime_error("making the ledger's keys failed");
     }
     FirstRun out;
-    out.recovery_code = keys.initialize(entropy);
+    out.recovery_code = keys.initialize(entropy, storage);
     if (request.passphrase) {
         keys.add_slot({SlotKind::passphrase, {}}, *request.passphrase);
     }

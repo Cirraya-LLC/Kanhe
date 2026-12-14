@@ -38,6 +38,7 @@
 #include <kanhe/console/sessions.hpp>
 #include <kanhe/console/settings.hpp>
 #include <kanhe/console/setup.hpp>
+#include <kanhe/console/storage.hpp>
 #include <kanhe/console/users.hpp>
 #include <kanhe/core/protocol/exchange.hpp>
 #include <kanhe/core/protocol/keys.hpp>
@@ -1106,7 +1107,9 @@ int cmd_console_key_init(const Args& args) {
         args.get("unlock-file") ? std::optional(unlock_secret(*args.get("unlock-file")))
                                 : std::nullopt;
     ledger::SystemEntropy entropy;
-    const std::string code = store.initialize(entropy);
+    const auto storage = args.has("post-quantum") ? crypto::openssl::StorageKem::ml_kem_768
+                                                  : crypto::openssl::StorageKem::x25519;
+    const std::string code = store.initialize(entropy, storage);
     if (unlock) {
         store.add_slot({console::SlotKind::passphrase, {}}, *unlock);
     }
@@ -1115,7 +1118,9 @@ int cmd_console_key_init(const Args& args) {
         for (const auto& slot : store.slots()) {
             slots.push_back(slot_json(slot));
         }
-        print_json({{"recovery_code", code}, {"slots", slots}});
+        print_json({{"recovery_code", code},
+                    {"storage", crypto::openssl::storage_name(storage)},
+                    {"slots", slots}});
         return exit_ok;
     }
     std::println("The console's recovery code (shown once: write it down and keep it safe):");
@@ -1164,6 +1169,7 @@ int cmd_console_setup(const Args& args) {
                     {"owner", id_json(run.owner)},
                     {"user", args.need("name")},
                     {"long_term", args.has("long-term")},
+                    {"storage", args.has("long-term") ? "ML-KEM-768" : "X25519"},
                     {"recovery_code", run.recovery_code}});
         return exit_ok;
     }
@@ -1171,7 +1177,7 @@ int cmd_console_setup(const Args& args) {
                  hex_id(run.ledger), args.need("name"), file);
     if (args.has("long-term")) {
         std::println("Its root key, log key, and the console's witness key are ML-DSA-65 "
-                     "(post-quantum), for records that must verify for decades.");
+                     "and ML-KEM-768 protects the key store, vault and new sealed backups.");
     }
     std::println("");
     std::println("The console's recovery code (shown once: write it down and keep it safe):");
@@ -1198,7 +1204,7 @@ int cmd_console_key_import(const Args& args) {
     }
     if (name == "vault") {
         // The ledger's vault key: it opens records' private data and kept files.
-        auto vault = load_hpke_key(args.positional()[1], args);
+        auto vault = load_storage_key(args.positional()[1], args);
         const std::filesystem::path pub = dir / "vault" / "vault.pub";
         const auto expected =
             std::filesystem::exists(pub) ? decode_vault_public_key(read_file(pub)) : std::nullopt;
@@ -1207,7 +1213,10 @@ int cmd_console_key_import(const Args& args) {
         }
         store.seal_vault_key(vault);
         if (args.json()) {
-            print_json({{"imported", "vault"}, {"algorithm", "x25519"}});
+            print_json(
+                {{"imported", "vault"},
+                 {"algorithm", vault.kem() == crypto::openssl::StorageKem::ml_kem_768 ? "ml-kem-768"
+                                                                                      : "x25519"}});
         } else {
             std::println("sealed the ledger's vault key in the console; the file itself is "
                          "unchanged");
@@ -1230,7 +1239,18 @@ int cmd_console_key_list(const Args& args) {
     require_ledger_directory(dir);
     console::KeyStore store(console::state_directory(dir));
     std::vector<console::SealedKeyInfo> keys;
+    std::optional<std::string_view> storage;
+    std::optional<std::string_view> vault;
     try {
+        if (store.initialized()) {
+            storage = crypto::openssl::storage_name(unwrap(
+                crypto::openssl::storage_recipient(store.recipient()), "reading the storage key"));
+        }
+        // A console can adopt an existing vault without rekeying it.
+        if (const auto key = store.vault_public_key()) {
+            vault = crypto::openssl::storage_name(
+                unwrap(crypto::openssl::storage_recipient(*key), "reading the vault key"));
+        }
         keys = store.keys();
     } catch (const std::exception& e) {
         throw CommandError{e.what()};
@@ -1245,28 +1265,31 @@ int cmd_console_key_list(const Args& args) {
             list.push_back(
                 {{"name", k.name}, {"public_key", client::public_key_json(k.public_key)}});
         }
-        print_json({{"set_up", store.initialized()},
+        print_json({{"set_up", storage.has_value()},
+                    {"storage", storage ? Json(*storage) : Json(nullptr)},
                     {"slots", slots},
                     {"keys", list},
-                    {"vault_key", store.vault_public_key().has_value()}});
+                    {"vault_key", vault.has_value()},
+                    {"vault_algorithm", vault ? Json(*vault) : Json(nullptr)}});
         return exit_ok;
     }
-    if (!store.initialized()) {
+    if (!storage) {
         std::println("the console's keys are not set up (console key init)");
         return exit_ok;
     }
+    std::println("storage: {}", *storage);
     for (const auto& slot : store.slots()) {
         std::println("slot: {}{}", console::name_of(slot.kind),
                      slot.id.empty() ? "" : " " + slot.id.substr(0, 12));
     }
-    if (keys.empty()) {
+    if (keys.empty() && !vault) {
         std::println("no keys sealed (console key import NAME FILE)");
     }
     for (const auto& k : keys) {
         std::println("key: {:<24} {}", k.name, crypto::name(k.public_key.algorithm));
     }
-    if (store.vault_public_key()) {
-        std::println("key: {:<24} {}", "vault", "X25519 (the ledger's vault key)");
+    if (vault) {
+        std::println("key: {:<24} {} (the ledger's vault key)", "vault", *vault);
     }
     return exit_ok;
 }
@@ -1518,7 +1541,7 @@ int cmd_console_backup_now(const Args& args) {
     ledger::SystemClock clock;
     std::filesystem::path written;
     try {
-        written = console::write_sealed_backup(session.ledger(), shared_provider(), dir,
+        written = console::write_sealed_backup(session.ledger(), shared_provider(), dir, keys,
                                                keys.open("log"), *folder, clock.now());
     } catch (const std::runtime_error& e) {
         throw CommandError{e.what()};
@@ -1568,6 +1591,7 @@ int cmd_console_backup_list(const Args& args) {
             const auto info = console::sealed_backup_info(read_file(f));
             item["ledger_id"] = hex_id(info.ledger);
             item["created"] = format_time(info.created);
+            item["algorithm"] = crypto::openssl::storage_name(info.storage);
         } catch (const std::runtime_error& e) {
             item["error"] = e.what();
         }
@@ -1581,7 +1605,7 @@ int cmd_console_backup_list(const Args& args) {
         std::println("no sealed backups in {}", folder->string());
     }
     for (const auto& item : list) {
-        std::println("{}  {}  {}", item.value("created", "?"),
+        std::println("{}  {}  {}  {}", item.value("created", "?"), item.value("algorithm", "?"),
                      item.value("ledger_id", std::string("?")).substr(0, 12),
                      item["file"].get<std::string>());
     }
@@ -1591,6 +1615,12 @@ int cmd_console_backup_list(const Args& args) {
 int cmd_console_restore(const Args& args) {
     const std::filesystem::path dir = args.console_ledger();
     const std::filesystem::path file = args.positional().front();
+    if (args.has("unlock-file") && !args.has("post-quantum")) {
+        throw UsageError{"--unlock-file sets a new slot and requires --post-quantum"};
+    }
+    if (args.has("post-quantum") && !args.has("ledger")) {
+        throw UsageError{"give --ledger NEW_DIRECTORY to keep the current ledger intact"};
+    }
     if (std::filesystem::exists(dir / "statements")) {
         throw CommandError{"a ledger already exists at " + dir.string() +
                            "; restore into a new directory"};
@@ -1602,6 +1632,49 @@ int cmd_console_restore(const Args& args) {
         code = code.substr(0, code.find('\n'));
     } else {
         code = prompt_hidden("The console's recovery code: ");
+    }
+    if (args.has("post-quantum")) {
+        const auto passphrase = args.get("unlock-file")
+                                    ? std::optional(unlock_secret(*args.get("unlock-file")))
+                                    : std::nullopt;
+        console::StorageUpgrade upgraded;
+        try {
+            upgraded = console::restore_with_new_storage(read_file(file), code, dir, passphrase);
+        } catch (const std::exception& e) {
+            throw CommandError{e.what()};
+        }
+        const auto& result = upgraded.restored;
+        if (args.json()) {
+            print_json({{"ledger_id", hex_id(result.ledger_id)},
+                        {"directory", dir.string()},
+                        {"entries", result.entries},
+                        {"checkpoints", result.checkpoints},
+                        {"files", result.files},
+                        {"storage", "ML-KEM-768"},
+                        {"signing_keys", upgraded.signing_keys},
+                        {"records", upgraded.vault.records},
+                        {"attachments", upgraded.vault.files},
+                        {"request_keys", upgraded.vault.request_keys},
+                        {"unlock_slots_reset", true},
+                        {"unlock_file_set", passphrase.has_value()},
+                        {"backup_folder_reset", true},
+                        {"recovery_code", upgraded.recovery_code}});
+            return exit_ok;
+        }
+        std::println("Restored ledger {} to {}. Audit passed.", hex_id(result.ledger_id),
+                     dir.string());
+        std::println("ML-KEM-768 storage verified for {} signing keys, {} records, "
+                     "{} attachments and {} request keys.",
+                     upgraded.signing_keys, upgraded.vault.records, upgraded.vault.files,
+                     upgraded.vault.request_keys);
+        std::println("Save this new recovery code now (shown once):\n\n    {}\n",
+                     upgraded.recovery_code);
+        std::println("Keep the original code for old backups. Signing keys and passkey identities "
+                     "are unchanged. Old unlock slots were reset.");
+        std::println("Unlock with the new code{} and sign in again with each owner's or admin's "
+                     "PRF passkey to enable automatic unlock. Choose a new backup folder.",
+                     passphrase ? " or the new unlock file" : "");
+        return exit_ok;
     }
     Result<ledger::BackupSummary> restored = fail(Errc::unavailable, "not restored");
     try {

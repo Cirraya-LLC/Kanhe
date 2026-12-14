@@ -13,6 +13,7 @@
 #include <kanhe/core/bytes.hpp>
 #include <kanhe/core/crypto.hpp>
 #include <kanhe/core/protocol/common.hpp>
+#include <kanhe/crypto/openssl.hpp>
 #include <kanhe/ledger/backup.hpp>
 #include <kanhe/ledger/ledger.hpp>
 
@@ -20,14 +21,16 @@
 /// the console's own folder, sealed so that the folder it is kept in (an
 /// external disk, a synced folder) learns only the ledger's id and the time.
 /// The recovery code opens it, on any computer:
-///   {1: "kanhe-sealed-backup", 2: 1, 3: ledger id, 4: created (ms),
+///   {1: "kanhe-sealed-backup", 2: version, 3: ledger id, 4: created (ms),
 ///    5: the recovery slot (the console's node key, encrypted with the
 ///       recovery code), 6: encapsulated key, 7: ciphertext}
-/// the backup sealed with HPKE (X25519, HKDF-SHA256, AES-256-GCM) to the
+/// v1 seals with HPKE (X25519, HKDF-SHA256, AES-256-GCM) to the
 /// node key, `info` "Kanhe sealed backup v1", `aad` the ledger id and the
-/// time (8 bytes, big-endian). A console's own format, as its sealed keys
-/// are, not the protocol's.
+/// time (8 bytes, big-endian). v2 uses ML-KEM-768 and AES-256-GCM with
+/// the recovery slot appended to the AAD. Both are local storage formats.
 namespace kanhe::console {
+
+class KeyStore;
 
 inline constexpr std::string_view sealed_backup_extension = ".kanhebackup";
 /// The extension before the rename: such backups are still listed, kept in
@@ -52,6 +55,7 @@ inline constexpr std::size_t kept_weekly = 4;
 struct SealedBackupInfo {
     protocol::Id ledger;
     protocol::Timestamp created = 0;
+    crypto::openssl::StorageKem storage = crypto::openssl::StorageKem::x25519;
 };
 
 [[nodiscard]] Bytes seal_backup(ByteView plain, const protocol::Id& ledger,
@@ -80,10 +84,12 @@ void save_backup_status(const std::filesystem::path& console, const BackupStatus
 /// `log_key`, checked by restoring it in memory before it is sealed, then
 /// prunes that ledger's older backups there: the file written. Throws
 /// std::runtime_error on failure.
-std::filesystem::path
-write_sealed_backup(const ledger::Ledger& ledger, const crypto::Provider& provider,
-                    const std::filesystem::path& ledger_dir, const crypto::Signer& log_key,
-                    const std::filesystem::path& folder, protocol::Timestamp now);
+std::filesystem::path write_sealed_backup(const ledger::Ledger& ledger,
+                                          const crypto::Provider& provider,
+                                          const std::filesystem::path& ledger_dir,
+                                          const KeyStore& keys, const crypto::Signer& log_key,
+                                          const std::filesystem::path& folder,
+                                          protocol::Timestamp now);
 /// Removes `ledger`'s backups in `folder` beyond the newest kept_daily and
 /// the newest of each of the kept_weekly weeks before: the files removed.
 /// Only files named as this console names them are touched.
@@ -94,8 +100,9 @@ std::vector<std::filesystem::path> prune_backups(const std::filesystem::path& fo
 /// ledger and its console folder, the peers' token files pointed at their
 /// new place. Throws std::runtime_error (the code, the file) or returns the
 /// restore's error.
-[[nodiscard]] Result<ledger::BackupSummary> restore_sealed_backup(ByteView file,
-                                                                  std::string_view recovery_code,
-                                                                  const std::filesystem::path& dir);
+[[nodiscard]] Result<ledger::BackupSummary>
+restore_sealed_backup(ByteView file, std::string_view recovery_code,
+                      const std::filesystem::path& dir,
+                      const std::filesystem::path& published = {});
 
 } // namespace kanhe::console

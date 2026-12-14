@@ -156,9 +156,14 @@ const reminder = "These records rely on signatures a future quantum computer cou
                  "The ledger has used post-quantum root and log keys since its first entry.");
     const readiness = JSON.parse(alice.run("status", "--json")).readiness;
     await a.getByRole("heading", { name: "Post-quantum readiness" }).waitFor();
+    assert.equal(readiness.vault, "ML-KEM-768");
+    assert.equal(readiness.console_keys, "ML-KEM-768");
+    assert.equal(readiness.new_console_backups, "ML-KEM-768");
+    assert.equal(await a.locator("#storage-upgrade").count(), 0);
     for (const [row, value] of Object.entries({ history: "ML-DSA throughout", vault: readiness.vault,
                                                console_keys: readiness.console_keys,
                                                new_backups: readiness.new_console_backups,
+                                               executor_secrets: "X25519", delivery: "X25519",
                                                people: "0 post-quantum · 1 classical" })) {
       assert.equal(await a.locator(`#readiness-facts [data-check="${row}"]`).innerText(), value);
     }
@@ -236,6 +241,14 @@ const reminder = "These records rely on signatures a future quantum computer cou
     assert.match(await statusLine(b), /^This ledger's keys are long-term keys now\./);
     assert.equal(await b.locator('[data-check="history"]').innerText(), "Classical keys at creation");
     assert.equal(await b.locator('[data-check="vault"]').innerText(), "X25519");
+    await b.getByText("How to upgrade storage").click();
+    assert.match(await b.locator("#storage-upgrade code").innerText(), /restore FILE .*--post-quantum/);
+    assert.equal(await b.locator("#storage-upgrade a").getAttribute("href"), "#/settings/backups");
+    const classicalSize = b.viewportSize();
+    await b.setViewportSize({ width: 320, height: 620 });
+    assert.ok(await b.locator("#storage-upgrade code").evaluate((line) =>
+      line.scrollWidth <= line.clientWidth + 1 && line.getBoundingClientRect().right <= innerWidth));
+    await b.setViewportSize(classicalSize);
     assert.equal(await b.getByRole("button", { name: "Prepare for the long term" }).count(), 0);
     await b.getByRole("link", { name: "Home" }).click();
     await b.getByRole("heading", { name: "Home" }).waitFor();

@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <istream>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -31,10 +32,18 @@ namespace kanhe::client {
 [[nodiscard]] std::vector<ledger::BackupFile> backup_files(const std::filesystem::path& dir,
                                                            bool vault, bool console);
 
+/// Metadata from an enclosing file. Verify it against the restored backup
+/// before the directory can be used.
+struct BackupOrigin {
+    protocol::Id ledger;
+    protocol::Timestamp created;
+};
+
 /// Restores a backup into `dir` (made if missing, owner-only), which must
 /// be missing or empty: the log re-validated, the files written where they
 /// belong. A failure leaves `dir` as it was (removed, if it was made).
-[[nodiscard]] Result<ledger::BackupSummary> restore_into(std::istream& in,
-                                                         const std::filesystem::path& dir);
+[[nodiscard]] Result<ledger::BackupSummary>
+restore_into(std::istream& in, const std::filesystem::path& dir,
+             std::optional<BackupOrigin> expected = std::nullopt);
 
 } // namespace kanhe::client

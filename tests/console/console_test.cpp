@@ -26,6 +26,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
 
+#include <kanhe/client/access.hpp>
 #include <kanhe/client/backups.hpp>
 #include <kanhe/client/long_term.hpp>
 #include <kanhe/client/peers.hpp>
@@ -47,6 +48,7 @@
 #include <kanhe/console/sessions.hpp>
 #include <kanhe/console/settings.hpp>
 #include <kanhe/console/setup.hpp>
+#include <kanhe/console/storage.hpp>
 #include <kanhe/console/users.hpp>
 #include <kanhe/core/cbor.hpp>
 #include <kanhe/core/protocol/approval_file.hpp>
@@ -716,6 +718,76 @@ TEST_CASE("recovery codes", "[console][keys]") {
     CHECK_FALSE(console::canonical_recovery_code(code + "A"));
     CHECK_FALSE(console::canonical_recovery_code("ABCD-EFGH-IJKL-MNOP-QRST-UVWX-Y1"));
     CHECK(console::make_recovery_code(entropy) != code);
+    const auto long_code =
+        console::make_recovery_code(entropy, kanhe::crypto::openssl::StorageKem::ml_kem_768);
+    CHECK(long_code.size() == 52 + 12);
+    REQUIRE(console::canonical_recovery_code(long_code));
+    CHECK(console::canonical_recovery_code(long_code)->size() == 52);
+    CHECK_FALSE(console::canonical_recovery_code(long_code.substr(1)));
+}
+
+TEST_CASE("ML-KEM storage checks key labels, backup headers and the actual recipient",
+          "[console][keys][backups]") {
+    using namespace kanhe;
+    using crypto::openssl::StorageKem;
+    const TempDirectory dir;
+    ledger::SeededEntropy entropy(42);
+    console::KeyStore store(dir.path);
+    const auto code = store.initialize(entropy, StorageKem::ml_kem_768);
+    const auto key = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    REQUIRE(key);
+    store.seal("test", *key);
+    const auto path = dir.path / "keys" / "test.sealed";
+    auto file = nlohmann::json::parse(client::read_file(path));
+    CHECK(file["storage"] == "ML-KEM-768/AES-256-GCM");
+    CHECK(store.open("test").public_key() == key->public_key());
+    for (const auto* field : {"name", "storage", "algorithm", "public_key"}) {
+        auto changed = file;
+        changed.erase(field);
+        const auto text = changed.dump();
+        client::write_file(path, as_bytes(text), true);
+        CHECK_THROWS(store.open("test"));
+    }
+    const auto recovery = client::read_file(dir.path / "slots" / "recovery.p8");
+    const Bytes plain{1, 2, 3};
+    const auto id = *protocol::to_id(entropy.bytes<32>());
+    const auto sealed = console::seal_backup(plain, id, 42, store.recipient(), recovery);
+    CHECK(console::sealed_backup_info(sealed).storage == StorageKem::ml_kem_768);
+    CHECK(console::open_sealed_backup(sealed, code) == plain);
+    const auto header = cbor::decode(sealed);
+    REQUIRE(header);
+    for (const auto label : {2, 3, 4, 5, 6, 7, 8}) {
+        auto map = *header->as_map();
+        if (label == 8) {
+            map.emplace_back(cbor::Value::integer(8), cbor::Value::integer(1));
+        } else {
+            for (auto& [k, v] : map) {
+                if (k.as_int64() == label) {
+                    if (v.as_bytes()) {
+                        auto bytes = *v.as_bytes();
+                        bytes.back() ^= 1;
+                        v = cbor::Value::bytes(bytes);
+                    } else {
+                        v = cbor::Value::integer(1);
+                    }
+                }
+            }
+        }
+        const auto damaged = *cbor::encode(cbor::Value::map(std::move(map)));
+        CHECK_THROWS(console::open_sealed_backup(damaged, code));
+    }
+
+    const auto pub = dir.path / "node.pub";
+    const std::string untagged = to_base64url(store.recipient());
+    client::write_file(pub, as_bytes(untagged), true);
+    CHECK_THROWS(store.recipient());
+    const auto other = crypto::openssl::HpkeKey::generate();
+    REQUIRE(other);
+    const auto different = to_base64url(other->public_key());
+    client::write_file(pub, as_bytes(different), true);
+    CHECK_THROWS(store.seal("other", *key));
+    store.lock();
+    CHECK_FALSE(store.unlock({console::SlotKind::recovery, {}}, code));
 }
 
 TEST_CASE("the console's keys are sealed to its node key", "[console][keys]") {
@@ -5545,6 +5617,56 @@ TEST_CASE("backups: a restore writes only the files a backup holds, by their nam
     }
 }
 
+TEST_CASE("upgrading a sealed backup preserves private data, relay and pending request keys",
+          "[console][backups]") {
+    using namespace kanhe;
+    FirstRunWorld f;
+    Served served(f);
+    const auto owner = f.made["session"].get<std::string>();
+    const auto code = f.made["recovery_code"].get<std::string>();
+    const auto id = register_photo(f, owner, "a photo");
+    const auto request = crypto::openssl::HpkeKey::generate();
+    const auto relay = crypto::openssl::HpkeKey::generate();
+    REQUIRE(request);
+    REQUIRE(relay);
+    f.w.keys.seal_hpke_key("relay", *relay);
+    put(client::request_key_path(f.w.dir.path, id),
+        client::seal_request_key(*f.w.keys.vault_public_key(), id, *request));
+    TempDirectory folder;
+    REQUIRE(f.w.post_as("/console/api/settings", {{"backup_folder", folder.path.string()}}, owner)
+                .status == 200);
+    REQUIRE(f.w.post_as("/console/api/backup", nlohmann::json::object(), owner).status == 200);
+    const auto backup = client::read_file(std::filesystem::directory_iterator(folder.path)->path());
+    TempDirectory target;
+    const auto upgraded =
+        console::restore_with_new_storage(backup, code, target.path, std::nullopt);
+    CHECK(upgraded.vault.records == 1);
+    CHECK(upgraded.vault.files == 1);
+    CHECK(upgraded.vault.request_keys == 1);
+    const auto directory = target.path / "console";
+    CHECK_FALSE(console::load_settings(directory).backup_folder);
+    CHECK(console::load_settings(f.w.dir.path / "console").backup_folder == folder.path.string());
+    console::KeyStore store(directory);
+    REQUIRE(store.slots().size() == 1);
+    CHECK_FALSE(store.unlock({console::SlotKind::recovery, {}}, code));
+    REQUIRE(store.unlock({console::SlotKind::recovery, {}}, upgraded.recovery_code));
+    CHECK(std::ranges::equal(store.open_hpke_key("relay").public_key(), relay->public_key()));
+    const auto key = store.open_vault_key();
+    CHECK(key.kem() == crypto::openssl::StorageKem::ml_kem_768);
+    const auto opened = client::open_request_key(
+        client::read_file(client::request_key_path(target.path, id)), id, key);
+    CHECK(std::ranges::equal(opened.public_key(), request->public_key()));
+    client::Session session(target.path);
+    const auto fields = client::load_vault(session, id, &key);
+    CHECK(fields.fields.size() == 2);
+    const auto file = client::read_file(node::record_file_path(target.path, id, 0));
+    const auto photo =
+        client::open_sealed_file(file, session.state().ledger_id(), id, "photo.jpg", key);
+    CHECK(std::ranges::equal(photo, as_bytes("a photo")));
+    CHECK_THROWS(client::open_sealed_file(file, session.state().ledger_id(), id, "photo.jpg",
+                                          f.w.keys.open_vault_key()));
+}
+
 TEST_CASE("backups: sealed for the recovery code, written once a day, restored with the console",
           "[console][backups]") {
     FirstRunWorld f;
@@ -5581,7 +5703,25 @@ TEST_CASE("backups: sealed for the recovery code, written once a day, restored w
     auto damaged = sealed;
     damaged[damaged.size() - 3] ^= 1;
     CHECK_THROWS(console::open_sealed_backup(damaged, code));
-    CHECK_FALSE(console::open_sealed_backup(sealed, code).empty());
+    const auto plain = console::open_sealed_backup(sealed, code);
+    REQUIRE_FALSE(plain.empty());
+
+    // A correctly sealed envelope is no guarantee that it describes the
+    // ledger backup inside. A rejected restore must preserve an empty target.
+    const auto header = console::sealed_backup_info(sealed);
+    const auto slot =
+        kanhe::client::read_file(served.session.directory() / "console" / "slots" / "recovery.p8");
+    const auto inconsistent =
+        console::seal_backup(plain, header.ledger, header.created + 1, f.w.keys.recipient(), slot);
+    TempDirectory empty;
+    REQUIRE(std::filesystem::create_directory(empty.path));
+    const auto permissions = std::filesystem::perms::owner_all | std::filesystem::perms::group_exec;
+    std::filesystem::permissions(empty.path, permissions);
+    const auto rejected = console::restore_sealed_backup(inconsistent, code, empty.path);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code == kanhe::Errc::verification_failed);
+    CHECK(std::filesystem::is_empty(empty.path));
+    CHECK(std::filesystem::status(empty.path).permissions() == permissions);
 
     // Restored elsewhere: the ledger, audited, with its console's users and keys.
     TempDirectory elsewhere;
@@ -6063,6 +6203,9 @@ TEST_CASE("a first run for records that last decades makes the ledger's keys pos
     const auto lt = answer_of(f.w.get("/console/api/long-term", owner));
     CHECK(lt["status"]["post_quantum"] == true);
     CHECK(lt["status"]["genesis_post_quantum"] == true);
+    CHECK(lt["readiness"]["vault"] == "ML-KEM-768");
+    CHECK(lt["readiness"]["console_keys"] == "ML-KEM-768");
+    CHECK(lt["readiness"]["new_console_backups"] == "ML-KEM-768");
     CHECK(lt["readiness"]["people"]["classical"] == 1);
     CHECK(lt["readiness"]["machines"]["classical"] == 1);
     CHECK(lt["readiness"]["presence"]["classical"] == 1);

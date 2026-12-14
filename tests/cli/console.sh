@@ -453,7 +453,15 @@ LASTING="$WORK/lasting"
 run kanhe-console setup --ledger "$LASTING" --name "Lasting Owner" --credential owner.passkey \
     --long-term --json > lasting.json
 [ "$(json 'd["long_term"]' < lasting.json)" = True ] || fail "console setup --long-term --json"
+json 'd["recovery_code"]' < lasting.json | grep -qE '^[A-Z2-7]{4}(-[A-Z2-7]{4}){12}$' ||
+    fail "long-term setup prints the longer recovery code"
 run status --ledger "$LASTING" --json > lasting-status.json
+[ "$(json 'd["readiness"]["vault"], d["readiness"]["console_keys"], d["readiness"]["new_console_backups"]' < lasting-status.json)" = "ML-KEM-768 ML-KEM-768 ML-KEM-768" ] ||
+    fail "long-term setup protects the vault, console keys and future backups"
+[ "$(run kanhe-console key list --ledger "$LASTING" --json | json 'd["storage"], d["vault_algorithm"]')" = "ML-KEM-768 ML-KEM-768" ] ||
+    fail "key list names both new storage keys"
+run kanhe-console key list --ledger "$LASTING" | grep -q 'vault .*ML-KEM-768' ||
+    fail "the text listing must name the actual vault algorithm"
 [ "$(json 'd["long_term"]["genesis_post_quantum"], d["long_term"]["root_key"]["algorithm"], d["long_term"]["log_key"]["algorithm"]' < lasting-status.json)" = "True ML-DSA-65 ML-DSA-65" ] ||
     fail "setup --long-term makes post-quantum root and log keys"
 [ "$(run kanhe-console key list --ledger "$LASTING" --json | json 'sorted(k["name"] for k in d["keys"])')" = "['log', 'machine', 'owner', 'root', 'witness']" ] ||
@@ -461,6 +469,29 @@ run status --ledger "$LASTING" --json > lasting-status.json
 run status --ledger "$SCRIPTED" --json > scripted-status.json
 [ "$(json 'd["long_term"]["post_quantum"]' < scripted-status.json)" = False ] ||
     fail "setup without --long-term keeps today's keys"
+
+run vault status --ledger "$LASTING" --json | json 'd["console_sealed_key"]' | grep -qx True ||
+    fail "the vault status identifies a managed key"
+# The same storage option works on a standalone ledger adopting a console.
+ADOPTED="$WORK/adopted"
+run init --ledger "$ADOPTED" --name Adopted --root-key root.key --log-key log.key --vault-kem ml-kem-768 >/dev/null
+run kanhe-console key init --ledger "$ADOPTED" --post-quantum --json |
+    json 'd["storage"]' | grep -qx ML-KEM-768 || fail "ML-KEM key store"
+run kanhe-console key import vault "$ADOPTED/vault/vault.key" --ledger "$ADOPTED" --json |
+    json 'd["algorithm"]' | grep -qx ml-kem-768 || fail "importing a matching ML-KEM vault key"
+run kanhe-console completion bash | grep -- '--post-quantum' >/dev/null || fail "storage completion"
+
+# Adopting a classical vault does not convert its contents or its key.
+MIXED="$WORK/mixed"
+run init --ledger "$MIXED" --name Mixed --root-key root.key --log-key log.key >/dev/null
+run kanhe-console key init --ledger "$MIXED" --post-quantum >/dev/null
+[ "$(run kanhe-console key list --ledger "$MIXED" --json | json 'd["vault_key"], d["vault_algorithm"]')" = "False None" ] ||
+    fail "a missing vault key has no algorithm"
+run kanhe-console key import vault "$MIXED/vault/vault.key" --ledger "$MIXED" >/dev/null
+[ "$(run kanhe-console key list --ledger "$MIXED" --json | json 'd["storage"], d["vault_algorithm"]')" = "ML-KEM-768 X25519" ] ||
+    fail "the vault recipient is independent of the console key"
+run kanhe-console key list --ledger "$MIXED" | grep -q 'vault .*X25519' ||
+    fail "key list must keep an imported classical vault visible"
 
 # The scripted ledger, served by its console: unlocked by the file, its API opens.
 start_console() {
@@ -501,6 +532,9 @@ expect_exit 1 kanhe-console backup now --ledger "$SCRIPTED" --unlock-file unlock
 grep -q "no backup folder" out.txt || fail "a backup needs a folder"
 run kanhe-console backup now --ledger "$SCRIPTED" --unlock-file unlock.txt --folder backups --json > backup.json
 SEALED=$(json 'd["file"]' < backup.json)
+# Starting a classical ledger prepares a future log key. Compare with the
+# actual set in the backup, including that key and any retired keys.
+AT_BACKUP=$(run kanhe-console key list --ledger "$SCRIPTED" --json)
 case "$SEALED" in */kanhe-*.kanhebackup) ;; *) fail "a sealed backup's name" ;; esac
 [ "$(run kanhe-console backup list --ledger "$SCRIPTED" --folder backups --json | json 'len(d)')" = 1 ] ||
     fail "console backup list"
@@ -519,6 +553,58 @@ run kanhe-console restore "$SEALED" --ledger "$WORK/restored" --recovery-code-fi
 run audit --ledger "$WORK/restored" | grep -q "audit passed" || fail "the restored ledger audits"
 expect_exit 2 kanhe-console restore "$SEALED" --ledger "$WORK/restored" --recovery-code-file code.txt
 grep -q "already exists" out.txt || fail "not over a ledger"
+# The original sealed backup upgrades into a fresh, separately verified tree.
+run kanhe-console restore --help | grep -q -- '--post-quantum' || fail "restore help"
+run kanhe-console key init --help | grep -q -- '--post-quantum' || fail "key init help"
+[ "$(run kanhe-console backup list --folder backups --json | json 'd[0]["algorithm"]')" = X25519 ] ||
+    fail "legacy backup label"
+NEW="$WORK/upgraded"
+expect_exit 1 kanhe-console restore "$SEALED" --ledger "$NEW" --unlock-file unlock.txt --recovery-code-file code.txt
+expect_exit 2 kanhe-console restore "$SEALED" --ledger "$NEW" --post-quantum --recovery-code-file wrong-code.txt
+[ ! -e "$NEW" ] || fail "wrong code left a partial upgrade"
+cp "$SEALED" damaged.kanhebackup
+python3 - <<'PY'
+from pathlib import Path
+path = Path('damaged.kanhebackup')
+data = bytearray(path.read_bytes())
+data[-1] ^= 1
+path.write_bytes(data)
+PY
+expect_exit 2 kanhe-console restore damaged.kanhebackup --ledger "$NEW" --post-quantum --recovery-code-file code.txt
+[ ! -e "$NEW" ] || fail "corrupt backup left a partial upgrade"
+mkdir "$NEW"
+expect_exit 2 kanhe-console restore "$SEALED" --ledger "$NEW" --post-quantum --recovery-code-file code.txt
+rmdir "$NEW"
+[ -z "$(find "$WORK" -maxdepth 1 -name '.kanhe-restore-*' -print)" ] || fail "leftover staging directory"
+printf 'a distinct new unlock file\n' > new-unlock.txt
+cp "$SEALED" original.kanhebackup
+run kanhe-console restore "$SEALED" --ledger "$NEW" --post-quantum --recovery-code-file code.txt \
+    --unlock-file new-unlock.txt --json > upgraded.json
+cmp original.kanhebackup "$SEALED" || fail "upgrade must leave the original backup untouched"
+[ "$(json 'd["storage"], d["signing_keys"], d["unlock_slots_reset"], d["unlock_file_set"], d["backup_folder_reset"]' < upgraded.json)" = "ML-KEM-768 $(echo "$AT_BACKUP" | json 'len(d["keys"])') True True True" ] ||
+    fail "verified signing keys and reset unlock slots"
+[ "$(json 'd["ledger_id"]' < upgraded.json)" = "$(json 'd["ledger_id"]' < restored.json)" ] ||
+    fail "upgrading storage must keep the ledger identity"
+[ "$(run kanhe-console key list --ledger "$NEW" --json | json 'd["keys"]')" = "$(echo "$AT_BACKUP" | json 'd["keys"]')" ] ||
+    fail "upgrading storage must preserve every signing public key"
+[ "$(run status --ledger "$NEW" --json | json 'd["readiness"]["vault"], d["readiness"]["console_keys"], d["long_term"]["post_quantum"]')" = "ML-KEM-768 ML-KEM-768 False" ] ||
+    fail "storage upgrade is independent of signature history"
+[ "$(run status --ledger "$SCRIPTED" --json | json 'd["readiness"]["vault"]')" = X25519 ] ||
+    fail "source ledger must stay intact"
+json 'd["recovery_code"]' < upgraded.json > upgraded-code.txt
+grep -qE '^[A-Z2-7]{4}(-[A-Z2-7]{4}){12}$' upgraded-code.txt || fail "new recovery code"
+expect_exit 2 vault rekey --ledger "$NEW" --vault-kem x25519
+grep -q 'console holds' out.txt || fail "cannot strand a managed console's sealed key"
+expect_exit 1 kanhe-console backup now --ledger "$NEW" --unlock-file unlock.txt --folder new-backups
+run kanhe-console backup now --ledger "$NEW" --unlock-file new-unlock.txt --folder new-backups --json > new-backup.json
+NEW_FILE=$(json 'd["file"]' < new-backup.json)
+[ "$(run kanhe-console backup list --folder new-backups --json | json 'd[0]["algorithm"]')" = ML-KEM-768 ] ||
+    fail "new sealed backup label"
+expect_exit 2 kanhe-console restore "$NEW_FILE" --ledger "$WORK/new-restored" --recovery-code-file code.txt
+run kanhe-console restore "$NEW_FILE" --ledger "$WORK/new-restored" --recovery-code-file upgraded-code.txt --json > new-restored.json
+[ "$(json 'd["ledger_id"]' < new-restored.json)" = "$(json 'd["ledger_id"]' < restored.json)" ] ||
+    fail "a new backup restores with only the new code"
+run audit --ledger "$WORK/new-restored" | grep -q "audit passed" || fail "second restore audits"
 # Served from the restored folder: locked, and the code unlocks it.
 start_console "$WORK/restored"
 [ "$(TOKEN=$(cat scripted.token) status_of GET "$FREE" /v1/status "localhost:$FREE")" = 503 ] ||

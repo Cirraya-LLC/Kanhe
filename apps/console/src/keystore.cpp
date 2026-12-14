@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <kanhe/client/readiness.hpp>
 #include <kanhe/client/support.hpp>
 #include <kanhe/console/keystore.hpp>
 #include <kanhe/core/bytes.hpp>
@@ -21,7 +22,10 @@ namespace {
 constexpr std::string_view node_public_file = "node.pub";
 constexpr std::string_view sealed_info = "Kanhe console key v1";
 constexpr std::string_view base32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-constexpr std::size_t recovery_letters = 26;
+using crypto::openssl::StorageKem;
+using crypto::openssl::StorageKey;
+constexpr std::size_t legacy_letters = 26;
+constexpr std::size_t ml_kem_letters = 52;
 
 Bytes decoded(const nlohmann::json& j, std::string_view key) {
     const auto it = j.find(key);
@@ -31,6 +35,20 @@ Bytes decoded(const nlohmann::json& j, std::string_view key) {
         throw std::runtime_error("a sealed key of the console's is damaged");
     }
     return std::move(*bytes);
+}
+
+// A legacy sealed file has no storage marker. The marker must agree
+// with the actual node key. Verify all public metadata against the opened key.
+bool matches_storage(const nlohmann::json& file, StorageKem kem) {
+    return kem == StorageKem::ml_kem_768
+               ? file.contains("storage") && file["storage"] == "ML-KEM-768/AES-256-GCM"
+               : !file.contains("storage");
+}
+
+void check_encryption_name(std::string_view name) {
+    if (name != "vault" && name != "relay") {
+        throw std::invalid_argument("expected a vault or relay key");
+    }
 }
 
 std::string text_of(const Bytes& bytes) {
@@ -51,12 +69,14 @@ std::string_view name_of(SlotKind kind) noexcept {
     return "passphrase";
 }
 
-std::string make_recovery_code(ledger::Entropy& entropy) {
-    const auto bits = entropy.bytes<16>();
+std::string make_recovery_code(ledger::Entropy& entropy, StorageKem kem) {
+    const auto bits = entropy.bytes<32>();
+    const ByteView input =
+        kem == StorageKem::ml_kem_768 ? ByteView(bits) : ByteView(bits).first(16);
     std::string letters;
     std::uint32_t buffer = 0;
     int held = 0;
-    for (const std::uint8_t byte : bits) {
+    for (const std::uint8_t byte : input) {
         buffer = (buffer << 8U) | byte;
         held += 8;
         while (held >= 5) {
@@ -92,7 +112,7 @@ std::optional<std::string> canonical_recovery_code(std::string_view typed) {
         }
         code += upper;
     }
-    if (code.size() != recovery_letters) {
+    if (code.size() != legacy_letters && code.size() != ml_kem_letters) {
         return std::nullopt;
     }
     return code;
@@ -133,23 +153,34 @@ void KeyStore::lock() {
     node_.reset();
 }
 
-std::string KeyStore::initialize(ledger::Entropy& entropy) {
+Bytes KeyStore::recipient() const {
+    const auto key =
+        client::decode_node_recipient(text_of(client::read_file(directory_ / node_public_file)));
+    const std::lock_guard lock(mutex_);
+    if (!key || (node_ && !std::ranges::equal(node_->public_key(), *key))) {
+        throw std::runtime_error("the console's node public key is damaged or changed");
+    }
+    return *key;
+}
+
+std::string KeyStore::initialize(ledger::Entropy& entropy, StorageKem kem) {
     const std::lock_guard lock(mutex_);
     if (std::filesystem::exists(directory_ / node_public_file)) {
         throw std::runtime_error("the console's keys are set up already");
     }
-    auto node = crypto::openssl::HpkeKey::generate();
+    auto node = StorageKey::generate(kem);
     if (!node) {
         throw std::runtime_error("making the console's node key failed");
     }
-    const std::string code = make_recovery_code(entropy);
+    const std::string code = make_recovery_code(entropy, kem);
     const auto wrapped = node->to_encrypted_pkcs8(*canonical_recovery_code(code));
     if (!wrapped) {
         throw std::runtime_error("sealing the console's node key failed");
     }
     std::filesystem::create_directories(directory_ / "slots");
     client::write_file(slot_file({SlotKind::recovery, {}}), *wrapped, true);
-    const std::string public_key = to_base64url(node->public_key()) + "\n";
+    const std::string public_key = (kem == StorageKem::ml_kem_768 ? "ML-KEM-768:" : "") +
+                                   to_base64url(node->public_key()) + "\n";
     client::write_file(directory_ / node_public_file, as_bytes(public_key), true);
     node_.emplace(std::move(*node));
     return code;
@@ -168,8 +199,8 @@ bool KeyStore::unlock(const Slot& slot, std::string_view secret) {
         }
         passphrase = *code;
     }
-    auto node = crypto::openssl::HpkeKey::from_encrypted_pkcs8(client::read_file(file), passphrase);
-    if (!node) {
+    auto node = StorageKey::from_encrypted_pkcs8(client::read_file(file), passphrase);
+    if (!node || !std::ranges::equal(node->public_key(), recipient())) {
         return false;
     }
     const std::lock_guard lock(mutex_);
@@ -228,25 +259,25 @@ void KeyStore::seal(std::string_view name, const crypto::openssl::KeyPair& key) 
         throw std::invalid_argument("a key's name is 1 to 64 lower-case letters, digits, '.', "
                                     "'_', or '-'");
     }
-    const auto public_text = client::read_file(directory_ / node_public_file);
-    std::string encoded = text_of(public_text);
-    encoded = encoded.substr(0, encoded.find('\n'));
-    const auto node_public = from_base64url(encoded);
+    const auto node_public = recipient();
     const auto pkcs8 = key.to_pkcs8();
-    if (!node_public || !pkcs8) {
+    if (!pkcs8) {
         throw std::runtime_error("the console's node key or this key cannot be read");
     }
-    const auto sealed = crypto::openssl::hpke_seal(*node_public, as_bytes(sealed_info),
-                                                   as_bytes(name), pkcs8->view());
+    const auto sealed = crypto::openssl::seal_storage(node_public, as_bytes(sealed_info),
+                                                      as_bytes(name), pkcs8->view());
     if (!sealed) {
         throw std::runtime_error("sealing the key failed");
     }
-    const nlohmann::json file{{"name", name},
-                              {"algorithm", crypto::cose_id(key.algorithm())},
-                              {"public_key", to_base64url(key.public_key().bytes)},
-                              {"enc", to_base64url(sealed->encapsulated_key)},
-                              {"ciphertext", to_base64url(sealed->ciphertext)}};
+    nlohmann::json file{{"name", name},
+                        {"algorithm", crypto::cose_id(key.algorithm())},
+                        {"public_key", to_base64url(key.public_key().bytes)},
+                        {"enc", to_base64url(sealed->encapsulated_key)},
+                        {"ciphertext", to_base64url(sealed->ciphertext)}};
     std::filesystem::create_directories(directory_ / "keys");
+    if (node_public.size() == crypto::openssl::ml_kem_public_size) {
+        file["storage"] = "ML-KEM-768/AES-256-GCM";
+    }
     const std::string text = file.dump(2) + "\n";
     client::write_file(directory_ / "keys" / (std::string(name) + ".sealed"), as_bytes(text), true);
 }
@@ -308,40 +339,46 @@ crypto::openssl::KeyPair KeyStore::open(std::string_view name) const {
         throw std::runtime_error("the key " + std::string(name) + " does not open");
     }
     auto key = crypto::openssl::KeyPair::from_pkcs8(pkcs8->view());
-    if (!key) {
+    if (!key || !matches_storage(j, node_->kem()) || !j.contains("name") || j["name"] != name ||
+        !j.contains("algorithm") || !j["algorithm"].is_number_integer() ||
+        j["algorithm"] != crypto::cose_id(key->algorithm()) ||
+        decoded(j, "public_key") != key->public_key().bytes) {
         throw std::runtime_error("the key " + std::string(name) + " is damaged");
     }
     return std::move(*key);
 }
 
-void KeyStore::seal_hpke_key(std::string_view name, const crypto::openssl::HpkeKey& key) const {
-    const auto public_text = client::read_file(directory_ / node_public_file);
-    std::string encoded = text_of(public_text);
-    encoded = encoded.substr(0, encoded.find('\n'));
-    const auto node_public = from_base64url(encoded);
+void KeyStore::seal_encryption_key(std::string_view name, const StorageKey& key) const {
+    check_encryption_name(name);
+    const auto node_public = recipient();
     const auto pkcs8 = key.to_pkcs8();
-    if (!node_public || !pkcs8) {
+    if (!pkcs8) {
         throw std::runtime_error("the console's node key or the " + std::string(name) +
                                  " key cannot be read");
     }
     // The key's name is its associated data: no other sealed key's file
     // opens as it.
     const std::string aad = std::string(name) + " key";
-    const auto sealed = crypto::openssl::hpke_seal(*node_public, as_bytes(sealed_info),
-                                                   as_bytes(aad), pkcs8->view());
+    const auto sealed = crypto::openssl::seal_storage(node_public, as_bytes(sealed_info),
+                                                      as_bytes(aad), pkcs8->view());
     if (!sealed) {
         throw std::runtime_error("sealing the " + std::string(name) + " key failed");
     }
-    const nlohmann::json file{{"name", name},
-                              {"algorithm", "x25519"},
-                              {"public_key", to_base64url(key.public_key())},
-                              {"enc", to_base64url(sealed->encapsulated_key)},
-                              {"ciphertext", to_base64url(sealed->ciphertext)}};
+    nlohmann::json file{
+        {"name", name},
+        {"algorithm", key.kem() == StorageKem::ml_kem_768 ? "ml-kem-768" : "x25519"},
+        {"public_key", to_base64url(key.public_key())},
+        {"enc", to_base64url(sealed->encapsulated_key)},
+        {"ciphertext", to_base64url(sealed->ciphertext)}};
+    if (node_public.size() == crypto::openssl::ml_kem_public_size) {
+        file["storage"] = "ML-KEM-768/AES-256-GCM";
+    }
     const std::string text = file.dump(2) + "\n";
     client::write_file(directory_ / (std::string(name) + ".sealed"), as_bytes(text), true);
 }
 
 std::optional<Bytes> KeyStore::hpke_public_key(std::string_view name) const {
+    check_encryption_name(name);
     const std::filesystem::path file = directory_ / (std::string(name) + ".sealed");
     if (!std::filesystem::exists(file)) {
         return std::nullopt;
@@ -355,6 +392,12 @@ std::optional<Bytes> KeyStore::hpke_public_key(std::string_view name) const {
 }
 
 crypto::openssl::HpkeKey KeyStore::open_hpke_key(std::string_view name) const {
+    return client::unwrap(crypto::openssl::HpkeKey::require_x25519(open_encryption_key(name)),
+                          "opening an HPKE key");
+}
+
+StorageKey KeyStore::open_encryption_key(std::string_view name) const {
+    check_encryption_name(name);
     const std::filesystem::path file = directory_ / (std::string(name) + ".sealed");
     if (!std::filesystem::exists(file)) {
         throw std::invalid_argument("the console holds no " + std::string(name) + " key" +
@@ -375,14 +418,18 @@ crypto::openssl::HpkeKey KeyStore::open_hpke_key(std::string_view name) const {
     if (!pkcs8) {
         throw std::runtime_error("the " + std::string(name) + " key does not open");
     }
-    auto key = crypto::openssl::HpkeKey::from_pkcs8(pkcs8->view());
-    if (!key) {
+    auto key = StorageKey::from_pkcs8(pkcs8->view());
+    if (!key || !matches_storage(j, node_->kem()) || !j.contains("name") || j["name"] != name ||
+        !j.contains("algorithm") ||
+        j["algorithm"] != (key->kem() == StorageKem::ml_kem_768 ? "ml-kem-768" : "x25519") ||
+        !std::ranges::equal(decoded(j, "public_key"), key->public_key())) {
         throw std::runtime_error("the " + std::string(name) + " key is damaged");
     }
     return std::move(*key);
 }
 
 bool KeyStore::remove_hpke_key(std::string_view name) const {
+    check_encryption_name(name);
     return std::filesystem::remove(directory_ / (std::string(name) + ".sealed"));
 }
 

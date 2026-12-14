@@ -14,11 +14,11 @@
 #include <kanhe/crypto/openssl.hpp>
 #include <kanhe/ledger/environment.hpp>
 
-/// The console's keys, sealed at rest. The node key, an X25519 HPKE key, is
+/// The console's keys, sealed at rest. The ML-KEM-768 or X25519 node key is
 /// stored only wrapped, once per slot: an encrypted PKCS#8 (scrypt and AES)
 /// under the slot's secret, which is the recovery code, a passphrase, or a
 /// passkey's PRF output. Every key the console holds is its PKCS#8 sealed
-/// with HPKE to the node key's public key, so sealing needs only the public
+/// to the node key's public key, so sealing needs only the public
 /// key, and opening needs the node key, which only an unlocked console holds,
 /// in memory. Nothing here is new cryptography: it is OpenSSL's, through
 /// crypto/openssl.
@@ -40,9 +40,10 @@ struct SealedKeyInfo {
     crypto::PublicKey public_key;
 };
 
-/// A recovery code: 128 random bits as 26 base32 letters and digits, in
-/// groups of four or two, joined by '-'.
-[[nodiscard]] std::string make_recovery_code(ledger::Entropy& entropy);
+/// A recovery code has 256 random bits with ML-KEM, 128 for legacy storage.
+[[nodiscard]] std::string
+make_recovery_code(ledger::Entropy& entropy,
+                   crypto::openssl::StorageKem kem = crypto::openssl::StorageKem::x25519);
 /// A typed recovery code in its canonical form (upper case, no separators),
 /// if it has the form of one.
 [[nodiscard]] std::optional<std::string> canonical_recovery_code(std::string_view typed);
@@ -64,7 +65,11 @@ public:
     /// Makes the node key and its recovery slot, and returns the recovery
     /// code, which only the caller ever sees. Leaves the store unlocked.
     /// Throws if the node key exists.
-    [[nodiscard]] std::string initialize(ledger::Entropy& entropy);
+    [[nodiscard]] std::string
+    initialize(ledger::Entropy& entropy,
+               crypto::openssl::StorageKem kem = crypto::openssl::StorageKem::x25519);
+    /// The validated storage public key. No unlock needed.
+    [[nodiscard]] Bytes recipient() const;
 
     [[nodiscard]] bool unlocked() const;
     /// Unlocks with a slot's secret; false if the slot does not exist or the
@@ -86,19 +91,25 @@ public:
     /// Opens a sealed key. Needs the store unlocked.
     [[nodiscard]] crypto::openssl::KeyPair open(std::string_view name) const;
 
-    /// An X25519 HPKE key, sealed as `<name>.sealed`: the ledger's vault key
+    /// A storage or peer key, sealed as `<name>.sealed`: the ledger's vault key
     /// ("vault", which opens records' private data and kept files) and its
     /// relay key ("relay", which opens what parties send through a relay).
-    void seal_hpke_key(std::string_view name, const crypto::openssl::HpkeKey& key) const;
+    void seal_hpke_key(std::string_view name, const crypto::openssl::HpkeKey& key) const {
+        seal_encryption_key(name, key);
+    }
     /// Its public key, if the console holds it.
     [[nodiscard]] std::optional<Bytes> hpke_public_key(std::string_view name) const;
     /// Opens it. Needs the store unlocked.
     [[nodiscard]] crypto::openssl::HpkeKey open_hpke_key(std::string_view name) const;
     bool remove_hpke_key(std::string_view name) const;
 
-    void seal_vault_key(const crypto::openssl::HpkeKey& key) const { seal_hpke_key("vault", key); }
+    void seal_vault_key(const crypto::openssl::StorageKey& key) const {
+        seal_encryption_key("vault", key);
+    }
     [[nodiscard]] std::optional<Bytes> vault_public_key() const { return hpke_public_key("vault"); }
-    [[nodiscard]] crypto::openssl::HpkeKey open_vault_key() const { return open_hpke_key("vault"); }
+    [[nodiscard]] crypto::openssl::StorageKey open_vault_key() const {
+        return open_encryption_key("vault");
+    }
     bool remove_vault_key() const { return remove_hpke_key("vault"); }
 
 private:
@@ -106,7 +117,9 @@ private:
 
     std::filesystem::path directory_;
     mutable std::mutex mutex_;
-    std::optional<crypto::openssl::HpkeKey> node_;
+    std::optional<crypto::openssl::StorageKey> node_;
+    void seal_encryption_key(std::string_view name, const crypto::openssl::StorageKey& key) const;
+    [[nodiscard]] crypto::openssl::StorageKey open_encryption_key(std::string_view name) const;
 };
 
 } // namespace kanhe::console

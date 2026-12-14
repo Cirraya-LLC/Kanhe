@@ -31,16 +31,19 @@ namespace kanhe::console {
 
 namespace {
 
+using crypto::openssl::StorageKem;
+
 constexpr std::string_view magic = "kanhe-sealed-backup";
 constexpr std::string_view seal_info = "Kanhe sealed backup v1";
 constexpr std::string_view status_file = "backups.json";
 constexpr protocol::Timestamp week = 7 * 24 * 60 * 60'000;
 
-Bytes aad_of(const protocol::Id& ledger, protocol::Timestamp created) {
+Bytes aad_of(const protocol::Id& ledger, protocol::Timestamp created, ByteView slot) {
     Bytes out(ledger.bytes().begin(), ledger.bytes().end());
     for (int shift = 56; shift >= 0; shift -= 8) {
         out.push_back(static_cast<std::uint8_t>(created >> static_cast<unsigned>(shift)));
     }
+    out.insert(out.end(), slot.begin(), slot.end());
     return out;
 }
 
@@ -63,16 +66,22 @@ Parts parts_of(ByteView file) {
     const cbor::Value* name = value ? value->find(1) : nullptr;
     const cbor::Value* version = value ? value->find(2) : nullptr;
     const cbor::Value* created = value ? value->find(4) : nullptr;
-    if (name == nullptr || name->as_text() == nullptr || *name->as_text() != magic ||
-        version == nullptr || version->as_int64() != std::optional<std::int64_t>(1) ||
+    const auto format = version ? version->as_uint64().value_or(0) : 0;
+    if (!value || !value->as_map() || value->as_map()->size() != 7 || name == nullptr ||
+        name->as_text() == nullptr || *name->as_text() != magic || (format != 1 && format != 2) ||
         created == nullptr || !created->as_uint64()) {
         throw std::runtime_error("this is not a console's sealed backup");
     }
     const auto ledger = protocol::to_id(bytes(3));
-    if (!ledger) {
+    const auto kem = format == 2 ? StorageKem::ml_kem_768 : StorageKem::x25519;
+    const auto enc_size =
+        format == 2 ? crypto::openssl::ml_kem_ciphertext_size + crypto::openssl::storage_nonce_size
+                    : crypto::openssl::hpke_public_key_size;
+    if (!ledger || bytes(5).empty() || bytes(6).size() != enc_size ||
+        bytes(7).size() < crypto::openssl::storage_tag_size) {
         throw std::runtime_error("this is not a console's sealed backup");
     }
-    return {{*ledger, *created->as_uint64()}, bytes(5), bytes(6), bytes(7)};
+    return {{*ledger, *created->as_uint64(), kem}, bytes(5), bytes(6), bytes(7)};
 }
 
 /// "kanhe-<12 hex>-": the start of a ledger's backups' names.
@@ -133,14 +142,20 @@ std::optional<protocol::Timestamp> time_in_name(std::string_view text) {
 
 Bytes seal_backup(ByteView plain, const protocol::Id& ledger, protocol::Timestamp created,
                   ByteView node_public, ByteView recovery_slot) {
-    const auto sealed = crypto::openssl::hpke_seal(node_public, as_bytes(seal_info),
-                                                   aad_of(ledger, created), plain);
+    const auto kem = crypto::openssl::storage_recipient(node_public);
+    if (!kem || recovery_slot.empty()) {
+        throw std::runtime_error("invalid backup recipient or recovery slot");
+    }
+    const bool pq = *kem == StorageKem::ml_kem_768;
+    const auto sealed = crypto::openssl::seal_storage(
+        node_public, as_bytes(seal_info), aad_of(ledger, created, pq ? recovery_slot : ByteView{}),
+        plain);
     if (!sealed) {
         throw std::runtime_error("sealing the backup failed");
     }
     auto encoded = cbor::encode(
         cbor::Value::map({{cbor::Value::integer(1), cbor::Value::text(std::string(magic))},
-                          {cbor::Value::integer(2), cbor::Value::integer(1)},
+                          {cbor::Value::integer(2), cbor::Value::integer(pq ? 2 : 1)},
                           {cbor::Value::integer(3), cbor::Value::bytes(ledger.bytes())},
                           {cbor::Value::integer(4), cbor::Value::unsigned_integer(created)},
                           {cbor::Value::integer(5), cbor::Value::bytes(recovery_slot)},
@@ -156,22 +171,38 @@ SealedBackupInfo sealed_backup_info(ByteView file) {
     return parts_of(file).info;
 }
 
-Bytes open_sealed_backup(ByteView file, std::string_view recovery_code) {
+namespace {
+
+struct OpenedBackup {
+    SealedBackupInfo info;
+    SecureBytes plain;
+};
+
+OpenedBackup open_backup(ByteView file, std::string_view recovery_code) {
     const Parts parts = parts_of(file);
     const auto code = canonical_recovery_code(recovery_code);
     if (!code) {
         throw std::runtime_error("that is not a recovery code");
     }
-    auto node = crypto::openssl::HpkeKey::from_encrypted_pkcs8(parts.slot, *code);
-    if (!node) {
+    auto node = crypto::openssl::StorageKey::from_encrypted_pkcs8(parts.slot, *code);
+    if (!node || node->kem() != parts.info.storage) {
         throw std::runtime_error("the recovery code does not open this backup");
     }
-    auto plain = node->open({parts.enc, parts.ciphertext}, as_bytes(seal_info),
-                            aad_of(parts.info.ledger, parts.info.created));
+    auto plain = node->open(
+        {parts.enc, parts.ciphertext}, as_bytes(seal_info),
+        aad_of(parts.info.ledger, parts.info.created,
+               parts.info.storage == StorageKem::ml_kem_768 ? ByteView(parts.slot) : ByteView{}));
     if (!plain) {
         throw std::runtime_error("the backup is damaged: it does not open");
     }
-    return Bytes(plain->view().begin(), plain->view().end());
+    return {parts.info, std::move(*plain)};
+}
+
+} // namespace
+
+Bytes open_sealed_backup(ByteView file, std::string_view recovery_code) {
+    const auto opened = open_backup(file, recovery_code);
+    return Bytes(opened.plain.view().begin(), opened.plain.view().end());
 }
 
 BackupStatus load_backup_status(const std::filesystem::path& console) {
@@ -205,23 +236,19 @@ void save_backup_status(const std::filesystem::path& console, const BackupStatus
     client::write_file(console / status_file, as_bytes(text), true);
 }
 
-std::filesystem::path
-write_sealed_backup(const ledger::Ledger& ledger, const crypto::Provider& provider,
-                    const std::filesystem::path& ledger_dir, const crypto::Signer& log_key,
-                    const std::filesystem::path& folder, protocol::Timestamp now) {
+std::filesystem::path write_sealed_backup(const ledger::Ledger& ledger,
+                                          const crypto::Provider& provider,
+                                          const std::filesystem::path& ledger_dir,
+                                          const KeyStore& keys, const crypto::Signer& log_key,
+                                          const std::filesystem::path& folder,
+                                          protocol::Timestamp now) {
     const std::filesystem::path console = ledger_dir / "console";
     const std::filesystem::path slot = console / "slots" / "recovery.p8";
     const std::filesystem::path node_public = console / "node.pub";
     if (!std::filesystem::exists(slot) || !std::filesystem::exists(node_public)) {
         throw std::runtime_error("the console's keys are not set up: nothing to seal backups to");
     }
-    const Bytes public_text = client::read_file(node_public);
-    std::string text(public_text.begin(), public_text.end());
-    text = text.substr(0, text.find('\n'));
-    const auto public_key = from_base64url(text);
-    if (!public_key) {
-        throw std::runtime_error("the console's node key is damaged");
-    }
+    const auto public_key = keys.recipient();
     // The plain backup, checked by restoring it in memory before it is sealed.
     const std::vector<ledger::BackupFile> files = client::backup_files(ledger_dir, true, true);
     std::ostringstream out;
@@ -247,7 +274,7 @@ write_sealed_backup(const ledger::Ledger& ledger, const crypto::Provider& provid
         }
     }
     const Bytes sealed = seal_backup(as_bytes(std::string_view(plain)), ledger.id(), now,
-                                     *public_key, client::read_file(slot));
+                                     public_key, client::read_file(slot));
     std::filesystem::create_directories(folder);
     const std::filesystem::path target = folder / name_of_backup(ledger.id(), now);
     client::write_file(target, sealed, true);
@@ -309,10 +336,13 @@ std::vector<std::filesystem::path> prune_backups(const std::filesystem::path& fo
 }
 
 Result<ledger::BackupSummary> restore_sealed_backup(ByteView file, std::string_view recovery_code,
-                                                    const std::filesystem::path& dir) {
-    const Bytes plain = open_sealed_backup(file, recovery_code);
+                                                    const std::filesystem::path& dir,
+                                                    const std::filesystem::path& published) {
+    const auto opened = open_backup(file, recovery_code);
+    const auto plain = opened.plain.view();
     std::istringstream in(std::string(plain.begin(), plain.end()));
-    auto restored = client::restore_into(in, dir);
+    auto restored = client::restore_into(
+        in, dir, client::BackupOrigin{opened.info.ledger, opened.info.created});
     if (!restored) {
         return restored;
     }
@@ -323,15 +353,19 @@ Result<ledger::BackupSummary> restore_sealed_backup(ByteView file, std::string_v
             if (!p.token_file) {
                 continue;
             }
-            const std::filesystem::path here =
-                dir / "console" / "peer-tokens" / std::filesystem::path(*p.token_file).filename();
-            if (std::filesystem::exists(here) && *p.token_file != here.string()) {
+            const auto relative = std::filesystem::path("console") / "peer-tokens" /
+                                  std::filesystem::path(*p.token_file).filename();
+            const auto here = (published.empty() ? dir : published) / relative;
+            if (std::filesystem::is_regular_file(dir / relative) &&
+                *p.token_file != here.string()) {
                 p.token_file = here.string();
                 changed = true;
             }
         }
         if (changed) {
-            static_cast<void>(node::save_peers(dir, *peers));
+            if (const auto saved = node::save_peers(dir, *peers); !saved) {
+                return std::unexpected(saved.error());
+            }
         }
     }
     return restored;
@@ -359,7 +393,7 @@ BackupStatus Console::back_up_now(const std::string& by) const {
             const auto log = services_.keys->open("log");
             written =
                 write_sealed_backup(*served, *services_.provider, services_.directory.parent_path(),
-                                    log, *settings.backup_folder, now);
+                                    *services_.keys, log, *settings.backup_folder, now);
         }
     } catch (const std::exception& e) {
         problem = e.what();

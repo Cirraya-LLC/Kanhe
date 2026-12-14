@@ -230,7 +230,8 @@ std::vector<ledger::BackupFile> backup_files(const std::filesystem::path& dir, b
     return out;
 }
 
-Result<ledger::BackupSummary> restore_into(std::istream& in, const std::filesystem::path& dir) {
+Result<ledger::BackupSummary> restore_into(std::istream& in, const std::filesystem::path& dir,
+                                           std::optional<BackupOrigin> expected) {
     if (std::filesystem::exists(dir / "statements")) {
         return fail(Errc::rejected, "a ledger already exists there; restore into a new directory");
     }
@@ -278,6 +279,10 @@ Result<ledger::BackupSummary> restore_into(std::istream& in, const std::filesyst
             }
             return {};
         });
+    if (summary && expected &&
+        (summary->ledger_id != expected->ledger || summary->created != expected->created)) {
+        summary = fail(Errc::verification_failed, "the backup does not match its sealed header");
+    }
     if (!summary) {
         // Nothing half-restored is left behind (a partial ledger would open).
         lock.reset();

@@ -90,6 +90,7 @@ std::vector<CommandSpec> console_commands() {
          0,
          0,
          with({ledger_option,
+               {"post-quantum", "", "Use ML-KEM-768 for the key store and new sealed backups"},
                {"unlock-file", "FILE",
                 "Also unlock with the passphrase in this file (servers that start unattended)"}}),
          cmd_console_key_init,
@@ -116,7 +117,9 @@ std::vector<CommandSpec> console_commands() {
          0,
          0,
          with({ledger_option}),
-         cmd_console_key_list},
+         cmd_console_key_list,
+         "Shows the console storage key and any vault key separately. They can use\n"
+         "different algorithms when a console adopts an existing vault."},
         {{"key", "remove"},
          "Remove a key from the web console",
          "Console",
@@ -137,15 +140,15 @@ std::vector<CommandSpec> console_commands() {
                {"unlock-file", "FILE",
                 "Also unlock with the passphrase in this file (servers that start unattended)"},
                {"long-term", "",
-                "Make the root, log, and witness keys ML-DSA-65 (post-quantum), for records that "
-                "must verify for decades (the first run's question, answered yes)"}}),
+                "Use ML-DSA-65 for root, log and witness, and ML-KEM-768 for keys, vault and "
+                "backups"}}),
          cmd_console_setup,
          "What the console's first run does, for scripts: makes the console's keys (sealed),\n"
          "the ledger, and its owner, who acts in person with the passkey given, and prints the\n"
          "recovery code once. The directory must hold no ledger yet. With --long-term the\n"
-         "ledger's own keys are post-quantum from its genesis; otherwise they are Ed25519, and\n"
-         "Settings in the console (or kanhe-console long-term) prepares the ledger for the long\n"
-         "term later."},
+         "ledger signs with ML-DSA-65 from genesis and local storage uses ML-KEM-768.\n"
+         "Otherwise it uses Ed25519 and X25519. Changing ledger signatures later does\n"
+         "not migrate storage. Use restore --post-quantum to upgrade a backup."},
         {{"long-term"},
          "Move the console's root and log keys to post-quantum signatures (ML-DSA-65)",
          "Console",
@@ -516,12 +519,19 @@ std::vector<CommandSpec> console_commands() {
          1,
          1,
          with({ledger_option,
+               {"post-quantum", "", "Re-seal storage with ML-KEM-768 in a new --ledger directory"},
+               {"unlock-file", "FILE", "Set a fresh passphrase slot with --post-quantum"},
                {"recovery-code-file", "FILE",
                 "The recovery code, on its first line (default: asked on the terminal)"}}),
          cmd_console_restore,
          "Opens the backup with the recovery code, restores the ledger (every entry and\n"
          "checkpoint re-validated) and its console, and audits it. Then console run serves\n"
-         "it, locked until the recovery code or the owner's passkey unlocks it."},
+         "it, locked until the recovery code or the owner's passkey unlocks it.\n"
+         "With --post-quantum, use a new directory. Save the new recovery code printed\n"
+         "once (including in --json) and keep the old code for old backups. Signing keys and\n"
+         "passkey identities stay the same. The backup folder and unlock slots are reset.\n"
+         "Unlock with the new code or --unlock-file, then sign in again to re-enable passkey\n"
+         "unlock. Choose a new backup folder and test a fresh backup before switching."},
         {{"service", "install"},
          "Run the web console in the background, from each login",
          "Console",

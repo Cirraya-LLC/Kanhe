@@ -113,7 +113,13 @@ const slotKinds = () =>
     // Step 2: the recovery sheet, shown once; going on needs it kept.
     await page.getByRole("heading", { name: "Your recovery code" }).waitFor();
     const code = (await page.locator("#recovery-code").textContent()).trim();
-    assert.match(code, /^[A-Z2-7]{4}(-[A-Z2-7]{4}){5}-[A-Z2-7]{2}$/);
+    assert.match(code, /^[A-Z2-7]{4}(-[A-Z2-7]{4}){12}$/);
+    const originalViewport = page.viewportSize();
+    await page.setViewportSize({ width: 320, height: 620 });
+    assert.ok(await page.locator("#recovery-code").evaluate((box) =>
+      box.scrollWidth <= box.clientWidth + 1 && box.getBoundingClientRect().right <= innerWidth),
+      "the entire recovery code fits a narrow sheet");
+    await page.setViewportSize(originalViewport);
     await click(page.getByRole("button", { name: "Continue" }));
     await page.getByText("Print or save the code first").waitFor();
     const downloading = page.waitForEvent("download");

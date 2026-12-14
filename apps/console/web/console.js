@@ -2849,10 +2849,20 @@ function readinessView(r, s) {
     }
     row("delivery", r.delivery === r.relay ? storageKey(r.delivery)
         : [storageKey(r.delivery), storageKey(r.relay)].join(" / "));
+    row("executor_secrets", storageKey(r.executor_secrets));
     row("unchecked_items", t("readiness.unchecked_list"));
-    return [el("h2", { id: "readiness-title", text: t("readiness.title") }),
+    const view = [el("h2", { id: "readiness-title", text: t("readiness.title") }),
             list, el("p", { class: "hint" }, t("readiness.trust"), " ",
                      el("a", { href: "#/verify", text: t("nav.verify") }))];
+    if (r.console_keys === "X25519" || r.vault === "X25519") {
+        view.push(el("details", { id: "storage-upgrade" },
+                     el("summary", { text: t("readiness.upgrade") }),
+                     el("p", {}, t("readiness.backup_first"), " ",
+                        el("a", { href: "#/settings/backups", text: t("settings.backups") })),
+                     el("code", { text: "kanhe-console restore FILE --ledger NEW_DIR --post-quantum" }),
+                     el("p", { text: t("readiness.upgrade_after") })));
+    }
+    return view;
 }
 
 /// Settings, "Keep records verifiable for decades": the ledger's long-term

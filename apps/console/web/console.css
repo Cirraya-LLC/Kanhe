@@ -497,6 +497,8 @@ dl.facts > * { margin: 0; border-bottom: 1px solid var(--line); padding-block: 0
 dl.facts dt { padding-right: 1rem; color: var(--muted); }
 dl.readiness { border: 1px solid var(--edge); background: var(--surface); box-shadow: var(--inset); }
 dl.readiness > * { padding: 0.48rem 0.75rem; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+#storage-upgrade { margin: 0.75rem 0; }
+#storage-upgrade code { display: block; white-space: normal; overflow-wrap: anywhere; user-select: all; }
 dl.readiness dt { background: var(--subtle); }
 dl.readiness dd { margin: 0; }
 dl.readiness dd[data-check="vault"], dl.readiness dd[data-check="console_keys"],
