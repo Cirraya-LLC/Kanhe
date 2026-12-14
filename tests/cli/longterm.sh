@@ -88,6 +88,7 @@ run ledger long-term --help | contains -- '--for-approval'
 run evidence renew --help | contains 'GET URL/v1/renewal'
 run witness cosign --help | contains 'dated'
 run status --help | contains 'long-term status'
+run status --help | contains 'readiness report'
 run help --json | json '[c["command"] for c in d]' > commands.txt
 contains "'ledger long-term'" commands.txt || fail "help --json: ledger long-term"
 contains "'evidence renew'" commands.txt || fail "help --json: evidence renew"
@@ -116,9 +117,23 @@ run status --json > status.json
 json 'd["long_term"]["post_quantum"], d["long_term"]["genesis_post_quantum"]' < status.json |
     contains -x 'False False' || fail "status: $(cat status.json)"
 json 'd["long_term"]["last_post_quantum_cosignature"] is None' < status.json | contains -x True
+json 'd["readiness"]["vault"], d["readiness"]["console_keys"], d["readiness"]["transport"]' \
+    < status.json | contains -x 'X25519 not-configured not-checked' || fail "storage readiness"
+json 'd["readiness"]["existing_backups"], d["readiness"]["evidence"]' < status.json |
+    contains -x 'not-checked verify-separately' || fail "trust is per proof"
+# A damaged public descriptor never turns a status check into an unlock or a success.
+cp ledger/vault/vault.pub vault-original
+printf 'damaged' > ledger/vault/vault.pub
+run status --json | json 'd["readiness"]["vault"]' | contains -x unknown
+mv vault-original ledger/vault/vault.pub
+mkdir -p ledger/console
+ln -s ../vault/vault.pub ledger/console/node.pub
+run status --json | json 'd["readiness"]["console_keys"]' | contains -x unknown
+rm ledger/console/node.pub
 run status > out.txt
 contains 'long term:     root key Ed25519 (classical)' out.txt || fail "status in words"
 contains 'run kanhe ledger long-term' out.txt || fail "the advice"
+contains 'storage keys:  vault X25519' out.txt || fail "readiness in words"
 
 # Two witnesses follow it from its genesis: a classical one, and one whose key is ML-DSA.
 run ledger genesis --out genesis.entry > /dev/null
@@ -274,6 +289,7 @@ if sed -n 1p responses.txt | contains -E '"name":"kanhe_[a-z_]*(rotate|long_term
     fail "an MCP tool changes keys"
 fi
 [ "$(result 2 "['long_term']['post_quantum']")" = True ] || fail "MCP ledger status: $(cat responses.txt)"
+[ "$(result 2 "['readiness']['vault']")" = X25519 ] || fail "MCP storage readiness"
 [ "$(result 3 "['verified'], d['result']['structuredContent']['long_term']['post_quantum']")" = \
     "True False" ] || fail "MCP verify: $(cat responses.txt)"
 

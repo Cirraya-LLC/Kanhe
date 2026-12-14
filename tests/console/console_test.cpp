@@ -6063,6 +6063,11 @@ TEST_CASE("a first run for records that last decades makes the ledger's keys pos
     const auto lt = answer_of(f.w.get("/console/api/long-term", owner));
     CHECK(lt["status"]["post_quantum"] == true);
     CHECK(lt["status"]["genesis_post_quantum"] == true);
+    CHECK(lt["readiness"]["people"]["classical"] == 1);
+    CHECK(lt["readiness"]["machines"]["classical"] == 1);
+    CHECK(lt["readiness"]["presence"]["classical"] == 1);
+    CHECK(lt["readiness"]["transport"] == "not-checked");
+    CHECK(lt["readiness"]["evidence"] == "verify-separately");
     CHECK(lt["next"].is_null());
     CHECK(lt["remaining"].empty());
     CHECK(answer_of(f.w.get("/console/api/home", owner))["long_term"]["log_key_classical"] ==
@@ -6198,6 +6203,10 @@ TEST_CASE("preparing for the long term is an owner's, unlocked, with the next ke
     CHECK(f.w.post_as("/console/api/prepare", convert, admin).status == 403);
     CHECK(f.w.post_as("/console/api/prepare", convert, viewer).status == 403);
     auto lt = answer_of(f.w.get("/console/api/long-term", admin));
+    CHECK(lt["readiness"]["vault"] == "X25519");
+    CHECK(lt["readiness"]["console_keys"] == "X25519");
+    CHECK(lt["readiness"]["new_console_backups"] == "X25519");
+    CHECK(answer_of(f.w.get("/console/api/long-term", viewer))["readiness"].is_null());
     CHECK(lt["may_convert"] == false);
     CHECK(lt["why_not"] == "owner");
     CHECK(

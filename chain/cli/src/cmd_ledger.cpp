@@ -5,6 +5,7 @@
 #include <print>
 #include <span>
 
+#include <kanhe/client/readiness.hpp>
 #include <kanhe/core/cbor.hpp>
 #include <kanhe/node/archive.hpp>
 #include <kanhe/node/long_term.hpp>
@@ -52,6 +53,9 @@ Json status_json(Session& session) {
     // Whether its keys and attestations carry its evidence past the
     // classical algorithms (spec v0.21), with advice.
     out["long_term"] = Json::parse(node::long_term_json(session.ledger(), session.now()).dump());
+    out["readiness"] = client::post_quantum_readiness(
+        session.ledger(),
+        session.server_url().empty() ? std::optional(session.directory()) : std::nullopt);
     // The ledgers archived beside this one (archive add), as a server's
     // GET /v1/status shows them.
     if (session.server_url().empty()) {
@@ -78,6 +82,22 @@ void print_archives(const Json& a) {
     for (const Json& line : a["advice"]) {
         std::println("               {}", line.get<std::string>());
     }
+}
+
+void print_readiness(const Json& r) {
+    const auto tally = [&](std::string_view group) {
+        const auto& keys = r.at(group);
+        return std::format("{}/{}", keys.at("post_quantum").get<std::size_t>(),
+                           keys.at("classical").get<std::size_t>());
+    };
+    std::println("active keys:   people {}, machines {}, presence {} (post-quantum/classical)",
+                 tally("people"), tally("machines"), tally("presence"));
+    std::println("storage keys:  vault {}, console {}, new console backups {}",
+                 r["vault"].get<std::string>(), r["console_keys"].get<std::string>(),
+                 r["new_console_backups"].get<std::string>());
+    std::println("exchange:      delivery {}, relay {}. TLS and old backups not checked.",
+                 r["delivery"].get<std::string>(), r["relay"].get<std::string>());
+    std::println("proofs:        check each file with kanhe verify and the witnesses you trust.");
 }
 
 /// The status's long-term block, in words.
@@ -199,6 +219,7 @@ int cmd_status(const Args& args) {
                      s["instances"].get<std::size_t>());
     }
     print_long_term(s["long_term"]);
+    print_readiness(s["readiness"]);
     if (s.contains("archives")) {
         print_archives(s["archives"]);
     }

@@ -36,6 +36,7 @@
 #include <kanhe/client/long_term.hpp>
 #include <kanhe/client/public_witnesses.hpp>
 #include <kanhe/client/ranges.hpp>
+#include <kanhe/client/readiness.hpp>
 #include <kanhe/client/renewals.hpp>
 #include <kanhe/client/support.hpp>
 #include <kanhe/console/console.hpp>
@@ -334,6 +335,9 @@ nlohmann::json Console::long_term_view(Role role) const {
         why_not = "restart";
     }
     return {{"status", long_term_status()},
+            {"readiness", may_hold_keys(role) ? client::post_quantum_readiness(
+                                                    *served, services_.directory.parent_path())
+                                              : nlohmann::json(nullptr)},
             {"steps", std::move(steps)},
             {"remaining", std::move(remaining)},
             {"next", next.empty() ? nlohmann::json() : nlohmann::json(next)},

@@ -21,6 +21,7 @@ add_library(kanhe_client
     src/public_witnesses.cpp
     src/network_witnesses.cpp
     src/ranges.cpp
+    src/readiness.cpp
     src/records.cpp
     src/relay.cpp
     src/relay_client.cpp

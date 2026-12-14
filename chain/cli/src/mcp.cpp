@@ -29,6 +29,7 @@
 #include <kanhe/client/approvals.hpp>
 #include <kanhe/client/peers.hpp>
 #include <kanhe/client/ranges.hpp>
+#include <kanhe/client/readiness.hpp>
 #include <kanhe/core/protocol/contract_evidence.hpp>
 #include <kanhe/core/protocol/evidence.hpp>
 #include <kanhe/core/protocol/record_types.hpp>
@@ -610,6 +611,10 @@ private:
                 out["peers"] = std::move(peers);
                 // Read only: rotating keys is the owner's, never an agent's.
                 out["long_term"] = node::long_term_json(session.ledger(), session.now());
+                out["readiness"] = client::post_quantum_readiness(
+                    session.ledger(), session.server_url().empty()
+                                          ? std::optional(session.directory())
+                                          : std::nullopt);
                 return out;
             });
 

@@ -78,6 +78,8 @@ contains 'not the one expected' out.txt
 run status --cache "$CACHE" --ledger-id "$LEDGER_ID" --json | json 'd["ledger_id"]' | contains -x "$LEDGER_ID"
 # Pinned now: no --ledger-id needed.
 run status --cache "$CACHE" | contains 'Client Org'
+run status --cache "$CACHE" --json | json 'd["readiness"]["vault"], d["readiness"]["console_keys"]' |
+    contains -x 'not-checked not-checked' || fail "a mirror cannot assess the server's storage"
 [ -d "$CACHE/$LEDGER_ID" ] || fail "no mirror in the cache"
 
 ALICE="$(run actor add --cache "$CACHE" --as root.key --kind person --name Alice --key alice.pub --json | json 'd["statement_id"]')"

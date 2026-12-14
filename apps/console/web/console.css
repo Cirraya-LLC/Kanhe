@@ -495,6 +495,12 @@ dl.facts {
 }
 dl.facts > * { margin: 0; border-bottom: 1px solid var(--line); padding-block: 0.675rem; }
 dl.facts dt { padding-right: 1rem; color: var(--muted); }
+dl.readiness { border: 1px solid var(--edge); background: var(--surface); box-shadow: var(--inset); }
+dl.readiness > * { padding: 0.48rem 0.75rem; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+dl.readiness dt { background: var(--subtle); }
+dl.readiness dd { margin: 0; }
+dl.readiness dd[data-check="vault"], dl.readiness dd[data-check="console_keys"],
+dl.readiness dd[data-check="new_backups"], dl.readiness dd[data-check="delivery"] { font-family: var(--mono); }
 main > dl.facts, main > .events { background: var(--surface); border: 1px solid var(--line); padding: 1rem 1.5rem; }
 dl.facts > :nth-last-child(-n+2) { border-bottom: 0; }
 main > .events { padding-left: 2.75rem; }
@@ -1014,6 +1020,8 @@ body:not(.signed-in) main:has(.welcome) { padding: 2.25rem 2rem 1.25rem; }
     dl.facts { grid-template-columns: minmax(0, 1fr); }
     dl.facts dt { padding: 0.7rem 0 0.15rem; border: 0; font-size: 0.825rem; }
     dl.facts dd { padding-top: 0; }
+    dl.readiness dt, dl.readiness dd { padding-inline: 0.75rem; background: transparent; }
+    dl.readiness dd { padding-bottom: 0.625rem; }
     .sheet .code { font-size: 1.125rem; }
 }
 @media (max-width: 32rem) {

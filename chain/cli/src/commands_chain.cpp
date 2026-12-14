@@ -110,7 +110,10 @@ std::vector<CommandSpec> chain_commands() {
          "post-quantum (ML-DSA), whether the genesis named such keys, when a witness last\n"
          "cosigned with an ML-DSA key, and which time-stamp authority's certificate expires\n"
          "within 90 days, with advice: kanhe ledger long-term moves the keys, and kanhe\n"
-         "evidence renew brings exported evidence up to date."},
+         "evidence renew brings exported evidence up to date. The readiness report counts\n"
+         "active signing and presence keys and identifies the local vault and console storage\n"
+         "keys. It does not open old backups, check TLS, or decide which proof files to trust.\n"
+         "With --server, storage on the remote host is marked not-checked."},
         {{"audit"},
          "Re-validate the whole ledger and every stored checkpoint",
          "Ledger",

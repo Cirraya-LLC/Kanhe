@@ -424,6 +424,11 @@ kanhe-console settings show
   once they have approved it the new passkey becomes the owner's only one and signs in, the lost
   one stops, and the owner's other sessions end. Until then nothing changes. As `kanhe ledger
   guardians set|show|remove` do.
+- **Post-quantum readiness.** Owners and admins can jump directly to this section in Settings
+  in the desktop and web console. It separates the whole signing history from the algorithms
+  for new private files and backups, lists active signing and presence key counts, and links
+  to Verify for checking a specific proof. The same inventory appears in `kanhe status --json`.
+  A missing or unreadable public key is reported separately. No secret is needed.
 - **Evidence for decades** (spec v0.21, section 11.1). A future quantum computer could forge
   the signatures in use today; Settings, "Keep records verifiable for decades", says in plain
   words where the ledger stands, as `kanhe status` does: whether its top (root) key and log key

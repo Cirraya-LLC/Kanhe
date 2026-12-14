@@ -600,6 +600,15 @@ default, makes its ledger's root and log keys ML-DSA-65 from the genesis), prepa
 begun with classical keys from Settings, as `ledger long-term` does, and renews proof files
 someone brings back ([apps/console](apps/console/README.md)).
 
+**Post-quantum readiness.** In `kanhe status --json`, `long_term` distinguishes the current
+root and log keys, the genesis and every rotation. The adjacent `readiness` block counts
+active people's, agent and device signing keys and presence credentials by algorithm family.
+It identifies the public keys used for new vault files, console keys and console backups.
+The same check is available in Settings and through the read-only MCP ledger status tool.
+It never unlocks a key. A remote mirror leaves the server's storage unchecked. TLS connections
+and previous backups are outside this check. Use `kanhe verify` with the witnesses you trust
+to establish coverage of an individual proof file.
+
 ```sh
 # A ledger begun with classical keys has exported evidence.cbor; its status advises.
 kanhe status                        # long term: root key Ed25519 (classical), ...

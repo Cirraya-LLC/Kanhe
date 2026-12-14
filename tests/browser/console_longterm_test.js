@@ -153,7 +153,27 @@ const reminder = "These records rely on signatures a future quantum computer cou
     assert.equal(await a.getByRole("link", { name: reminder }).count(), 0);
     await settings(a);
     assert.equal(await statusLine(a),
-                 "This ledger began with long-term keys: its records stay verifiable for decades.");
+                 "The ledger has used post-quantum root and log keys since its first entry.");
+    const readiness = JSON.parse(alice.run("status", "--json")).readiness;
+    await a.getByRole("heading", { name: "Post-quantum readiness" }).waitFor();
+    for (const [row, value] of Object.entries({ history: "ML-DSA throughout", vault: readiness.vault,
+                                               console_keys: readiness.console_keys,
+                                               new_backups: readiness.new_console_backups,
+                                               people: "0 post-quantum · 1 classical" })) {
+      assert.equal(await a.locator(`#readiness-facts [data-check="${row}"]`).innerText(), value);
+    }
+    const originalSize = a.viewportSize();
+    await a.setViewportSize({ width: 320, height: 620 });
+    for (const [locale, title] of [["zh-Hans-CN", "后量子就绪情况"], ["zh-Hant-HK", "後量子準備情況"],
+                                   ["en", "Post-quantum readiness"]]) {
+      if (!await a.locator("#language").isVisible()) await a.locator("#menu").click();
+      await a.locator("#language").selectOption(locale);
+      if (await a.locator("#menu").getAttribute("aria-expanded") === "true") await a.locator("#menu").click();
+      await a.getByRole("heading", { name: title }).waitFor();
+      assert.equal(await a.locator("#readiness-facts").evaluate((box) =>
+        box.scrollWidth <= box.clientWidth + 1 && box.getBoundingClientRect().right <= innerWidth), true);
+    }
+    await a.setViewportSize(originalSize);
     assert.equal(await a.getByRole("button", { name: "Prepare for the long term" }).count(), 0);
 
     // Bob: no. Today's keys, and Home reminds him.
@@ -214,6 +234,8 @@ const reminder = "These records rely on signatures a future quantum computer cou
     await b.getByRole("button", { name: "Settings" }).click();
     await b.getByRole("heading", { name: "Keep records verifiable for decades" }).waitFor();
     assert.match(await statusLine(b), /^This ledger's keys are long-term keys now\./);
+    assert.equal(await b.locator('[data-check="history"]').innerText(), "Classical keys at creation");
+    assert.equal(await b.locator('[data-check="vault"]').innerText(), "X25519");
     assert.equal(await b.getByRole("button", { name: "Prepare for the long term" }).count(), 0);
     await b.getByRole("link", { name: "Home" }).click();
     await b.getByRole("heading", { name: "Home" }).waitFor();
@@ -241,7 +263,7 @@ const reminder = "These records rely on signatures a future quantum computer cou
     assert.match(path.basename(renewed), /^proof-[0-9a-f]{12}-renewed\.cbor$/);
     await b.getByText(/^Renewed: saved proof-[0-9a-f]{12}-renewed\.cbor, now up to the checkpoint of \d+ entries/)
       .waitFor();
-    await b.getByText(/^Stays verifiable for decades: a long-term signature covers it \(a witness, at \d+ entries\)\.$/)
+    await b.getByText(/^A post-quantum signature covers this proof \(a witness, at \d+ entries\)\.$/)
       .waitFor();
     const report = JSON.parse(bob.run("verify", renewed, "--ledger-id", bob.id, "--witness", witness.pub,
                                       "--json"));
@@ -254,7 +276,7 @@ const reminder = "These records rely on signatures a future quantum computer cou
     await b.getByRole("heading", { name: "Verify a proof" }).waitFor();
     await b.locator("#verify-proof").setInputFiles(renewed);
     await b.getByText(/^Verified, but whose ledger\?$/).waitFor();
-    await b.getByRole("definition").filter({ hasText: /^(Stays verifiable for decades|No long-term signature covers it yet)/ })
+    await b.getByRole("definition").filter({ hasText: /^(A post-quantum signature covers this proof|No long-term signature covers it yet)/ })
       .waitFor();
 
     // Alice's console refuses Bob's proof file: another ledger's.
