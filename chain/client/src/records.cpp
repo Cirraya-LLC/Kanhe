@@ -256,7 +256,10 @@ namespace {
 
 Bytes seal_box(ByteView recipient, ByteView info, ByteView aad, ByteView plain) {
     const auto sealed =
-        unwrap(crypto::openssl::seal_storage(recipient, info, aad, plain), "sealing private data");
+        unwrap(crypto::openssl::seal_storage(recipient, info, aad, plain),
+               plain.empty() && recipient.size() == crypto::openssl::hpke_public_key_size
+                   ? "sealing an empty attachment with X25519 (try ML-KEM-768)"
+                   : "sealing private data");
     const auto& suite = crypto::openssl::hpke_suite;
     const bool ml_kem = recipient.size() == crypto::openssl::ml_kem_public_size;
     const auto identifier = ml_kem

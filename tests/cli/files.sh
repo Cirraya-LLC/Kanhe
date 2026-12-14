@@ -96,8 +96,8 @@ cp saved.cbor local/vault/files/*/1.cbor
 run record file remove --ledger local "$RECORD" photo.jpg > /dev/null
 run record file add --ledger local "$RECORD" photo.jpg > /dev/null
 
-# A dry run validates every kept item without generating the new key. A
-# damaged object must fail before the original directory can be replaced.
+# A dry run tries the new encryption in memory. A damaged object must
+# fail before the original directory can be replaced.
 run vault rekey --help | contains -- '--dry-run'
 run vault rekey --help | contains -- '--vault-kem'
 run init --help | contains -- '--vault-kem'
@@ -112,6 +112,41 @@ expect_exit 1 init --ledger reject --name mismatch --root-key root.key --log-key
 [ ! -e reject ] || fail "a rejected key pair must not make a ledger"
 run init --ledger fresh --name fresh --root-key root.key --log-key log.key --vault-kem ml-kem-768 \
     --json | json 'd["readiness"]["vault"]' | contains -x ML-KEM-768
+# Even an empty vault must test the actual recipient. This X25519 key
+# has the correct length, but the provider cannot encapsulate to it.
+python3 - <<'PY'
+from pathlib import Path
+key = Path("local/vault/vault.pub").read_bytes()
+Path("unusable.pub").write_bytes(key[:-32] + bytes([1]) + bytes(31))
+PY
+cp fresh/vault/vault.pub fresh.pub
+expect_exit 2 vault rekey --ledger fresh --new-public-key unusable.pub --vault-kem x25519 --dry-run
+expect_exit 2 vault rekey --ledger fresh --new-public-key unusable.pub --vault-kem x25519
+cmp fresh.pub fresh/vault/vault.pub
+[ ! -e fresh/vault.next ] || fail "a refused public key left a staging vault"
+
+# Some OpenSSL HPKE implementations refuse empty plaintext. A downgrade
+# must give the same result in the dry run and during the actual switch.
+: > zero.bin
+ZERO="$(run record issue --ledger fresh --as root.key --type example.org.file/1 \
+    --field size=0 --attach zero.bin --keep-files --json | json 'd["record"]["id"]')"
+run vault rekey --ledger fresh --new-public-key pq.key.pub --dry-run --json |
+    json 'd["files"], d["algorithm"]' | contains -x '1 ML-KEM-768'
+export KANHE_NEW_PASSPHRASE="$KANHE_PASSPHRASE"
+if run vault rekey --ledger fresh --vault-kem x25519 --dry-run > out.txt 2>&1; then
+    cmp fresh.pub fresh/vault/vault.pub
+    run vault rekey --ledger fresh --vault-kem x25519 --json |
+        json 'd["algorithm"], d["reopened"]' | contains -x 'X25519 True'
+else
+    contains 'empty attachment with X25519' out.txt
+    expect_exit 2 vault rekey --ledger fresh --vault-kem x25519
+    contains 'empty attachment with X25519' out.txt
+    cmp fresh.pub fresh/vault/vault.pub
+fi
+[ ! -e fresh/vault.next ] || fail "a vault with an empty attachment left a staging directory"
+run record file get --ledger fresh "$ZERO" zero.bin --out zero-again.bin > /dev/null
+cmp zero.bin zero-again.bin
+
 run init --ledger external --name external --root-key root.key --log-key log.key \
     --vault-public-key pq.key.pub --json | json 'd["readiness"]["vault"]' | contains -x ML-KEM-768
 OTHER="$(run record issue --ledger external --as root.key --type example.org.photo/1 \
@@ -132,7 +167,6 @@ run vault rekey --ledger local --dry-run --vault-kem ml-kem-768 --json |
     contains -x 'True ML-KEM-768 2 1'
 cmp old.pub local/vault/vault.pub
 [ ! -e local/vault.next ] || fail "a dry run wrote a vault"
-export KANHE_NEW_PASSPHRASE="$KANHE_PASSPHRASE"
 cp local/vault/files/"$RECORD"/1.cbor original.cbor
 printf 'broken' > local/vault/files/"$RECORD"/1.cbor
 expect_exit 2 vault rekey --ledger local --vault-kem ml-kem-768

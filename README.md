@@ -361,7 +361,9 @@ ML-DSA-65 for root, log and witness signatures. Upgrade every reader and writer 
 Older builds cannot open the [new storage format](spec/README.md#local-storage-formats).
 
 For a **standalone vault**, stop writes, verify a backup and finish pending approvals.
-Run the first two commands to inspect the key and validate every stored item before switching.
+The dry run checks every source item and tries the target encryption in memory. It uses
+a temporary key unless you supply a public key. It writes no new vault or key. Some
+OpenSSL builds cannot seal empty attachments with X25519. Use ML-KEM-768 in that case.
 
 ```sh
 kanhe vault status --ledger DIR

@@ -1830,7 +1830,7 @@ std::vector<CommandSpec> chain_commands() {
          with({ledger_option,
                vault_key_option,
                {"vault-kem", "KEM", "ml-kem-768 or x25519 (default: keep the current algorithm)"},
-               {"dry-run", "", "Validate the source and report the plan without writing a vault"},
+               {"dry-run", "", "Check all items and try the target encryption in memory"},
                {"new-public-key", "FILE",
                 "Re-seal to this public key (default: generate <ledger>/vault/vault.key)"},
                passphrase_file_option,

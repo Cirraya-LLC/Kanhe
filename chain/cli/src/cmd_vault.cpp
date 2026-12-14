@@ -180,7 +180,13 @@ int cmd_vault_rekey(const Args& args) {
                     {"algorithm", crypto::openssl::storage_name(kem)}};
     };
     if (dry_run) {
-        const auto count = reseal_vault(session, old_key, nullptr);
+        std::optional<StorageKey> trial;
+        if (new_public.empty()) {
+            trial.emplace(unwrap(StorageKey::generate(kem), "generating a temporary vault key"));
+        }
+        const NewVault target{std::nullopt, trial ? trial->public_key() : ByteView{new_public},
+                              trial ? &*trial : nullptr};
+        const auto count = reseal_vault(session, old_key, target);
         if (args.json()) {
             print_json(attributes(count));
         } else {
@@ -215,7 +221,7 @@ int cmd_vault_rekey(const Args& args) {
             new_public.assign(key.public_key().begin(), key.public_key().end());
         }
         const NewVault target{next, new_public, generated ? &*generated : nullptr};
-        count = reseal_vault(session, old_key, &target);
+        count = reseal_vault(session, old_key, target);
         write_file(next / "vault.pub", encode_vault_public_key(new_public), false);
         const auto saved = decode_vault_public_key(read_file(next / "vault.pub"));
         if (!saved || *saved != new_public) {

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <optional>
 
 #include <kanhe/client/session.hpp>
 #include <kanhe/crypto/openssl.hpp>
@@ -19,18 +20,19 @@ struct VaultInventory {
 };
 
 struct NewVault {
-    std::filesystem::path directory;
+    /// Absent for a dry run. Exercise the same encryption in memory.
+    std::optional<std::filesystem::path> directory;
     ByteView recipient;
     /// Absent for a key kept elsewhere. A local key reopens every new file.
     const crypto::openssl::StorageKey* verify = nullptr;
 };
 
-/// Validate a local vault, including the attachments and request keys beside
-/// the records. With a target, re-seal each item into a separate directory.
+/// Check and re-seal every local record, attachment and request key. A dry
+/// run discards each result after checking it.
 /// The caller owns the directory swap and the new private key, if any.
 [[nodiscard]] VaultInventory
 reseal_vault(const Session& session,
              const std::function<const crypto::openssl::StorageKey&()>& current,
-             const NewVault* target);
+             const NewVault& target);
 
 } // namespace kanhe::client

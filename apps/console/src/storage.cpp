@@ -145,7 +145,7 @@ void replace_storage(const client::Session& session, std::string_view code,
     }
     const client::NewVault target{destination, *written, &recovered};
     result.vault =
-        client::reseal_vault(session, [&]() -> const StorageKey& { return previous; }, &target);
+        client::reseal_vault(session, [&]() -> const StorageKey& { return previous; }, target);
 
     // This tree is private and disposable. Keep users, passkeys, configuration
     // and activity intact. No old slot or externally readable vault.key belongs
