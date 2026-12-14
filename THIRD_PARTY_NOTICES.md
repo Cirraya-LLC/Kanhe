@@ -54,6 +54,12 @@ Where each component ends up:
 | GitHub Action `msys2/setup-msys2` | v2.33.0, pinned to its commit | MIT | <https://github.com/msys2/setup-msys2> | The Windows build |
 | `gcc:16-trixie` container image | | Various | <https://hub.docker.com/_/gcc> | CI, and the Docker image's build stage (not its final image) |
 
+The public numerical test data in `testvectors/acvp.json` come from the
+[National Institute of Standards and Technology (NIST) ACVP project](https://github.com/usnistgov/ACVP-Server/tree/c719d09ba78c58c8a2083f0967c23fafb2e088bc/gen-val/json-files).
+On 2026-12-14 Kanhe selected the applicable cases, kept public fields, normalized hex
+and assigned COSE signature identifiers. No NIST software is included.
+See the [upstream notice](https://github.com/usnistgov/ACVP-Server/blob/c719d09ba78c58c8a2083f0967c23fafb2e088bc/README.md#license).
+
 ## Notices
 
 ### Apache License 2.0

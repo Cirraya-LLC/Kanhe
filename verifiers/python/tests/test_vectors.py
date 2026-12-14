@@ -84,6 +84,15 @@ class Hashes(unittest.TestCase):
 
 
 class Signatures(unittest.TestCase):
+    def test_nist_acvp(self):
+        vectors = load("acvp.json")["signatures"]
+        self.assertEqual(len(vectors), 10)
+        for v in vectors:
+            with self.subTest(source=v["source"], group=v["group"], case=v["case"]):
+                key = crypto.parse_public_key([v["algorithm"], hx(v["public_key"])])
+                self.assertEqual(crypto.verify_signature(key, hx(v["message"]), hx(v["signature"])),
+                                 v["valid"])
+
     def test_vectors(self):
         for i, v in enumerate(load("signatures.json")["vectors"]):
             with self.subTest(i=i, name=v["name"], source=v["source"]):

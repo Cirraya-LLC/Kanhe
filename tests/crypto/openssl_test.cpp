@@ -87,6 +87,59 @@ TEST_CASE("multi-part digest equals the digest of the concatenation", "[crypto][
     }
 }
 
+TEST_CASE("NIST ACVP signatures use the pure ML-DSA interface with an empty context",
+          "[crypto][openssl][vectors]") {
+    const auto data = load_vectors("acvp.json");
+    const auto& signatures = data.at("signatures");
+    REQUIRE(signatures.size() == 10);
+    for (const auto algorithm : {SigAlg::ml_dsa_44, SigAlg::ml_dsa_65, SigAlg::ml_dsa_87}) {
+        INFO(crypto::name(algorithm));
+        int valid = 0;
+        int invalid = 0;
+        for (const auto& v : signatures) {
+            if (v.at("algorithm").get<std::int64_t>() != crypto::cose_id(algorithm)) {
+                continue;
+            }
+            INFO(v.at("source") << " group " << v.at("group") << " case " << v.at("case"));
+            const crypto::PublicKey key{algorithm, hex_field(v.at("public_key"))};
+            const auto status =
+                provider().verify(key, hex_field(v.at("message")), hex_field(v.at("signature")));
+            if (v.at("valid").get<bool>()) {
+                CHECK(status);
+                ++valid;
+            } else {
+                REQUIRE_FALSE(status);
+                CHECK(status.error().code == Errc::verification_failed);
+                ++invalid;
+            }
+        }
+        CHECK(valid == 2);
+        CHECK(invalid == (algorithm == SigAlg::ml_dsa_44 ? 2 : 1));
+    }
+}
+
+TEST_CASE("NIST ACVP checks for ML-KEM-768 encapsulation keys", "[crypto][openssl][vectors]") {
+    const auto data = load_vectors("acvp.json");
+    const auto& recipients = data.at("ml_kem_768_recipients");
+    REQUIRE(recipients.size() == 10);
+    int valid = 0;
+    for (const auto& v : recipients) {
+        INFO("group " << v.at("group") << " case " << v.at("case"));
+        const auto key = hex_field(v.at("public_key"));
+        REQUIRE(key.size() == crypto::openssl::ml_kem_public_size);
+        const auto result = crypto::openssl::storage_recipient(key);
+        if (v.at("valid").get<bool>()) {
+            REQUIRE(result);
+            CHECK(*result == crypto::openssl::StorageKem::ml_kem_768);
+            ++valid;
+        } else {
+            REQUIRE_FALSE(result);
+            CHECK(result.error().code == Errc::invalid_argument);
+        }
+    }
+    CHECK(valid == 5);
+}
+
 TEST_CASE("signatures from independent implementations verify", "[crypto][openssl][vectors]") {
     const auto document = load_vectors("signatures.json");
     int valid = 0;
