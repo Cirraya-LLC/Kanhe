@@ -303,9 +303,16 @@ async function waitRunning() {
     await page.getByRole("heading", { name: "Photo", level: 1 }).waitFor();
     await page.goBack();
     await rowsOfFirstTable(2);
+    // Reload restores both submitted searches without keeping unsent edits.
+    await page.locator("#search-text").fill("not submitted");
+    await page.reload();
+    await rowsOfFirstTable(2);
+    assert.equal(await page.locator("#search-text").inputValue(), "");
     assert.equal(await page.locator("#search-kind").inputValue(), "example.org.photo/1");
     assert.equal(await page.locator("#search-old").isChecked(), true);
     await page.getByRole("button", { name: "Reset" }).click();
+    await page.reload();
+    await page.locator("#search-kind").waitFor();
     assert.equal(await page.locator("#search-kind").inputValue(), "");
     assert.equal(await page.locator("#search-old").isChecked(), false);
     await page.getByRole("button", { name: "Under contracts" }).click();

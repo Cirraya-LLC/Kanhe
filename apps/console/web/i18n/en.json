@@ -1508,7 +1508,7 @@
   "nav.build": "Configuration",
   "nav.manage": "Administration",
   "jump.title": "Go to…",
-  "jump.search": "Find a page or action",
+  "jump.search": "Find a page, action or record ID",
   "jump.close": "Close",
   "jump.empty": "No matching pages or actions.",
   "jump.section": "Jump to section…",
@@ -1536,5 +1536,6 @@
   "window.hide": "Hide navigation",
   "window.show": "Show navigation",
   "window.expand": "Maximize workspace",
-  "window.restore": "Restore workspace"
+  "window.restore": "Restore workspace",
+  "jump.record": "Open record {id}"
 }

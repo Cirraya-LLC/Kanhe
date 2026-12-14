@@ -1508,7 +1508,7 @@
   "nav.build": "業務設定",
   "nav.manage": "機構管理",
   "jump.title": "快速前往…",
-  "jump.search": "尋找頁面或操作",
+  "jump.search": "尋找頁面、操作或紀錄 ID",
   "jump.close": "關閉",
   "jump.empty": "找不到相符的頁面或操作。",
   "jump.section": "跳至…",
@@ -1536,5 +1536,6 @@
   "window.hide": "收起目錄",
   "window.show": "展開目錄",
   "window.expand": "放大工作區",
-  "window.restore": "還原工作區"
+  "window.restore": "還原工作區",
+  "jump.record": "開啟紀錄 {id}"
 }

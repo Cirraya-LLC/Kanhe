@@ -56,11 +56,12 @@ The title bar lets you hide the directory without leaving the page. In a browser
 you can also maximize the workspace. In a separate app window, use the system's
 window controls. The language and sign-out controls sit at the bottom of the window.
 
-Use **Go to…** (Ctrl+K or ⌘K) to find a page or action by name. The search runs locally.
-Use the arrow keys and Enter to open a result, or Escape to return to your work.
+Use **Go to…** (Ctrl+K or ⌘K) to find a page or action by name, or paste a complete
+64-digit hexadecimal record ID. Typing stays local. Use the arrow keys and Enter to
+open a result, or Escape to return to your work. Opening a record checks access as usual.
 **Find a record** opens the search in **Things**. On an indexed ledger, the records and
-contract views keep their submitted filters separately in memory in this tab. Reset
-clears the current view's filters. Signing out or reloading clears both.
+contract views keep their submitted filters separately in this tab's session storage.
+They survive reloads. Reset clears the current view's filters. Signing out clears both.
 
 On a phone, open the menu for the directory, language and sign-out controls. In
 **Things**, rows stack with their column labels and **Filters** reveals the extra search

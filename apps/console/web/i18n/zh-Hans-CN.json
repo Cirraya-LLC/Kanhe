@@ -1508,7 +1508,7 @@
   "nav.build": "业务配置",
   "nav.manage": "组织管理",
   "jump.title": "快速前往…",
-  "jump.search": "查找页面或操作",
+  "jump.search": "查找页面、操作或记录 ID",
   "jump.close": "关闭",
   "jump.empty": "找不到匹配的页面或操作。",
   "jump.section": "跳转至…",
@@ -1536,5 +1536,6 @@
   "window.hide": "收起目录",
   "window.show": "展开目录",
   "window.expand": "铺满工作区",
-  "window.restore": "还原工作区"
+  "window.restore": "还原工作区",
+  "jump.record": "打开记录 {id}"
 }

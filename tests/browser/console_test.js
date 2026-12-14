@@ -185,6 +185,27 @@ async function waitRunning() {
     await page.locator('#nav [data-route="certificates"][aria-current="page"]').waitFor();
     await page.getByRole("heading", { name: "Certificates", level: 1 }).waitFor();
 
+    // A complete ID opens the existing record route, only on confirmation.
+    const reads = [];
+    const trackRecord = (request) => {
+      if (request.url().includes("/console/api/records/")) reads.push(request.url());
+    };
+    page.on("request", trackRecord);
+    await page.keyboard.press("Control+k");
+    await query.fill(record.slice(1));
+    assert.equal(await switcher.getByRole("link").count(), 0);
+    await query.fill(` ${record.toUpperCase()} `);
+    assert.equal(await switcher.getByRole("link", { name: /^Open record/ }).getAttribute("href"),
+                 `#/thing/${record}`);
+    await query.fill(record + "x");
+    assert.equal(await switcher.getByRole("link").count(), 0);
+    await query.fill(record);
+    assert.equal(reads.length, 0);
+    await page.keyboard.press("Enter");
+    await page.locator("main dd.id").filter({ hasText: record }).waitFor();
+    page.off("request", trackRecord);
+    assert.ok(reads[0].endsWith(`/records/${record}`));
+
     // Things, reached by keyboard.
     await page.getByRole("link", { name: "Things" }).focus();
     await page.keyboard.press("Enter");
@@ -199,6 +220,10 @@ async function waitRunning() {
     await page.locator(".skip").focus();
     await page.keyboard.press("Enter");
     assert.equal(await page.locator("main:focus").count(), 1);
+    assert.ok(page.url().endsWith("#/things"));
+    await page.locator("#search-text").fill("this tab only");
+    await page.locator("#search-text").press("Enter");
+    assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes("this tab only")), false);
     assert.ok(page.url().endsWith("#/things"));
 
     // A delayed page cannot replace the next destination. Its previous
@@ -238,6 +263,7 @@ async function waitRunning() {
     await page.getByRole("button", { name: "Sign out" }).click();
     await page.getByRole("heading", { name: "Sign in" }).waitFor();
     assert.equal(JSON.parse(run("kanhe-console", "status", "--json")).sessions, 0);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem("kanhe.filters")), null);
     assert.equal(await page.locator("#jump").isVisible(), false);
     assert.equal(await page.locator("#nav").isVisible(), false);
     await page.getByRole("button", { name: "Sign in with a passkey" }).click();

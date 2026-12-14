@@ -8,6 +8,7 @@
 const LANGUAGES = ["en", "zh-Hant-HK", "zh-Hans-CN"];
 const SESSION = "kanhe.session";
 const LANGUAGE = "kanhe.language";
+const FILTERS = "kanhe.filters";
 
 const state = { language: "en", text: {}, english: {}, who: null, firstRun: false,
                 defaultLanguage: null, flash: null };
@@ -367,8 +368,46 @@ async function signIn() {
 
 // --- Screens -------------------------------------------------------------------
 
-function signedIn(answer, next = home) {
+// Only applied filters survive a reload of this tab. Restore them after
+// authenticating, never from a URL, a different account or a previous login.
+function restoreFilters() {
     state.filters = {};
+    try {
+        const saved = JSON.parse(stored(sessionStorage, FILTERS));
+        if (saved?.user === state.who.user && saved.role === state.who.role) {
+            for (const [key, value] of Object.entries(saved.fields)) {
+                const field = ["kind", "text", "since", "until", "contract", "status"].includes(key);
+                if ((key === "old" && typeof value === "boolean") ||
+                    (field && typeof value === "string" && value.length <= 512)) {
+                    state.filters[key] = value;
+                }
+            }
+            return;
+        }
+    } catch {
+        // Ignore an incomplete or obsolete entry.
+    }
+    store(sessionStorage, FILTERS, null);
+}
+
+function saveFilters() {
+    const { user, role } = state.who;
+    store(sessionStorage, FILTERS, JSON.stringify({ user, role, fields: state.filters }));
+}
+
+function forgetSession() {
+    state.who = null;
+    state.rules = undefined;
+    state.filters = {};
+    state.flash = null;
+    store(sessionStorage, SESSION, null);
+    store(sessionStorage, FILTERS, null);
+    store(sessionStorage, RULES_DRAFT, null);
+    status("");
+}
+
+function signedIn(answer, next = home) {
+    forgetSession();
     store(sessionStorage, SESSION, answer.session);
     state.who = { user: answer.user, role: answer.role, keys: answer.keys ?? "none",
                   // A new passkey that could not unlock the console yet.
@@ -650,8 +689,10 @@ function recoverScreen() {
                      el("p", { class: "id", text: answer.id }));
                 return;
             }
-            state.flash = t("recover.done");
-            signedIn(answer);
+            signedIn(answer, () => {
+                state.flash = t("recover.done");
+                home();
+            });
         } catch (error) {
             notice.replaceChildren(problem(error instanceof ApiError && error.status === 403
                 ? t("recover.wrong") : passkeyProblem(error)));
@@ -969,9 +1010,8 @@ async function thingsScreen() {
                         rules.contracts.filter((c) => c.name)
                             .map((c) => el("option", { value: c.name, text: c.name })));
     const status = el("input", { id: "search-status", type: "text", maxlength: 200 });
-    // Only the submitted filters survive a trip to a detail page. They stay
-    // in this tab's memory and leave with the session, never in the URL.
-    const saved = state.filters ??= {};
+    if (visit !== navigation) return;
+    const saved = state.filters;
     const recordFields = { kind, text, since, until, old };
     const instanceFields = { contract, status };
     for (const [key, field] of Object.entries({ ...recordFields, ...instanceFields })) {
@@ -1060,6 +1100,7 @@ async function thingsScreen() {
         form.addEventListener("submit", (event) => {
             event.preventDefault();
             for (const [key, field] of Object.entries(fields)) saved[key] = field === old ? field.checked : field.value;
+            saveFilters();
             search();
         });
         clear.addEventListener("click", () => {
@@ -7230,7 +7271,7 @@ function followDestination(event) {
 }
 
 // A searchable list of destinations, built from the same translated links
-// as the sidebar. It never reads a document or submits an action.
+// as the sidebar. Typing never reads a document or submits an action.
 function setupSwitcher() {
     const dialog = document.getElementById("switcher");
     const query = document.getElementById("jump-query");
@@ -7240,12 +7281,20 @@ function setupSwitcher() {
     const kbd = trigger.querySelector("kbd");
     kbd.textContent = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
     const filter = () => {
-        const words = query.value.trim().toLocaleLowerCase().split(/\s+/);
+        const input = query.value.trim();
+        const words = input.toLocaleLowerCase().split(/\s+/);
+        list.querySelector("[data-record]")?.remove();
         let any = false;
         for (const link of list.children) {
             const match = words.every((word) => link.textContent.toLocaleLowerCase().includes(word));
             link.hidden = !match;
             any ||= match;
+        }
+        if (/^[0-9a-f]{64}$/i.test(input)) {
+            const id = input.toLowerCase();
+            list.prepend(el("a", { href: `#/thing/${id}`, "data-record": true },
+                            icon("file"), t("jump.record", { id: short(id).text }), icon("arrow")));
+            any = true;
         }
         document.getElementById("no-destinations").hidden = any;
         list.scrollTop = 0;
@@ -7273,7 +7322,10 @@ function setupSwitcher() {
     query.addEventListener("input", filter);
     dialog.querySelector("button").addEventListener("click", () => dialog.close());
     dialog.addEventListener("close", () => {
-        if (!dialog.open) list.replaceChildren();
+        if (!dialog.open) {
+            list.replaceChildren();
+            query.value = "";
+        }
     });
     dialog.addEventListener("click", (event) => {
         if (event.target === dialog) dialog.close();
@@ -7413,6 +7465,7 @@ async function route() {
         state.pendingCode = enroll[1];
     }
     if (hash.startsWith("#/enroll") && state.pendingCode) {
+        // A used or invalid invitation must not discard a valid session.
         state.who = null;
         chrome();
         enrollScreen(state.pendingCode);
@@ -7423,9 +7476,10 @@ async function route() {
             const me = await api("GET", "session");
             if (visit !== navigation) return;
             state.who = { user: me.user, role: me.role, keys: me.keys ?? "none" };
+            restoreFilters();
         } catch {
             if (visit !== navigation) return;
-            store(sessionStorage, SESSION, null);
+            forgetSession();
         }
     }
     chrome();
@@ -7480,9 +7534,7 @@ async function route() {
     } catch (error) {
         if (visit !== navigation) return;
         if (error instanceof ApiError && error.status === 401) {
-            state.who = null;
-            state.filters = {};
-            store(sessionStorage, SESSION, null);
+            forgetSession();
             chrome();
             signInScreen();
             return;
@@ -7497,11 +7549,7 @@ async function signOut() {
     } catch {
         // Signed out anyway: the token is forgotten here.
     }
-    store(sessionStorage, SESSION, null);
-    state.who = null;
-    state.rules = undefined;
-    state.filters = {};
-    store(sessionStorage, RULES_DRAFT, null);
+    forgetSession();
     home();
 }
 
