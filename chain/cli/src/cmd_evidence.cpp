@@ -78,7 +78,8 @@ Json inspect_json(const crypto::Provider& provider, const Bytes& content) {
     }
     if (const auto key = decode_vault_public_key(content)) {
         return {{"kind", "vault-public-key"},
-                {"algorithm", "X25519 (HPKE)"},
+                {"algorithm", key->size() == crypto::openssl::ml_kem_public_size ? "ML-KEM-768"
+                                                                                 : "X25519 (HPKE)"},
                 {"public_key", to_hex(*key)}};
     }
     if (is_sealed_vault(content)) {
@@ -88,8 +89,9 @@ Json inspect_json(const crypto::Provider& provider, const Bytes& content) {
     if (crypto::openssl::is_encrypted_pkcs8(content)) {
         return {{"kind", "private-key"}, {"encrypted", true}};
     }
-    if (const auto key = crypto::openssl::HpkeKey::from_pkcs8(content)) {
+    if (const auto key = crypto::openssl::StorageKey::from_pkcs8(content)) {
         return {{"kind", "vault-private-key"},
+                {"algorithm", crypto::openssl::storage_name(key->kem())},
                 {"encrypted", false},
                 {"public_key", to_hex(key->public_key())}};
     }

@@ -96,6 +96,12 @@ json 'd["fields"]' < grant.json | contains -x "\['result'\]"
 GRANT="$(json 'd["grant"]' < grant.json)"
 f record show "$GRANT" | contains 'kanhe.access-grant/1'
 
+# Change the bank's local storage key while the request is in flight.
+# Its original X25519 delivery key must still open the factory's answer.
+KANHE_NEW_PASSPHRASE="$KANHE_PASSPHRASE" run vault rekey --ledger "$B" --vault-kem ml-kem-768 --json |
+    json 'd["request_keys"], d["algorithm"], d["reopened"]' | contains -x '1 ML-KEM-768 True'
+[ -f "$B/vault/access/$REQUEST.cbor" ] || fail "rekey dropped the request key"
+
 # The bank checks it all, gets the value and the file, and acknowledges.
 b access accept delivery.cbor --as b-root.key --log-key b-log.key --save-dir received \
     --out receipt.cbor > accepted.txt

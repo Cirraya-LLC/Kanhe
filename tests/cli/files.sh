@@ -96,6 +96,62 @@ cp saved.cbor local/vault/files/*/1.cbor
 run record file remove --ledger local "$RECORD" photo.jpg > /dev/null
 run record file add --ledger local "$RECORD" photo.jpg > /dev/null
 
+# A dry run validates every kept item without generating the new key. A
+# damaged object must fail before the original directory can be replaced.
+run vault rekey --help | contains -- '--dry-run'
+run vault rekey --help | contains -- '--vault-kem'
+run init --help | contains -- '--vault-kem'
+run vault keygen --help | contains -- '--vault-kem'
+run completion bash | contains -- '--vault-kem'
+expect_exit 1 vault keygen --out bad.key --vault-kem unknown
+run vault keygen --out pq.key --vault-kem ml-kem-768 --json |
+    json 'd["algorithm"]' | contains -x ML-KEM-768
+run inspect pq.key.pub --json | json 'd["algorithm"]' | contains -x ML-KEM-768
+expect_exit 1 init --ledger reject --name mismatch --root-key root.key --log-key log.key \
+    --vault-public-key pq.key.pub --vault-kem x25519
+[ ! -e reject ] || fail "a rejected key pair must not make a ledger"
+run init --ledger fresh --name fresh --root-key root.key --log-key log.key --vault-kem ml-kem-768 \
+    --json | json 'd["readiness"]["vault"]' | contains -x ML-KEM-768
+run init --ledger external --name external --root-key root.key --log-key log.key \
+    --vault-public-key pq.key.pub --json | json 'd["readiness"]["vault"]' | contains -x ML-KEM-768
+OTHER="$(run record issue --ledger external --as root.key --type example.org.photo/1 \
+    --field place=Harbour --json | json 'd["record"]["id"]')"
+run record fields --ledger external "$OTHER" --vault-key pq.key | contains -x 'place = Harbour'
+
+# Check that no unrecognized file, or link outside the vault, can be
+# skipped and left behind by a successful switch.
+printf 'not part of a vault' > local/vault/extra
+expect_exit 2 vault rekey --ledger local --dry-run --vault-kem ml-kem-768
+rm local/vault/extra
+ln -s "$WORK/photo.jpg" local/vault/extra
+expect_exit 2 vault rekey --ledger local --dry-run --vault-kem ml-kem-768
+rm local/vault/extra
+cp local/vault/vault.pub old.pub
+run vault rekey --ledger local --dry-run --vault-kem ml-kem-768 --json |
+    json 'd["dry_run"], d["algorithm"], d["files"], d["records"]' |
+    contains -x 'True ML-KEM-768 2 1'
+cmp old.pub local/vault/vault.pub
+[ ! -e local/vault.next ] || fail "a dry run wrote a vault"
+export KANHE_NEW_PASSPHRASE="$KANHE_PASSPHRASE"
+cp local/vault/files/"$RECORD"/1.cbor original.cbor
+printf 'broken' > local/vault/files/"$RECORD"/1.cbor
+expect_exit 2 vault rekey --ledger local --vault-kem ml-kem-768
+cmp old.pub local/vault/vault.pub
+[ ! -e local/vault.next ] || fail "damaged data left a partial vault"
+cp original.cbor local/vault/files/"$RECORD"/1.cbor
+run vault rekey --ledger local --vault-kem ml-kem-768 --json > migration.json
+json 'd["from_algorithm"], d["algorithm"], d["files"], d["reopened"]' < migration.json |
+    contains -x 'X25519 ML-KEM-768 2 True'
+cmp old.pub "$(json 'd["previous_vault"]' < migration.json)/vault.pub"
+run vault status --ledger local --json | json 'd["algorithm"]' | contains -x ML-KEM-768
+run status --ledger local --json | json 'd["ledger_id"]' | contains -x "$LEDGER_ID"
+expect_exit 1 vault rekey --ledger local --new-public-key old.pub
+run vault rekey --ledger local --json | json 'd["algorithm"]' | contains -x ML-KEM-768
+run record fields --ledger local "$RECORD" | contains -x 'place = Harbour'
+run record file get --ledger local "$RECORD" notes.txt --out new-notes.txt > /dev/null
+cmp notes.txt new-notes.txt
+run audit --ledger local | contains 'audit passed'
+
 # Backups take the kept files, and a restore brings them back.
 run backup create --ledger local --log-key log.key --out backup.cbor > /dev/null
 run backup restore backup.cbor --ledger restored > /dev/null

@@ -7,6 +7,7 @@
 #include <kanhe/client/peers.hpp>
 #include <kanhe/core/cbor.hpp>
 #include <kanhe/core/protocol/evidence.hpp>
+#include <kanhe/node/record_files.hpp>
 
 namespace kanhe::client {
 
@@ -18,21 +19,29 @@ std::filesystem::path request_key_path(const std::filesystem::path& dir,
 Bytes seal_request_key(ByteView vault_public, const protocol::Id& request,
                        const crypto::openssl::HpkeKey& key) {
     const auto pkcs8 = unwrap(key.to_pkcs8(), "the request's key");
-    const auto sealed = unwrap(crypto::openssl::hpke_seal(vault_public, as_bytes(access_key_info),
-                                                          request.bytes(), pkcs8.view()),
-                               "sealing the request's key");
-    return unwrap(cbor::encode(cbor::Value::map(
-                      {{cbor::Value::integer(1), cbor::Value::bytes(sealed.encapsulated_key)},
-                       {cbor::Value::integer(2), cbor::Value::bytes(sealed.ciphertext)}})),
-                  "encoding the request's key");
+    const auto sealed =
+        unwrap(crypto::openssl::seal_storage(vault_public, as_bytes(access_key_info),
+                                             request.bytes(), pkcs8.view()),
+               "sealing the request's key");
+    cbor::Map box{{cbor::Value::integer(1), cbor::Value::bytes(sealed.encapsulated_key)},
+                  {cbor::Value::integer(2), cbor::Value::bytes(sealed.ciphertext)}};
+    if (vault_public.size() == crypto::openssl::ml_kem_public_size) {
+        box.push_back(
+            {cbor::Value::integer(3), cbor::Value::text(std::string(node::ml_kem_vault_suite))});
+    }
+    return unwrap(cbor::encode(cbor::Value::map(std::move(box))), "encoding the request's key");
 }
 
 crypto::openssl::HpkeKey open_request_key(ByteView file, const protocol::Id& request,
-                                          const crypto::openssl::HpkeKey& vault_key) {
+                                          const crypto::openssl::StorageKey& vault_key) {
     const auto value = unwrap(cbor::decode(file), "reading the request's key");
     const cbor::Value* enc = value.find(1);
     const cbor::Value* ciphertext = value.find(2);
-    if (enc == nullptr || ciphertext == nullptr || enc->as_bytes() == nullptr ||
+    const auto* suite = value.find(3);
+    const bool pq = vault_key.kem() == crypto::openssl::StorageKem::ml_kem_768;
+    if (!value.as_map() || value.as_map()->size() != (pq ? 3U : 2U) ||
+        (pq && (!suite || !suite->as_text() || *suite->as_text() != node::ml_kem_vault_suite)) ||
+        enc == nullptr || ciphertext == nullptr || enc->as_bytes() == nullptr ||
         ciphertext->as_bytes() == nullptr) {
         throw ActionError{"the request's key file is corrupted"};
     }

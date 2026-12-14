@@ -11,18 +11,37 @@
 
 namespace kanhe::cli {
 
-crypto::openssl::HpkeKey load_hpke_key(const std::filesystem::path& path, const Args& args) {
-    return client::load_hpke_key(path, [&] { return passphrase(args, path.string()); });
+crypto::openssl::StorageKem vault_kem(const Args& args, crypto::openssl::StorageKem fallback) {
+    const auto requested = args.get("vault-kem");
+    if (!requested) {
+        return fallback;
+    }
+    if (*requested == "ml-kem-768") {
+        return crypto::openssl::StorageKem::ml_kem_768;
+    }
+    if (*requested == "x25519") {
+        return crypto::openssl::StorageKem::x25519;
+    }
+    throw UsageError{"--vault-kem takes ml-kem-768 or x25519"};
 }
 
-crypto::openssl::HpkeKey load_vault_key(const client::Session& session, const Args& args) {
+crypto::openssl::StorageKey load_storage_key(const std::filesystem::path& path, const Args& args) {
+    return client::load_storage_key(path, [&] { return passphrase(args, path.string()); });
+}
+
+crypto::openssl::HpkeKey load_hpke_key(const std::filesystem::path& path, const Args& args) {
+    return unwrap(crypto::openssl::HpkeKey::require_x25519(load_storage_key(path, args)),
+                  "loading " + path.string());
+}
+
+crypto::openssl::StorageKey load_vault_key(const client::Session& session, const Args& args) {
     const std::filesystem::path path = args.has("vault-key")
                                            ? std::filesystem::path(*args.get("vault-key"))
                                            : default_vault_key_path(session);
     if (!std::filesystem::exists(path)) {
         throw CommandError{"no vault key at " + path.string() + "; pass --vault-key FILE"};
     }
-    auto key = load_hpke_key(path, args);
+    auto key = load_storage_key(path, args);
     const Bytes expected = vault_public_key(session);
     if (!std::ranges::equal(key.public_key(), expected)) {
         throw CommandError{path.string() + " is not this ledger's vault key"};

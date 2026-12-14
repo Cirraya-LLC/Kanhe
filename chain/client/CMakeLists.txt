@@ -30,6 +30,7 @@ add_library(kanhe_client
     src/requests.cpp
     src/session.cpp
     src/support.cpp
+    src/vault_rekey.cpp
     src/views.cpp
     src/witness.cpp)
 add_library(kanhe::client ALIAS kanhe_client)

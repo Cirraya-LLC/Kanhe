@@ -54,6 +54,30 @@ TEST_CASE("a kept file is checked against the attachment it is for", "[node][fil
     CHECK(box->ciphertext.size() == 28);
 }
 
+TEST_CASE("a kept ML-KEM file has one explicit suite and exact sizes", "[node][files]") {
+    const auto sealed = [](int version, std::string suite, std::size_t enc, std::size_t ct) {
+        using cbor::Value;
+        return *cbor::encode(Value::map({{Value::integer(1), Value::integer(version)},
+                                         {Value::integer(2), Value::text(suite)},
+                                         {Value::integer(3), Value::bytes(Bytes(enc, 1))},
+                                         {Value::integer(4), Value::bytes(Bytes(ct, 2))}}));
+    };
+    const std::string suite = "ML-KEM-768/AES-256-GCM";
+    const auto bytes = sealed(2, suite, 1100, 28);
+    const auto box = node::parse_sealed_box(bytes);
+    REQUIRE(box);
+    CHECK(box->ml_kem);
+    CHECK(node::check_sealed_file(registration(), {0, bytes}));
+    CHECK_FALSE(node::parse_sealed_box(sealed(1, suite, 1100, 28)));
+    CHECK_FALSE(node::parse_sealed_box(sealed(3, suite, 1100, 28)));
+    CHECK_FALSE(node::parse_sealed_box(sealed(2, "ML-KEM-768", 1100, 28)));
+    CHECK_FALSE(node::parse_sealed_box(sealed(2, suite, 32, 28)));
+    CHECK_FALSE(node::parse_sealed_box(sealed(2, suite, 1099, 28)));
+    CHECK_FALSE(node::parse_sealed_box(sealed(2, suite, 1101, 28)));
+    CHECK_FALSE(node::parse_sealed_box(sealed(2, suite, 1100, 15)));
+    CHECK_FALSE(node::check_sealed_file(registration(), {0, sealed(2, suite, 1100, 27)}));
+}
+
 TEST_CASE("a submission's files ascend and differ", "[node][files]") {
     const std::vector<node::SealedFile> files{{0, sealed_of(1)}, {3, sealed_of(2)}};
     const auto decoded = node::decode_sealed_files(node::encode_sealed_files(files));

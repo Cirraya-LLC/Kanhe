@@ -41,8 +41,6 @@ std::string media_type_of(const std::filesystem::path& path) {
 
 namespace {
 
-constexpr std::uint64_t vault_format_version = 1;
-
 /// A provable value's salt (spec section 6): 32 bytes of its own, never the
 /// field's.
 constexpr std::size_t opening_salt_size = protocol::range_salt_size;
@@ -154,7 +152,7 @@ bool matches_record(const crypto::Provider& provider, crypto::HashAlg hash,
            std::ranges::equal(commitment->root.bytes(), state.field_root);
 }
 
-Vault checked(const Session& session, const protocol::Id& record, Vault vault) {
+Vault checked_vault(const Session& session, const protocol::Id& record, Vault vault) {
     const protocol::RecordState* state = session.state().record(record);
     if (state == nullptr ||
         !matches_record(session.provider(), session.state().hash(), *state, vault)) {
@@ -166,11 +164,14 @@ Vault checked(const Session& session, const protocol::Id& record, Vault vault) {
 }
 
 Bytes encode_vault_public_key(ByteView key) {
-    return unwrap(cbor::encode(cbor::Value::map(
-                      {{cbor::Value::integer(1),
-                        cbor::Value::unsigned_integer(crypto::openssl::hpke_suite.kem)},
-                       {cbor::Value::integer(2), cbor::Value::bytes(key)}})),
-                  "encoding the vault public key");
+    const auto kem = unwrap(crypto::openssl::storage_recipient(key), "the vault public key");
+    auto tag = kem == crypto::openssl::StorageKem::ml_kem_768
+                   ? cbor::Value::text(std::string(crypto::openssl::storage_name(kem)))
+                   : cbor::Value::unsigned_integer(crypto::openssl::hpke_suite.kem);
+    return unwrap(
+        cbor::encode(cbor::Value::map({{cbor::Value::integer(1), std::move(tag)},
+                                       {cbor::Value::integer(2), cbor::Value::bytes(key)}})),
+        "encoding the vault public key");
 }
 
 std::optional<Bytes> decode_vault_public_key(ByteView file) {
@@ -178,11 +179,20 @@ std::optional<Bytes> decode_vault_public_key(ByteView file) {
     if (!value || value->as_map() == nullptr || value->as_map()->size() != 2) {
         return std::nullopt;
     }
-    const cbor::Value* kem = value->find(1);
-    const cbor::Value* key = value->find(2);
-    if (kem == nullptr || kem->as_uint64() != crypto::openssl::hpke_suite.kem || key == nullptr ||
-        key->as_bytes() == nullptr ||
-        key->as_bytes()->size() != crypto::openssl::hpke_public_key_size) {
+    const auto* tag = value->find(1);
+    const auto* key = value->find(2);
+    if (!tag || !key || !key->as_bytes()) {
+        return std::nullopt;
+    }
+    const auto kem = crypto::openssl::storage_recipient(*key->as_bytes());
+    if (!kem) {
+        return std::nullopt;
+    }
+    if (*kem == crypto::openssl::StorageKem::ml_kem_768) {
+        if (!tag->as_text() || *tag->as_text() != crypto::openssl::storage_name(*kem)) {
+            return std::nullopt;
+        }
+    } else if (tag->as_uint64() != crypto::openssl::hpke_suite.kem) {
         return std::nullopt;
     }
     return *key->as_bytes();
@@ -214,22 +224,22 @@ Bytes vault_public_key(const Session& session) {
     return std::move(*key);
 }
 
-crypto::openssl::HpkeKey load_hpke_key(const std::filesystem::path& path,
-                                       const PassphraseSource& passphrase) {
+crypto::openssl::StorageKey load_storage_key(const std::filesystem::path& path,
+                                             const PassphraseSource& passphrase) {
     const Bytes der = read_file(path);
     if (crypto::openssl::is_encrypted_pkcs8(der)) {
-        auto key = crypto::openssl::HpkeKey::from_encrypted_pkcs8(der, passphrase());
+        auto key = crypto::openssl::StorageKey::from_encrypted_pkcs8(der, passphrase());
         if (!key && key.error().code == Errc::verification_failed) {
             throw ActionError{"wrong passphrase for " + path.string()};
         }
         return unwrap(std::move(key), "loading the vault key " + path.string());
     }
-    return unwrap(crypto::openssl::HpkeKey::from_pkcs8(der),
+    return unwrap(crypto::openssl::StorageKey::from_pkcs8(der),
                   "loading the vault key " + path.string());
 }
 
-void save_hpke_key(const std::filesystem::path& path, const crypto::openssl::HpkeKey& key,
-                   const std::optional<std::string>& secret) {
+void save_storage_key(const std::filesystem::path& path, const crypto::openssl::StorageKey& key,
+                      const std::optional<std::string>& secret) {
     if (secret) {
         write_file(path, unwrap(key.to_encrypted_pkcs8(*secret), "encrypting the vault key"), true);
     } else {
@@ -242,28 +252,40 @@ bool is_sealed_vault(ByteView file) {
     return value && is_sealed(*value);
 }
 
+namespace {
+
+Bytes seal_box(ByteView recipient, ByteView info, ByteView aad, ByteView plain) {
+    const auto sealed =
+        unwrap(crypto::openssl::seal_storage(recipient, info, aad, plain), "sealing private data");
+    const auto& suite = crypto::openssl::hpke_suite;
+    const bool ml_kem = recipient.size() == crypto::openssl::ml_kem_public_size;
+    const auto identifier = ml_kem
+                                ? cbor::Value::text(std::string(node::ml_kem_vault_suite))
+                                : cbor::Value::array({cbor::Value::unsigned_integer(suite.kem),
+                                                      cbor::Value::unsigned_integer(suite.kdf),
+                                                      cbor::Value::unsigned_integer(suite.aead)});
+    return unwrap(cbor::encode(cbor::Value::map(
+                      {{cbor::Value::integer(1), cbor::Value::unsigned_integer(ml_kem ? 2 : 1)},
+                       {cbor::Value::integer(2), identifier},
+                       {cbor::Value::integer(3), cbor::Value::bytes(sealed.encapsulated_key)},
+                       {cbor::Value::integer(4), cbor::Value::bytes(sealed.ciphertext)}})),
+                  "encoding a sealed file");
+}
+
+bool matches_key(const node::SealedBox& box, const crypto::openssl::StorageKey& key) {
+    return box.ml_kem == (key.kem() == crypto::openssl::StorageKem::ml_kem_768);
+}
+
+} // namespace
+
 Bytes seal_vault(const protocol::Id& ledger, const protocol::Id& record, const Vault& vault,
                  ByteView public_key) {
-    const Bytes content = encode_vault_content(vault);
-    const SecureBytes plain(Bytes(content.begin(), content.end()));
-    const auto sealed = unwrap(crypto::openssl::hpke_seal(public_key, as_bytes(vault_info),
-                                                          vault_aad(ledger, record), plain.view()),
-                               "sealing the vault");
-    const auto& suite = crypto::openssl::hpke_suite;
-    return unwrap(
-        cbor::encode(cbor::Value::map(
-            {{cbor::Value::integer(1), cbor::Value::unsigned_integer(vault_format_version)},
-             {cbor::Value::integer(2),
-              cbor::Value::array({cbor::Value::unsigned_integer(suite.kem),
-                                  cbor::Value::unsigned_integer(suite.kdf),
-                                  cbor::Value::unsigned_integer(suite.aead)})},
-             {cbor::Value::integer(3), cbor::Value::bytes(sealed.encapsulated_key)},
-             {cbor::Value::integer(4), cbor::Value::bytes(sealed.ciphertext)}})),
-        "encoding the vault");
+    const SecureBytes plain(encode_vault_content(vault));
+    return seal_box(public_key, as_bytes(vault_info), vault_aad(ledger, record), plain.view());
 }
 
 Vault open_vault_file(ByteView file, const protocol::Id& ledger, const protocol::Id& record,
-                      const crypto::openssl::HpkeKey* key) {
+                      const crypto::openssl::StorageKey* key) {
     const auto value = unwrap(cbor::decode(file), "reading the vault");
     if (!is_sealed(value)) {
         return decode_vault_content(value);
@@ -272,9 +294,7 @@ Vault open_vault_file(ByteView file, const protocol::Id& ledger, const protocol:
         throw ActionError{"reading private record data needs the vault key"};
     }
     const auto box = node::parse_sealed_box(file);
-    const auto& expected = crypto::openssl::hpke_suite;
-    if (!box ||
-        box->suite != std::array<std::uint64_t, 3>{expected.kem, expected.kdf, expected.aead}) {
+    if (!box || !matches_key(*box, *key)) {
         throw ActionError{"unsupported or corrupted vault file for " + short_id(record)};
     }
     const auto plain = unwrap(key->open({box->encapsulated_key, box->ciphertext},
@@ -284,14 +304,15 @@ Vault open_vault_file(ByteView file, const protocol::Id& ledger, const protocol:
 }
 
 Vault load_vault(const Session& session, const protocol::Id& record,
-                 const crypto::openssl::HpkeKey* key) {
+                 const crypto::openssl::StorageKey* key) {
     const std::filesystem::path path = session.vault_path(record);
     if (!std::filesystem::exists(path)) {
         throw ActionError{
             "this ledger holds no private data for the record (it was issued elsewhere)"};
     }
-    return checked(session, record,
-                   open_vault_file(read_file(path), session.state().ledger_id(), record, key));
+    return checked_vault(
+        session, record,
+        open_vault_file(read_file(path), session.state().ledger_id(), record, key));
 }
 
 Vault read_vault(const Session& session, const protocol::Id& record,
@@ -316,7 +337,7 @@ Vault read_vault(const Session& session, const protocol::Id& record,
 }
 
 Vault read_vault(const Session& session, const protocol::Id& record,
-                 const crypto::openssl::HpkeKey& key) {
+                 const crypto::openssl::StorageKey& key) {
     if (session.remote()) {
         session.fetch_vault_public_key();
         if (!session.fetch_vault(record)) {
@@ -486,10 +507,9 @@ bool matches_attachment(const crypto::Provider& provider, crypto::HashAlg hash,
 }
 
 Bytes open_sealed_file(ByteView sealed, const protocol::Id& ledger, const protocol::Id& record,
-                       std::string_view name, const crypto::openssl::HpkeKey& key) {
+                       std::string_view name, const crypto::openssl::StorageKey& key) {
     const auto box = node::parse_sealed_box(sealed);
-    const auto& suite = crypto::openssl::hpke_suite;
-    if (!box || box->suite != std::array<std::uint64_t, 3>{suite.kem, suite.kdf, suite.aead}) {
+    if (!box || !matches_key(*box, key)) {
         throw ActionError{"the kept copy of " + std::string(name) + " is damaged"};
     }
     const auto plain =
@@ -501,21 +521,8 @@ Bytes open_sealed_file(ByteView sealed, const protocol::Id& ledger, const protoc
 
 Bytes seal_record_file(const protocol::Id& ledger, const protocol::Id& record,
                        std::string_view name, ByteView content, ByteView public_key) {
-    const SecureBytes plain(Bytes(content.begin(), content.end()));
-    const auto sealed =
-        unwrap(crypto::openssl::hpke_seal(public_key, as_bytes(record_file_info),
-                                          record_file_aad(ledger, record, name), plain.view()),
-               "sealing the file");
-    const auto& suite = crypto::openssl::hpke_suite;
-    return unwrap(cbor::encode(cbor::Value::map(
-                      {{cbor::Value::integer(1), cbor::Value::unsigned_integer(1)},
-                       {cbor::Value::integer(2),
-                        cbor::Value::array({cbor::Value::unsigned_integer(suite.kem),
-                                            cbor::Value::unsigned_integer(suite.kdf),
-                                            cbor::Value::unsigned_integer(suite.aead)})},
-                       {cbor::Value::integer(3), cbor::Value::bytes(sealed.encapsulated_key)},
-                       {cbor::Value::integer(4), cbor::Value::bytes(sealed.ciphertext)}})),
-                  "encoding the sealed file");
+    return seal_box(public_key, as_bytes(record_file_info), record_file_aad(ledger, record, name),
+                    content);
 }
 
 protocol::RecordRegisterBody registration_of(const Session& session, const protocol::Id& record) {
@@ -570,7 +577,7 @@ RecordFile record_file(const Session& session, const protocol::Id& record, std::
 }
 
 Bytes open_record_file(const Session& session, const protocol::Id& record, const RecordFile& file,
-                       const Vault& vault, const crypto::openssl::HpkeKey& key) {
+                       const Vault& vault, const crypto::openssl::StorageKey& key) {
     Bytes sealed;
     if (session.remote()) {
         sealed = session.request("GET", files_route(record) + "/" + std::to_string(file.index));

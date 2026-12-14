@@ -121,6 +121,8 @@ json 'd["readiness"]["vault"], d["readiness"]["console_keys"], d["readiness"]["t
     < status.json | contains -x 'X25519 not-configured not-checked' || fail "storage readiness"
 json 'd["readiness"]["existing_backups"], d["readiness"]["evidence"]' < status.json |
     contains -x 'not-checked verify-separately' || fail "trust is per proof"
+json 'd["readiness"]["delivery"], d["readiness"]["relay"], d["readiness"]["executor_secrets"]' < status.json |
+    contains -x 'X25519 X25519 X25519' || fail "independent classical envelopes"
 # A damaged public descriptor never turns a status check into an unlock or a success.
 cp ledger/vault/vault.pub vault-original
 printf 'damaged' > ledger/vault/vault.pub

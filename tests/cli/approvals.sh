@@ -135,6 +135,10 @@ S="$(run record issue --ledger "$L" --as clerk.key --type example.org.form/1 --f
 [ "$(echo "$S" | json 'd["fields_shown"]')" = True ]
 FIRST="$(echo "$S" | json 'd["statement_id"]')"
 [ -f "$L/approvals/held/$FIRST.cbor" ] || fail "held in the directory"
+# Its private data is already sealed to the current vault. Do not leave
+# the future registration unreadable by moving on to another key.
+expect_exit 2 vault rekey --ledger "$L" --dry-run --vault-kem ml-kem-768
+contains 'pending approvals' out.txt || fail "pending approvals block a rekey"
 run approval list --ledger "$L" > out.txt
 contains "${FIRST:0:12}  open" out.txt || fail "listed"
 contains "needs 2 more of 2" out.txt || fail "what is missing"

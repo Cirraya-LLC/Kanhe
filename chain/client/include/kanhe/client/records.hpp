@@ -70,13 +70,14 @@ protocol::Id issue_record(Session& session, const crypto::Signer& signer,
                           const IssueRequest& request, Vault* kept = nullptr);
 
 // The vault holds the private data behind each record's commitments: field
-// values, salts, and attachment salts. Vault files are sealed with HPKE to the
-// ledger's vault public key (<ledger>/vault.pub), so anyone who can issue
+// values, salts, and attachment salts. Vault files are sealed to the
+// ledger's vault public key (<ledger>/vault/vault.pub), so anyone who can issue
 // records, AI agents included, can add to the vault, but only holders of the
 // vault private key can read it. Each file is bound to its ledger and record.
 //
 //   sealed file   = {1: 1, 2: [kem, kdf, aead], 3: encapsulated key, 4: ciphertext}
-//   vault.pub     = {1: kem, 2: public key}
+//   or            = {1: 2, 2: "ML-KEM-768/AES-256-GCM", 3: KEM ciphertext || nonce, 4: ciphertext}
+//   vault.pub     = {1: kem (32 or "ML-KEM-768"), 2: public key}
 //   content       = {1: [[name, salt, value]...], 2: [[name, salt]...],
 //                    ? 3: [[name, salt, x]...]}
 //
@@ -86,11 +87,11 @@ protocol::Id issue_record(Session& session, const crypto::Signer& signer,
 // Vaults written before sealing existed hold the plaintext content directly
 // ({1: fields, 2: attachments}); `kanhe vault rekey` seals them.
 
-/// The HPKE `info` for vault files.
+/// The storage `info` for vault files.
 inline constexpr std::string_view vault_info = "Kanhe record vault v1";
 
 [[nodiscard]] Bytes encode_vault_public_key(ByteView key);
-/// The X25519 key in a vault public key file, if it is one.
+/// The validated recipient key, with a matching algorithm tag.
 [[nodiscard]] std::optional<Bytes> decode_vault_public_key(ByteView file);
 /// <ledger>/vault: vault.pub, vault.key (unless kept elsewhere), and
 /// records/<record id>.cbor. Rekeying swaps in a whole new directory.
@@ -100,14 +101,14 @@ inline constexpr std::string_view vault_info = "Kanhe record vault v1";
 /// The ledger's vault public key; throws if the ledger has none.
 [[nodiscard]] Bytes vault_public_key(const Session& session);
 /// Writes a vault private key file, encrypted with `secret` if given.
-void save_hpke_key(const std::filesystem::path& path, const crypto::openssl::HpkeKey& key,
-                   const std::optional<std::string>& secret);
+void save_storage_key(const std::filesystem::path& path, const crypto::openssl::StorageKey& key,
+                      const std::optional<std::string>& secret);
 /// Loads a vault private key file, asking `passphrase` only if it is
 /// encrypted.
-[[nodiscard]] crypto::openssl::HpkeKey load_hpke_key(const std::filesystem::path& path,
-                                                     const PassphraseSource& passphrase);
+[[nodiscard]] crypto::openssl::StorageKey load_storage_key(const std::filesystem::path& path,
+                                                           const PassphraseSource& passphrase);
 /// Provides the ledger's vault private key, when it is needed.
-using VaultKeySource = std::function<crypto::openssl::HpkeKey()>;
+using VaultKeySource = std::function<crypto::openssl::StorageKey()>;
 
 [[nodiscard]] bool is_sealed_vault(ByteView file);
 [[nodiscard]] Bytes seal_vault(const protocol::Id& ledger, const protocol::Id& record,
@@ -117,21 +118,23 @@ using VaultKeySource = std::function<crypto::openssl::HpkeKey()>;
 /// against the ledger.
 [[nodiscard]] Vault open_vault_file(ByteView file, const protocol::Id& ledger,
                                     const protocol::Id& record,
-                                    const crypto::openssl::HpkeKey* key);
+                                    const crypto::openssl::StorageKey* key);
+/// Return the vault only after checking the field commitment on this ledger.
+[[nodiscard]] Vault checked_vault(const Session& session, const protocol::Id& record, Vault vault);
 /// Whether `vault` holds the private data behind `state`'s commitment.
 [[nodiscard]] bool matches_record(const crypto::Provider& provider, crypto::HashAlg hash,
                                   const protocol::RecordState& state, const Vault& vault);
 /// Reads a record's private data; `key` is needed unless the file predates
 /// sealing.
 [[nodiscard]] Vault load_vault(const Session& session, const protocol::Id& record,
-                               const crypto::openssl::HpkeKey* key);
+                               const crypto::openssl::StorageKey* key);
 /// Reads a record's private data (in client mode, fetched from the server),
 /// asking `vault_key` only if the file is sealed.
 [[nodiscard]] Vault read_vault(const Session& session, const protocol::Id& record,
                                const VaultKeySource& vault_key);
 /// The same with the key at hand (to open the record's kept files too).
 [[nodiscard]] Vault read_vault(const Session& session, const protocol::Id& record,
-                               const crypto::openssl::HpkeKey& key);
+                               const crypto::openssl::StorageKey& key);
 /// A record's private data as JSON: the record, its fields' values, and its
 /// attachments' names.
 [[nodiscard]] Json vault_json(const protocol::Id& record, const Vault& vault);
@@ -140,7 +143,7 @@ using VaultKeySource = std::function<crypto::openssl::HpkeKey()>;
 // private data is, and bound to the ledger, the record, and the attachment's
 // name (node/record_files.hpp has the format and where they are kept).
 
-/// The HPKE `info` for kept files.
+/// The storage `info` for kept files.
 inline constexpr std::string_view record_file_info = "Kanhe record file v1";
 
 [[nodiscard]] Bytes seal_record_file(const protocol::Id& ledger, const protocol::Id& record,
@@ -157,7 +160,7 @@ struct RecordFile {
 /// matches_attachment).
 [[nodiscard]] Bytes open_sealed_file(ByteView sealed, const protocol::Id& ledger,
                                      const protocol::Id& record, std::string_view name,
-                                     const crypto::openssl::HpkeKey& key);
+                                     const crypto::openssl::StorageKey& key);
 /// Whether `content` is the attachment the record committed to, with the
 /// salt in its private data.
 [[nodiscard]] bool matches_attachment(const crypto::Provider& provider, crypto::HashAlg hash,
@@ -178,7 +181,7 @@ struct RecordFile {
 /// record's commitment (with the salt in the record's private data).
 [[nodiscard]] Bytes open_record_file(const Session& session, const protocol::Id& record,
                                      const RecordFile& file, const Vault& vault,
-                                     const crypto::openssl::HpkeKey& key);
+                                     const crypto::openssl::StorageKey& key);
 /// Keeps `content` as the record's attachment `file`, sealed: it must be
 /// that attachment (checked against the commitment with the vault's salt).
 /// False if a copy was kept already (nothing changes: remove it first to

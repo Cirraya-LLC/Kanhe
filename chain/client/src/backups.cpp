@@ -202,6 +202,7 @@ std::vector<ledger::BackupFile> backup_files(const std::filesystem::path& dir, b
             }
         }
         add_directory("vault/records/");
+        add_directory("vault/access/");
         // Published records and open held statements hold the fields they
         // show, in the clear (and held statements their sealed parts): with
         // the private data.
@@ -213,7 +214,6 @@ std::vector<ledger::BackupFile> backup_files(const std::filesystem::path& dir, b
         // The public witnesses it asks, and the relay it is reached through.
         add("witnesses.json");
         add("relay.json");
-        add_directory("vault/access/");
         for (const char* box : {"inbox", "outbox", "receipts", "requests", "deliveries"}) {
             add_directory(std::string("access/") + box + "/");
         }

@@ -59,18 +59,37 @@ std::string_view recipient(const std::filesystem::path& dir, bool vault) {
         return "unknown";
     }
     std::string_view text(data.data(), static_cast<std::size_t>(in.gcount()));
-    if (vault) {
-        const auto key = decode_vault_public_key(as_bytes(text));
-        return key ? "X25519" : "unknown";
+    const auto key = vault ? decode_vault_public_key(as_bytes(text)) : decode_node_recipient(text);
+    if (!key) {
+        return "unknown";
     }
-    if (text.ends_with('\n')) {
-        text.remove_suffix(1);
-    }
-    const auto key = from_base64url(text);
-    return key && key->size() == crypto::openssl::hpke_public_key_size ? "X25519" : "unknown";
+    return key->size() == crypto::openssl::ml_kem_public_size ? "ML-KEM-768" : "X25519";
 }
 
 } // namespace
+
+std::optional<Bytes> decode_node_recipient(std::string_view text) {
+    if (text.ends_with('\n')) {
+        text.remove_suffix(1);
+    }
+    constexpr std::string_view prefix = "ML-KEM-768:";
+    const bool tagged = text.starts_with(prefix);
+    if (tagged) {
+        text.remove_prefix(prefix.size());
+    }
+    if (text.size() > 1600) {
+        return std::nullopt;
+    }
+    auto key = from_base64url(text);
+    if (!key) {
+        return std::nullopt;
+    }
+    const auto kem = crypto::openssl::storage_recipient(*key);
+    if (!kem || tagged != (*kem == crypto::openssl::StorageKem::ml_kem_768)) {
+        return std::nullopt;
+    }
+    return std::move(*key);
+}
 
 json post_quantum_readiness(const ledger::Ledger& ledger,
                             const std::optional<std::filesystem::path>& local_directory) {
@@ -102,6 +121,7 @@ json post_quantum_readiness(const ledger::Ledger& ledger,
             {"existing_backups", "not-checked"},
             {"delivery", "X25519"},
             {"relay", "X25519"},
+            {"executor_secrets", "X25519"},
             {"transport", "not-checked"},
             {"evidence", "verify-separately"}};
 }

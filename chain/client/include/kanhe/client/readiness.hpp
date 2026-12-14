@@ -5,12 +5,18 @@
 
 #include <filesystem>
 #include <optional>
+#include <string_view>
 
 #include <nlohmann/json.hpp>
 
+#include <kanhe/core/bytes.hpp>
 #include <kanhe/ledger/ledger.hpp>
 
 namespace kanhe::client {
+
+/// A local node recipient. Existing descriptors are the bare X25519 public
+/// key in base64url. An ML-KEM-768 key always carries its algorithm tag.
+[[nodiscard]] std::optional<Bytes> decode_node_recipient(std::string_view text);
 
 /// Public metadata only. Pass no directory for a remote ledger. A verified
 /// mirror cannot tell us which keys the server uses to store its files.

@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include <kanhe/core/bytes.hpp>
@@ -17,13 +18,14 @@
 #include <kanhe/core/protocol/statement.hpp>
 
 /// The files a record attaches, kept with it: each sealed to the ledger's
-/// vault key as the record's private data is (HPKE, so anyone who registers
+/// vault key as the record's private data is (so anyone who registers
 /// records can store them, and only holders of the vault private key can
 /// read them), bound to the ledger, the record, and the attachment's name.
 /// The ledger itself holds only the attachment's salted commitment; a file
 /// kept here is checked against it when it is opened.
 ///
 ///   sealed file = {1: 1, 2: [kem, kdf, aead], 3: encapsulated key, 4: ciphertext}
+///   or          {1: 2, 2: "ML-KEM-768/AES-256-GCM", 3: KEM ciphertext || nonce, 4: ciphertext}
 ///   kept at       <ledger>/vault/files/<record id>/<attachment index>.cbor
 ///   submission    {1: statement, 2: sealed private data, 4: [[index, sealed file], ...]}
 namespace kanhe::node {
@@ -42,8 +44,12 @@ struct SealedFile {
     friend bool operator==(const SealedFile&, const SealedFile&) = default;
 };
 
+inline constexpr std::string_view ml_kem_vault_suite = "ML-KEM-768/AES-256-GCM";
+
 /// The parts of a sealed file (or of a sealed vault file: the same shape).
 struct SealedBox {
+    bool ml_kem = false;
+    /// The original HPKE identifiers, only for version 1.
     std::array<std::uint64_t, 3> suite{};
     Bytes encapsulated_key;
     Bytes ciphertext;

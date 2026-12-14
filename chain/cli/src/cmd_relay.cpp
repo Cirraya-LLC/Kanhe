@@ -32,7 +32,7 @@ int cmd_relay_key_init(const Args& args) {
     const std::optional<std::string> secret =
         encrypt ? std::optional(passphrase(args, out.string(), true)) : std::nullopt;
     const auto key = unwrap(crypto::openssl::HpkeKey::generate(), "generating the relay key");
-    client::save_hpke_key(out, key, secret);
+    client::save_storage_key(out, key, secret);
     if (args.json()) {
         print_json({{"file", out.string()},
                     {"encrypted", encrypt},

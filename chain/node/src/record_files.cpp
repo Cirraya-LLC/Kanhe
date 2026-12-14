@@ -8,6 +8,7 @@
 #include <utility>
 
 #include <kanhe/core/bytes.hpp>
+#include <kanhe/crypto/openssl.hpp>
 #include <kanhe/node/record_files.hpp>
 
 #include "files.hpp"
@@ -24,19 +25,31 @@ std::optional<SealedBox> parse_sealed_box(ByteView file) {
     const cbor::Value* suite = value->find(2);
     const cbor::Value* enc = value->find(3);
     const cbor::Value* ciphertext = value->find(4);
-    const cbor::Array* ids = suite != nullptr ? suite->as_array() : nullptr;
-    if (version == nullptr || version->as_uint64() != 1 || ids == nullptr || ids->size() != 3 ||
-        enc == nullptr || enc->as_bytes() == nullptr || ciphertext == nullptr ||
-        ciphertext->as_bytes() == nullptr) {
+    if (!version || !suite || !enc || !enc->as_bytes() || !ciphertext || !ciphertext->as_bytes() ||
+        ciphertext->as_bytes()->size() < sealed_file_overhead) {
         return std::nullopt;
     }
     SealedBox box;
-    for (std::size_t i = 0; i < 3; ++i) {
-        const auto id = (*ids)[i].as_uint64();
-        if (!id) {
+    if (version->as_uint64() == 2) {
+        if (!suite->as_text() || *suite->as_text() != ml_kem_vault_suite ||
+            enc->as_bytes()->size() !=
+                crypto::openssl::ml_kem_ciphertext_size + crypto::openssl::storage_nonce_size) {
             return std::nullopt;
         }
-        box.suite[i] = *id;
+        box.ml_kem = true;
+    } else {
+        const auto* ids = suite->as_array();
+        if (version->as_uint64() != 1 || !ids || ids->size() != box.suite.size() ||
+            enc->as_bytes()->size() != crypto::openssl::hpke_public_key_size) {
+            return std::nullopt;
+        }
+        const auto& hpke = crypto::openssl::hpke_suite;
+        box.suite = {hpke.kem, hpke.kdf, hpke.aead};
+        for (std::size_t i = 0; i < box.suite.size(); ++i) {
+            if ((*ids)[i].as_uint64() != box.suite[i]) {
+                return std::nullopt;
+            }
+        }
     }
     box.encapsulated_key = *enc->as_bytes();
     box.ciphertext = *ciphertext->as_bytes();
@@ -63,7 +76,7 @@ Status check_sealed_file(const protocol::RecordRegisterBody& record, const Seale
     }
     const auto box = parse_sealed_box(file.sealed);
     if (!box) {
-        return fail(Errc::malformed, "a kept file is sealed: {1: 1, 2: suite, 3: key, 4: data}");
+        return fail(Errc::malformed, "a kept file needs a supported sealed envelope");
     }
     // The content's size is fixed by the record: the sealed file must hold
     // exactly that many bytes.

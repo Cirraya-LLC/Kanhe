@@ -86,13 +86,14 @@ std::vector<CommandSpec> chain_commands() {
                {"root-key", "KEY", "The owner's root key file", true},
                {"log-key", "KEY", "Log key file (signs checkpoints and receipts)", true},
                {"hash", "HASH", "sha256 (default) or sm3"},
+               {"vault-kem", "KEM", "Vault storage algorithm: x25519 (default) or ml-kem-768"},
                {"vault-public-key", "FILE",
                 "Seal private record data to this key (from kanhe vault keygen) instead of "
-                "creating <ledger>/vault.key"},
+                "creating <ledger>/vault/vault.key"},
                passphrase_file_option}),
          cmd_init,
          "Creates the ledger and its vault key: private record data (field values and salts)\n"
-         "is sealed to <ledger>/vault.pub; reading it needs <ledger>/vault.key, encrypted with\n"
+         "is sealed to vault/vault.pub. Reading it needs vault/vault.key, encrypted with\n"
          "your passphrase. Back the vault key up: without it, private data cannot be disclosed.\n"
          "\n"
          "A ledger belongs to one owner, a person or an organization, named by --name and\n"
@@ -1770,6 +1771,7 @@ std::vector<CommandSpec> chain_commands() {
          with(
              {{"out", "FILE", "Write the private key to FILE and the public key to FILE.pub", true},
               {"no-passphrase", "", "Store the private key unencrypted (not recommended)"},
+              {"vault-kem", "KEM", "Vault storage algorithm: x25519 (default) or ml-kem-768"},
               passphrase_file_option}),
          cmd_vault_keygen},
         {{"relay", "key", "init"},
@@ -1827,14 +1829,19 @@ std::vector<CommandSpec> chain_commands() {
          0,
          with({ledger_option,
                vault_key_option,
+               {"vault-kem", "KEM", "ml-kem-768 or x25519 (default: keep the current algorithm)"},
+               {"dry-run", "", "Validate the source and report the plan without writing a vault"},
                {"new-public-key", "FILE",
-                "Re-seal to this public key (default: generate <ledger>/vault.key)"},
+                "Re-seal to this public key (default: generate <ledger>/vault/vault.key)"},
                passphrase_file_option,
                {"new-passphrase-file", "FILE",
                 "Passphrase for a generated key (default: $KANHE_NEW_PASSPHRASE or a prompt)"}}),
          cmd_vault_rekey,
          "Use after a vault key may have leaked, when its holders change, or to seal data\n"
-         "written before vaults were encrypted. The previous vault, with its key, is kept in\n"
+         "written before vaults were encrypted. Kept attachments and access request keys\n"
+         "move with their records. Stop writers and finish pending approvals first. Use\n"
+         "--vault-kem ml-kem-768 for post-quantum storage. All readers need support before\n"
+         "the switch. The previous vault, with its key, is kept in\n"
          "<ledger>/vault.old-<time>."},
 
         // ------------------------------------------------------------------
@@ -3299,7 +3306,7 @@ std::vector<CommandSpec> chain_commands() {
          cmd_executor_secret_set,
          "The value is read from --from-file or stdin, never from the command line (process\n"
          "listings would show it); one trailing newline is dropped. It is sealed with HPKE\n"
-         "(X25519, HKDF-SHA256, AES-256-GCM), as the vault seals records, to DIR/secrets.pub,\n"
+         "(X25519, HKDF-SHA256, AES-256-GCM) to DIR/secrets.pub,\n"
          "bound to its name, in DIR/secrets/NAME.sealed. The first secret makes the key pair:\n"
          "the private key, DIR/secrets.key (or --secrets-key), is encrypted with the\n"
          "passphrase. executor run opens the secrets its connectors name and hands each\n"

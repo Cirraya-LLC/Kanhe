@@ -95,8 +95,10 @@ void print_readiness(const Json& r) {
     std::println("storage keys:  vault {}, console {}, new console backups {}",
                  r["vault"].get<std::string>(), r["console_keys"].get<std::string>(),
                  r["new_console_backups"].get<std::string>());
-    std::println("exchange:      delivery {}, relay {}. TLS and old backups not checked.",
-                 r["delivery"].get<std::string>(), r["relay"].get<std::string>());
+    std::println("other keys:    delivery {}, relay {}, executor secrets {}",
+                 r["delivery"].get<std::string>(), r["relay"].get<std::string>(),
+                 r["executor_secrets"].get<std::string>());
+    std::println("not checked:   actual TLS connections and previous backups");
     std::println("proofs:        check each file with kanhe verify and the witnesses you trust.");
 }
 
@@ -144,24 +146,29 @@ int cmd_init(const Args& args) {
     }
     // The vault key is settled before anything is written.
     std::optional<Bytes> vault_public;
-    std::optional<crypto::openssl::HpkeKey> vault_key;
+    std::optional<crypto::openssl::StorageKey> vault_key;
     std::optional<std::string> vault_secret;
+    const auto kem = vault_kem(args);
     if (const auto file = args.get("vault-public-key")) {
         vault_public = decode_vault_public_key(read_file(*file));
         if (!vault_public) {
             throw CommandError{*file +
                                " is not a vault public key (create one with kanhe vault keygen)"};
         }
+        if (args.has("vault-kem") && crypto::openssl::storage_recipient(*vault_public) != kem) {
+            throw UsageError{"--vault-public-key does not match --vault-kem"};
+        }
     } else {
-        vault_secret = passphrase(args, (directory / "vault.key").string(), true);
-        vault_key.emplace(unwrap(crypto::openssl::HpkeKey::generate(), "generating the vault key"));
+        vault_secret = passphrase(args, (directory / "vault" / "vault.key").string(), true);
+        vault_key.emplace(
+            unwrap(crypto::openssl::StorageKey::generate(kem), "generating the vault key"));
         vault_public.emplace(vault_key->public_key().begin(), vault_key->public_key().end());
     }
     create_ledger(directory, *root, log, parse_hash(args.get("hash").value_or("sha256")), owner);
     Session session(directory);
     std::filesystem::create_directories(vault_directory(session) / "records");
     if (vault_key) {
-        save_hpke_key(default_vault_key_path(session), *vault_key, vault_secret);
+        save_storage_key(default_vault_key_path(session), *vault_key, vault_secret);
     }
     write_file(vault_public_key_path(session), encode_vault_public_key(*vault_public), false);
     if (args.json()) {
@@ -175,6 +182,9 @@ int cmd_init(const Args& args) {
     std::println("organization:  {}", session.state().organization());
     std::println("hash:          {}", crypto::name(session.state().hash()));
     std::println("directory:     {}", directory.string());
+    std::println("vault storage: {}",
+                 crypto::openssl::storage_name(
+                     unwrap(crypto::openssl::storage_recipient(*vault_public), "the vault key")));
     if (vault_key) {
         std::println("vault key:     {} (encrypted; back it up)",
                      default_vault_key_path(session).string());

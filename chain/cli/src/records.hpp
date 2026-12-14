@@ -18,11 +18,17 @@
 /// The vault's keys from options and passphrases.
 namespace kanhe::cli {
 
-/// Loads the vault private key from --vault-key (default <ledger>/vault.key)
+/// Parse an explicit --vault-kem or keep the caller's default.
+[[nodiscard]] crypto::openssl::StorageKem
+vault_kem(const Args& args,
+          crypto::openssl::StorageKem fallback = crypto::openssl::StorageKem::x25519);
+[[nodiscard]] crypto::openssl::StorageKey load_storage_key(const std::filesystem::path& path,
+                                                           const Args& args);
+/// Loads the vault private key from --vault-key (default <ledger>/vault/vault.key)
 /// and checks that it matches the ledger's vault public key.
-[[nodiscard]] crypto::openssl::HpkeKey load_vault_key(const client::Session& session,
-                                                      const Args& args);
-/// Loads a vault private key file (asking for its passphrase if needed).
+[[nodiscard]] crypto::openssl::StorageKey load_vault_key(const client::Session& session,
+                                                         const Args& args);
+/// Load a fixed-suite X25519 key for a peer protocol or connector.
 [[nodiscard]] crypto::openssl::HpkeKey load_hpke_key(const std::filesystem::path& path,
                                                      const Args& args);
 /// Reads a record's private data, loading the vault key (--vault-key) only if

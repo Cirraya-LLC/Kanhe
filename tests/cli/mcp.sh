@@ -265,6 +265,8 @@ run peer add factory --ledger-id "$LEDGER_ID" --url "$URL" --token-file bank.tok
 } > bank-requests.jsonl
 run mcp --ledger bank --as b-agent.key < bank-requests.jsonl > responses.txt 2> /dev/null
 [ "$(result 1 "['peers'][0]['name']")" = factory ] || fail "peers"
+[ "$(result 1 "['readiness']['vault']")" = X25519 ] || fail "the agent sees its vault recipient"
+[ "$(result 1 "['readiness']['evidence']")" = verify-separately ] || fail "evidence needs verification"
 line 2 | contains 'no valid delegation lets you consent' || fail "proposals need a consent delegation"
 line 3 | contains 'log-key' || fail "consents need the log key"
 run delegation grant --ledger bank --as b-root.key --to "$BANK_AGENT" --allow record-register \

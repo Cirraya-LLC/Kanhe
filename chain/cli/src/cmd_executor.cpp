@@ -126,8 +126,8 @@ Bytes secrets_public_key(const Args& args, const std::filesystem::path& state) {
     const auto pub = state / "secrets.pub";
     if (std::filesystem::exists(pub)) {
         auto key = decode_vault_public_key(read_file(pub));
-        if (!key) {
-            throw CommandError{pub.string() + " is not a sealing public key"};
+        if (!key || key->size() != crypto::openssl::hpke_public_key_size) {
+            throw CommandError{pub.string() + " is not an X25519 sealing public key"};
         }
         return std::move(*key);
     }
@@ -140,8 +140,8 @@ Bytes secrets_public_key(const Args& args, const std::filesystem::path& state) {
     std::filesystem::permissions(state, std::filesystem::perms::owner_all,
                                  std::filesystem::perm_options::replace);
     const auto key = unwrap(crypto::openssl::HpkeKey::generate(), "making the secrets key");
-    save_hpke_key(private_path, key,
-                  passphrase(args, "the executor's secrets key " + private_path.string(), true));
+    save_storage_key(private_path, key,
+                     passphrase(args, "the executor's secrets key " + private_path.string(), true));
     write_file(pub, encode_vault_public_key(key.public_key()), false);
     return Bytes(key.public_key().begin(), key.public_key().end());
 }

@@ -24,7 +24,7 @@
 /// request it answers.
 namespace kanhe::client {
 
-/// The HPKE `info` for a request's key, sealed to the vault key for the
+/// The storage `info` for a request's key, sealed to the vault key for the
 /// request's id.
 inline constexpr std::string_view access_key_info = "Kanhe access key v1";
 
@@ -32,13 +32,14 @@ inline constexpr std::string_view access_key_info = "Kanhe access key v1";
 [[nodiscard]] std::filesystem::path request_key_path(const std::filesystem::path& dir,
                                                      const protocol::Id& request);
 /// A request's key file: its private key sealed to the vault public key,
-/// `{1: encapsulated key, 2: ciphertext}`.
+/// `{1: encapsulated key, 2: ciphertext}` with key 3 naming the suite for ML-KEM.
 [[nodiscard]] Bytes seal_request_key(ByteView vault_public, const protocol::Id& request,
                                      const crypto::openssl::HpkeKey& key);
 /// The request's key from its file, opened with the vault key; throws if it
 /// does not open.
-[[nodiscard]] crypto::openssl::HpkeKey open_request_key(ByteView file, const protocol::Id& request,
-                                                        const crypto::openssl::HpkeKey& vault_key);
+[[nodiscard]] crypto::openssl::HpkeKey
+open_request_key(ByteView file, const protocol::Id& request,
+                 const crypto::openssl::StorageKey& vault_key);
 
 /// The peer of the ledger at `dir` whose ledger `bundle` claims to come
 /// from; throws if it is malformed or no peer's. Nothing is verified here:
