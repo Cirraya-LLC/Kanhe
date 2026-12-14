@@ -25,7 +25,7 @@ organization's guardians. Not yet: Windows.
 | Path | What it holds |
 |---|---|
 | `src/` | The console's routes, beside the node's: setup, sign-in, documents and kinds, scripts and sources, things and rules, approvals and guardians, evidence for decades, range proofs, archives, parties, people, automation, backups, the witness, and the relay |
-| `web/` | The page (`index.html`, `console.js`, `console.css`), desktop manifest and icon, and catalogs in three languages (`web/i18n/`) |
+| `web/` | The page (`index.html`, `console.js`, `work.js`, `console.css`), desktop manifest and icon, and catalogs in three languages (`web/i18n/`) |
 | `wasm/` | Its checks in the browser, built to WebAssembly (`tools/wasm/build.sh`) and embedded when `KANHE_CONSOLE_WASM_DIR` names them |
 | `cli/` | The `kanhe-console` program |
 
@@ -44,7 +44,7 @@ node. It does not cache ledger pages for offline use.
 
 ## Getting around
 
-Home shows what needs your approval, the ledger totals and up to five recent records.
+Home opens your work queue above the ledger totals and up to five recent records.
 Open a record to check its proof in the browser. To register your first document, choose
 **Register a document**. If there are no kinds yet, an owner or admin can define one
 right there. Later, **Use this kind** on a kind's card opens the matching form.
@@ -67,6 +67,31 @@ On a phone, open the menu for the directory, language and sign-out controls. In
 **Things**, rows stack with their column labels and **Filters** reveals the extra search
 fields. On long pages such as **Settings**, **Jump to section** moves between forms
 without reloading the page.
+
+### Work queue
+
+Choose **Mine** to see what you can review for approval. **Team** includes requests
+for the organization's consent, documents to share or collect, and automation that
+needs attention. **Waiting** includes approvals you sent, requests to other parties
+and open executor requests. **Urgent** cuts across those views, showing blocked
+items, time rules due now, overdue work and deadlines within 24 hours. The console
+compares deadlines with the server time at each check and displays them in your
+local time. It shows the party or role that can move the work forward when nobody
+is named. The queue itself creates no assignments or permissions.
+
+Choose a source, type a name or ID, or use **Go to…** to reach **Work queue**.
+Up and Down move the selection. Enter opens the selected item when permitted.
+Check the details and evidence there before deciding. **Back to work queue** checks
+the sources again and returns to the item if it is still open. The selected view
+and source survive a reload in this tab. The search text and selection stay in
+memory until reload or sign-out.
+
+Expand the check time to see each source's status. **Refresh** checks all four.
+If a party is unreachable, a request cannot be verified or a scan is incomplete,
+an empty list cannot tell you that all work is done. **Retry** reads just that
+source. It never submits an approval, grants access or answers a request. An
+overdue request can still have succeeded outside the ledger. Check the external
+result before attempting it again.
 
 ## What it does
 

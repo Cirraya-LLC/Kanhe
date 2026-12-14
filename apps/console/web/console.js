@@ -5,6 +5,8 @@
 // textContent, never as markup. The session is a bearer token in
 // sessionStorage (no cookies); the page talks only to its own console.
 
+import { proposalKey, workQueue } from "./work.js";
+
 const LANGUAGES = ["en", "zh-Hant-HK", "zh-Hans-CN"];
 const SESSION = "kanhe.session";
 const LANGUAGE = "kanhe.language";
@@ -144,6 +146,7 @@ const paths = {
     instances: "M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5m-9 5v10",
     inbox: "M2 13l4-9h12l4 9v7H2zM2 13h6l2 3h4l2-3h6",
     backup: "M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l4 2",
+    refresh: "M3 10a9 9 0 0 1 16-4l2 2m0-6v6h-6m6 6a9 9 0 0 1-16 4l-2-2m0 6v-6h6",
     upload: "M4 15v5h16v-5m-8 0V3m-5 5 5-5 5 5",
     copy: "M8 8h12v13H8zM4 16H3V3h12v1",
 };
@@ -180,9 +183,18 @@ function focusMain() {
 // data. Only the current visit may replace the visible page.
 let navigation = 0;
 
+function workTarget(key) {
+    return state.work?.target === location.hash && state.work.selected === key;
+}
+
 function show(...children) {
     const main = document.getElementById("main");
     main.replaceChildren(...children.filter((c) => c !== null));
+    if (state.work?.target === (location.hash || "#/") && !main.querySelector("#work")) {
+        const back = el("a", { class: "return", href: "#/", text: t("work.back") });
+        back.addEventListener("click", followDestination);
+        main.prepend(back);
+    }
     // Forms and confirmation steps can occupy the same URL as their
     // starting screen. Re-selecting an unchanged page preserves edits.
     main.toggleAttribute("data-step", !main.hasAttribute("aria-busy"));
@@ -196,6 +208,8 @@ function show(...children) {
     // A new screen starts at the top, the bar (a phone's menu button) in
     // view; the focus moves to it all the same, for screen readers.
     focusMain();
+    const item = main.querySelector("[data-work-item]");
+    if (item) focusSection(item);
 }
 
 function status(text) {
@@ -218,7 +232,7 @@ class ApiError extends Error {
     }
 }
 
-async function api(method, path, body) {
+async function api(method, path, body, signal) {
     const headers = {};
     const token = stored(sessionStorage, SESSION);
     if (token) {
@@ -229,6 +243,7 @@ async function api(method, path, body) {
     }
     const response = await fetch(`api/${path}`, {
         method,
+        signal,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
         credentials: "omit",
@@ -376,7 +391,7 @@ function restoreFilters() {
         const saved = JSON.parse(stored(sessionStorage, FILTERS));
         if (saved?.user === state.who.user && saved.role === state.who.role) {
             for (const [key, value] of Object.entries(saved.fields)) {
-                const field = ["kind", "text", "since", "until", "contract", "status"].includes(key);
+                const field = ["kind", "text", "since", "until", "contract", "status", "work", "source"].includes(key);
                 if ((key === "old" && typeof value === "boolean") ||
                     (field && typeof value === "string" && value.length <= 512)) {
                     state.filters[key] = value;
@@ -397,6 +412,7 @@ function saveFilters() {
 
 function forgetSession() {
     state.who = null;
+    state.work = null;
     state.rules = undefined;
     state.filters = {};
     state.flash = null;
@@ -404,6 +420,13 @@ function forgetSession() {
     store(sessionStorage, FILTERS, null);
     store(sessionStorage, RULES_DRAFT, null);
     status("");
+}
+
+function expiredSession() {
+    ++navigation;
+    forgetSession();
+    chrome();
+    signInScreen(t("work.expired"));
 }
 
 function signedIn(answer, next = home) {
@@ -759,24 +782,57 @@ function recordState(record) {
     return el("span", { class: `badge${record.revoked ? " bad" : old ? " old" : ""}`, text: label });
 }
 
+// Bound the wait for one Home source. Only explicitly requested reads
+// are retried. Never replay the action that led to this page.
+async function homeRead(path) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20000);
+    try {
+        return await api("GET", path, undefined, controller.signal);
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
+function readProblem(error, message, again) {
+    const denied = error?.status === 403;
+    const box = problem(denied ? t("work.denied") : message);
+    if (!denied) {
+        const retry = el("button", { type: "button", text: t("work.retry") });
+        retry.addEventListener("click", () => {
+            retry.disabled = true;
+            again();
+        });
+        box.append(retry);
+    }
+    return box;
+}
+
 // Read just the newest page on indexed nodes. A list is a shortcut to a
 // record, never a verification result. Opening the record checks its proof.
 async function recentInto(area, count) {
+    const visit = navigation;
+    const retry = () => recentInto(area, count);
     if (!count) {
         area.replaceChildren(el("div", { class: "empty" }, icon("things"),
                                 el("strong", { text: t("home.no_records") }),
                                 el("p", { text: t("home.first_record") })));
         return;
     }
+    area.replaceChildren(el("p", { class: "hint", text: t("work.loading") }));
     try {
-        const newest = api("GET", "search/records?limit=5").catch((error) => {
-            if (error.status === 503) return api("GET", "things");
+        const newest = homeRead("search/records?limit=5").catch((error) => {
+            if (error.status === 503 && visit === navigation) return homeRead("things");
             throw error;
         });
-        const [page, listed] = await Promise.all([newest, api("GET", "kinds").catch(() => ({ kinds: [] }))]);
+        const [page, listed] = await Promise.all([newest, homeRead("kinds").catch((error) => {
+            if (error.status === 401) throw error;
+            return { kinds: [] };
+        })]);
+        if (visit !== navigation || !area.isConnected) return;
         const names = new Map(listed.kinds.map((k) => [k.type, k.name]));
         if (!page.records.length) {
-            area.replaceChildren(el("p", { class: "hint", text: t("home.recent_unavailable") }));
+            area.replaceChildren(readProblem(null, t("home.recent_unavailable"), retry));
             return;
         }
         const columns = ["column.type", "column.id", "column.state", "search.registered"];
@@ -791,8 +847,10 @@ async function recentInto(area, count) {
                    ? el("time", { datetime: record.registered_at, text: isoText(record.registered_at) }) : "—")));
         area.replaceChildren(el("table", { class: "recent", "aria-label": t("home.recent") },
                                 el("thead", {}, head), el("tbody", {}, entries)));
-    } catch {
-        area.replaceChildren(el("p", { class: "hint", text: t("home.recent_unavailable") }));
+    } catch (error) {
+        if (visit !== navigation || !area.isConnected) return;
+        if (error.status === 401) return expiredSession();
+        area.replaceChildren(readProblem(error, t("home.recent_unavailable"), retry));
     }
 }
 
@@ -800,7 +858,8 @@ async function homeScreen() {
     const visit = navigation;
     let home;
     try {
-        home = await api("GET", "home");
+        home = await homeRead("home");
+        if (!home.you || !home.ledger?.id || !home.counts || !home.approvals) throw new Error("Incomplete home");
     } catch (error) {
         // Locked: Home waits for the unlock, and says how.
         if (error instanceof ApiError && error.status === 423) {
@@ -810,20 +869,30 @@ async function homeScreen() {
                  el("p", { class: "hint", text: t("home.locked") }));
             return;
         }
-        throw error;
+        if (visit !== navigation) return;
+        if (error.status === 401) return expiredSession();
+        show(el("h1", { text: t("home.title") }), readProblem(error, t("work.homeFailed"), route));
+        return;
     }
-    const inbox = el("section", { class: "pending", "aria-live": "polite" });
-    const documents = el("section", { class: "pending", "aria-live": "polite" });
-    const recent = el("div", { "aria-live": "polite" }, el("p", { class: "hint", text: t("status.working") }));
+    if (visit !== navigation) return;
+    if (home.you.role !== state.who.role || home.you.user !== state.who.user) {
+        state.who = { ...state.who, user: home.you.user, role: home.you.role };
+        state.work = null;
+        restoreFilters();
+        chrome();
+    }
+    const work = el("section", { id: "work", "aria-labelledby": "work-title" });
+    const recent = el("div", { "aria-live": "polite" });
     const backup = home.backup ?? {};
-    // What waits for this person's approval, and what they sent (spec v0.20).
-    const approvals = home.approvals ?? { waiting: 0, sent: 0 };
-    const waitingPart = el("a", { class: approvals.waiting ? "waiting" : "", href: "#/approvals" },
-        icon(approvals.waiting ? "approvals" : "check"),
-        el("span", {}, approvals.waiting ? t("home.approvals_waiting", { n: approvals.waiting })
-                                        : t("approvals.none_waiting"),
-           approvals.sent ? el("small", { text: t("home.approvals_sent", { n: approvals.sent }) }) : null),
-        icon("next"));
+    const waitingPart = el("a", { href: "#/approvals" });
+    function summary(waiting, sent) {
+        waitingPart.replaceChildren(icon(waiting ? "approvals" : "check"),
+            el("span", {}, waiting === null ? t("work.review")
+                : waiting ? t("home.approvals_waiting", { n: waiting }) : t("approvals.none_waiting"),
+               sent ? el("small", { text: t("home.approvals_sent", { n: sent }) }) : null),
+            icon("next"));
+    }
+    summary(state.who.role === "viewer" ? null : home.approvals.waiting, home.approvals.sent);
     // Reminders for the long term, for those who look after the console:
     // today's log key, and time-stamp certificates that expire soon.
     const looksAfter = state.who.role === "owner" || state.who.role === "admin";
@@ -848,8 +917,7 @@ async function homeScreen() {
                el("a", { class: "secondary", href: "#/things/search" }, icon("search"), t("home.find")),
                registerLink())),
          backup.overdue || backup.problem ? problem(t("home.backup_overdue", { problem: backup.problem ?? "" })) : null,
-         approvals.waiting ? el("div", { class: "attention" }, waitingPart) : null,
-         ...longTermParts, inbox, documents,
+         work, ...longTermParts,
          el("div", { class: "overview" }, ledgerCover(home.ledger), totals(home.counts)),
          el("div", { class: "dashboard" },
             el("section", { class: "panel records" },
@@ -858,15 +926,22 @@ async function homeScreen() {
                recent),
             el("div", { class: "aside" },
                el("section", { class: "shortcuts" }, el("h2", { text: t("home.actions") }),
-                  approvals.waiting ? null : waitingPart,
+                  waitingPart,
                   el("a", { href: "#/verify" }, icon("verify"), t("verify.link"), icon("next")),
                   el("a", { href: "#/exchange" }, icon("inbox"), t("exchange.link"), icon("next"))),
                el("section", { class: "backup" },
                   el("h2", { text: t("settings.backups") }), backupStatus(backup),
                   looksAfter ? el("a", { href: "#/settings/backups" }, t("home.manage_backup"), icon("arrow")) : null))));
     recentInto(recent, home.counts.records);
-    inboxInto(inbox);
-    accessInto(documents);
+    workQueue(work, {
+        t, el, icon, timeText, nameOf, heldTitle, saveFilters, openConsent, read: homeRead,
+        language: state.language, who: state.who, filters: state.filters, memory: state.work ??= {},
+        current: () => visit === navigation, expired: expiredSession, roleChanged: route,
+        approvalSummary(items) {
+            const waiting = items && state.who.role !== "viewer" ? items.filter((i) => i.group === "mine").length : null;
+            summary(waiting, items?.filter((i) => i.group === "waiting").length);
+        },
+    });
 }
 
 /// The last backup, in a line.
@@ -878,50 +953,24 @@ function backupStatus(b) {
                                                : t("home.backup_none") });
 }
 
-/// The calls the parties hold for this ledger's consent, asked for when
-/// Home opens (and every minute by the node).
-async function inboxInto(area) {
-    let listed;
-    try {
-        listed = await api("GET", "inbox?refresh=1");
-    } catch {
-        return;
-    }
-    const waiting = listed.inbox.filter((c) => c.asks_us);
-    if (waiting.length === 0) {
-        return;
-    }
-    area.replaceChildren(el("h2", { text: t("parties.inbox_title") }),
-                         el("ul", {}, waiting.map((c) => {
-                             const open = el("button", { type: "button", text: t("parties.open"),
-                                                         "aria-label": t("parties.open_label", { function: c.function, peer: c.peer }) });
-                             open.addEventListener("click", async () => {
-                                 status(t("status.working"));
-                                 try {
-                                     const read = await api("POST", "inbox/open", {
-                                         peer: c.peer, call: c.call, language: state.language,
-                                     });
-                                     show(el("h1", { text: t("exchange.title") }),
-                                          el("section", {}, ...proposalView(read, read.upload)));
-                                 } catch (error) {
-                                     area.append(problem(t("error.server", { message: error.message })));
-                                 } finally {
-                                     status("");
-                                 }
-                             });
-                             return el("li", {}, t("parties.waiting", {
-                                 function: c.function, peer: c.peer, arguments: c.arguments,
-                             }), " ", open);
-                         })));
+// Opening a consent fetches its evidence. Never repeat this POST when
+// refreshing a source, and ignore the result after leaving this item.
+async function openConsent(consent, current) {
+    const read = await api("POST", "inbox/open", { ...consent, language: state.language });
+    if (!current()) return;
+    state.work.target = location.hash || "#/";
+    show(el("h1", { text: t("exchange.title") }),
+         el("section", {}, ...proposalView(read, read.upload)));
 }
 
-function table(caption, columns, rows) {
+function table(caption, columns, rows, workKey) {
     if (rows.length === 0) {
         return [el("h2", { text: caption }), el("p", { text: t("things.none") })];
     }
     const head = el("tr", {}, columns.map(([key]) => el("th", { scope: "col", text: t(key) })));
     const body = rows.map((row) =>
-        el("tr", {}, columns.map(([key, cell]) => {
+        el("tr", { "data-work-item": workKey && workTarget(workKey(row)) },
+           columns.map(([key, cell]) => {
             const value = cell(row);
             if (value instanceof Node) {
                 return el("td", { "data-label": t(key) }, value);
@@ -3417,11 +3466,18 @@ async function automationScreen() {
     ], listed.requests));
     parts.push(el("h2", { text: t("automation.keeper") }),
                el("p", { class: "hint", text: t(listed.locked ? "automation.keeper_locked" : "automation.keeper_runs") }),
+               listed.scan !== "complete" ? problem(t("work.scanIncomplete")) : null,
                listed.due.length
                    ? el("ul", {}, listed.due.map((d) => el("li", {}, t(d.kind === "rule" ? "automation.due_rule" : "automation.due_expiry",
                                                                         { function: d.function ?? "", request: (d.request ?? "").slice(0, 12) }),
                                                                " ", el("a", { href: `#/instance/${d.instance}`, text: t("automation.open_thing") }))))
-                   : el("p", { text: t("automation.nothing_due") }));
+                   : listed.scan === "complete" && !listed.refused.length ? el("p", { text: t("automation.nothing_due") }) : null);
+    if (listed.refused.length) {
+        parts.push(el("h3", { text: t("work.refused") }),
+                   el("ul", {}, listed.refused.map((r) => el("li", {},
+                       el("a", { href: `#/instance/${r.instance}`, text: r.function }),
+                       " · ", r.reason || t("work.checkRule")))));
+    }
     if (!listed.may_change) {
         if (visit !== navigation) return;
         showSections(...parts);
@@ -5325,35 +5381,6 @@ function relayView(relay) {
 
 // --- Documents between parties --------------------------------------------------
 
-/// What the parties asked of this ledger and what came for its requests:
-/// the part of Home that waits on someone here.
-async function accessInto(area) {
-    let listed;
-    try {
-        listed = await api("GET", "access");
-    } catch {
-        return;
-    }
-    const asked = listed.asked_of_us.filter((r) => !r.problem && !r.granted);
-    const came = listed.asked_by_us.filter((r) => r.status === "delivered");
-    const parts = [];
-    if (asked.length) {
-        parts.push(el("h2", { text: t("access.asked_of_you") }),
-                   el("ul", {}, asked.map((r) => el("li", {}, t(r.condition ? "access.asks_whether" : "access.asks", {
-                       peer: r.peer, purpose: r.purpose, condition: r.condition,
-                   }), " ", el("a", { href: `#/access/request/${r.request}`, text: t("access.look"),
-                                      "aria-label": t("access.look_label", { peer: r.peer }) })))));
-    }
-    if (came.length) {
-        parts.push(el("h2", { text: t("access.delivered") }),
-                   el("ul", {}, came.map((r) => el("li", {}, t(r.condition ? "access.came_answer" : "access.came", {
-                       peer: r.peer, purpose: r.purpose,
-                   }), " ", el("a", { href: `#/access/delivery/${r.request}`, text: t("access.open"),
-                                      "aria-label": t("access.open_label", { peer: r.peer }) })))));
-    }
-    area.replaceChildren(...parts);
-}
-
 const accessStatus = (s) => t(`access.status.${s}`);
 
 /// The Parties screen's documents: asking a party for one, and what was
@@ -5384,8 +5411,10 @@ function documentsView(access, online) {
         ["access.document", (r) => short(r.record)],
         ["column.status", (r) => accessStatus(r.status)],
         ["column.actions", (r) => (r.status === "delivered" || r.status === "accepted"
-            ? el("a", { href: `#/access/delivery/${r.request}`, text: t("access.open"),
-                        "aria-label": t("access.open_label", { peer: r.peer }) })
+            ? r.may_open && access.may_act
+                ? el("a", { href: `#/access/delivery/${r.request}`, text: t("access.open"),
+                            "aria-label": t("access.open_label", { peer: r.peer }) })
+                : t("work.sealed")
             : r.status === "waiting" && r.online
                 ? action(t("access.send_again"), t("access.send_again_label", { peer: r.peer }), async () => {
                     await api("POST", "access/send", { record: r.request });
@@ -5393,7 +5422,7 @@ function documentsView(access, online) {
                     route();
                 })
                 : "")],
-    ], access.asked_by_us));
+    ], access.asked_by_us, (r) => `access/${r.request}`));
     parts.push(...table(t("access.asked_of_you"), [
         ["access.party", (r) => r.peer ?? ""],
         ["access.purpose", (r) => r.problem ?? asking(r)],
@@ -5421,7 +5450,7 @@ function documentsView(access, online) {
                                                                  reason: t("access.withdraw_reason") });
                 await approveScreen(prepared);
             })))],
-    ], access.granted));
+    ], access.granted, (r) => `access/${r.grant}`));
     parts.push(...table(t("access.answered"), [
         ["access.party", (c) => c.peer],
         ["access.document", (c) => short(c.record)],
@@ -5438,7 +5467,7 @@ function documentsView(access, online) {
                                                                  reason: t("access.withdraw_reason") });
                 await approveScreen(prepared);
             })))],
-    ], access.answered ?? []));
+    ], access.answered ?? [], (r) => `access/${r.claim}`));
     // Answering by itself: an owner lets the console's machine answer the
     // questions each kind allows, when they hold.
     if (access.answers_by_console) {
@@ -6035,7 +6064,7 @@ async function instanceScreen(id) {
                                                       "aria-label": t("approvals.approve_label", { function: p.function }) });
                        approve.disabled = !acting || !p.may_approve;
                        approve.addEventListener("click", () => approveProposal(p, notice));
-                       return el("li", { class: "kind" },
+                       return el("li", { class: "kind", "data-work-item": workTarget(`approvals/${proposalKey(p)}`) },
                                  el("h3", { text: t("approvals.proposal_title", { function: p.function,
                                                                                   rules: thing.contract_name ?? "" }) }),
                                  el("p", { text: words[n]?.text ?? (p.by ? t("approvals.proposed_by", {
@@ -6091,7 +6120,7 @@ async function instanceScreen(id) {
                     callProblem(error, el("form"), notice);
                 }
             });
-            parts.push(el("div", { class: "kind" },
+            parts.push(el("div", { class: "kind", "data-work-item": workTarget(`automation/rule/${thing.id}/${rule.function}`) },
                           el("p", { text: t("thing.due_rule", { rule: rule.function }) }), notice, run));
         }
     }
@@ -6132,7 +6161,7 @@ async function instanceScreen(id) {
                 b.addEventListener("click", answer(s));
                 return b;
             });
-            parts.push(el("section", { class: "kind" },
+            parts.push(el("section", { class: "kind", "data-work-item": workTarget(`automation/${r.id}`) },
                           el("h3", { text: t("thing.request", { kind: r.kind }) }),
                           el("p", { text: t(r.overdue ? "thing.request_overdue" : "thing.request_due",
                                             { time: timeText(r.deadline) }) }),
@@ -6993,8 +7022,13 @@ async function approveScreen(prepared, files = new Map(), after = null) {
 
 /// A held statement in a list: what it is, who sent it and when, its rules,
 /// who approved it, what is missing, and its time left.
+function heldTitle(h) {
+    const key = `approve.type.${h.type}`;
+    return t(key) === key ? h.summary : t(key);
+}
+
 function heldItem(h, time) {
-    const what = t(`approve.type.${h.type}`) === `approve.type.${h.type}` ? h.summary : t(`approve.type.${h.type}`);
+    const what = heldTitle(h);
     const left = h.state === "open" && h.lapses_at > time
         ? t("approvals.time_left", { time: timeText(h.lapses_at) }) : null;
     return el("li", { class: "kind", "data-statement": h.id },
@@ -7023,7 +7057,7 @@ function proposalItem(p) {
     const notice = el("div");
     const approve = el("button", { type: "button", class: "primary", text: t("approvals.approve"),
                                    "aria-label": t("approvals.approve_label", { function: p.function }) });
-    approve.disabled = !p.may_approve;
+    approve.disabled = !p.may_approve || state.who.role === "viewer";
     approve.addEventListener("click", () => approveProposal(p, notice));
     return el("li", { class: "kind", "data-instance": p.instance },
               el("h3", {}, el("a", { href: `#/instance/${p.instance}`,
@@ -7062,7 +7096,7 @@ async function approvalsScreen() {
         const notice = el("div", { role: "status" });
         parts.push(notice, el("ul", { class: "approvals" }, sent.map((h) => {
             const item = heldItem(h, listed.time);
-            if (h.state === "open") {
+            if (h.state === "open" && state.who.role !== "viewer") {
                 const withdraw = el("button", { type: "button", text: t("approvals.withdraw"),
                                                 "aria-label": t("approvals.withdraw_label", { what: t(`approve.type.${h.type}`) }) });
                 withdraw.addEventListener("click", async () => {
@@ -7263,6 +7297,9 @@ function followDestination(event) {
         event.preventDefault();
         const main = document.getElementById("main");
         if (main.hasAttribute("data-step")) route();
+        else if (link.hash === "#/work" && main.querySelector("#work-title")) {
+            (main.querySelector('.work-list [aria-selected="true"]') ?? main.querySelector("#work-title")).focus();
+        }
         else if (link.hash === "#/settings/backups") focusSection(document.getElementById("backups-title"));
         else if (link.hash === "#/things/search" && main.querySelector("#search-text")) {
             main.querySelector("#search-text").focus();
@@ -7304,6 +7341,7 @@ function setupSwitcher() {
         setMenu(false);
         const links = Array.from(document.querySelectorAll("#nav a"), (a) =>
             [a.hash, a.dataset.route, a.textContent]);
+        links.push(["#/work", "inbox", t("work.title")]);
         if (state.who.role !== "viewer") links.unshift(["#/new", "plus", t("register.button")]);
         links.push(["#/things/search", "search", t("home.find")]);
         if (["owner", "admin"].includes(state.who.role)) {
@@ -7477,8 +7515,13 @@ async function route() {
             if (visit !== navigation) return;
             state.who = { user: me.user, role: me.role, keys: me.keys ?? "none" };
             restoreFilters();
-        } catch {
+        } catch (error) {
             if (visit !== navigation) return;
+            if (error.status !== 401 && error.status !== 403) {
+                chrome();
+                show(readProblem(error, t("work.sessionFailed"), route));
+                return;
+            }
             forgetSession();
         }
     }
@@ -7534,9 +7577,12 @@ async function route() {
     } catch (error) {
         if (visit !== navigation) return;
         if (error instanceof ApiError && error.status === 401) {
-            forgetSession();
-            chrome();
-            signInScreen();
+            expiredSession();
+            return;
+        }
+        if (state.work?.target === hash) {
+            if (error.status === 404) show(problem(t("work.unavailable")));
+            else show(readProblem(error, t("work.openFailed"), route));
             return;
         }
         show(problem(t("error.server", { message: error.message })));

@@ -717,6 +717,7 @@ http::Response Console::approvals_route(const http::Request& request) const {
             }
         });
         return json(200, {{"time", now},
+                          {"role", name_of(signer.role)},
                           {"actor", actor ? nlohmann::json(hex_of(*actor)) : nlohmann::json()},
                           {"waiting", std::move(waiting)},
                           {"proposals", std::move(proposals)},

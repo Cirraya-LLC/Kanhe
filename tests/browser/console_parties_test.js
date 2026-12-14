@@ -217,6 +217,9 @@ async function tap(page, what) {
     await b.getByRole("button", { name: "Read lend from alice" }).click();
     await b.getByRole("heading", { name: "A proposal from Alice" }).waitFor();
     await b.getByText("Camera X100").first().waitFor();
+    await b.getByRole("link", { name: "Back to work queue" }).click();
+    await b.locator(".work-row:focus").filter({ hasText: "lend" }).waitFor();
+    await b.getByRole("button", { name: "Read lend from alice" }).click();
     await b.getByRole("button", { name: "Consent with your passkey" }).click();
     await tap(b, "Consent to a call");
     await b.getByText("Sent to Alice: the call is recorded on their ledger.").waitFor();

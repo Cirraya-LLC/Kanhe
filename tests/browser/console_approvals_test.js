@@ -69,9 +69,10 @@ async function confirm(page, what, button = "Confirm with your passkey") {
 /// Home: checked in the browser, then the passkey's tap.
 async function approveWaiting(page, what) {
   await page.getByRole("link", { name: "Home" }).click();
-  await page.getByRole("link", { name: "1 waiting for your approval" }).click();
-  await page.getByRole("heading", { name: "Approvals", level: 1 }).waitFor();
-  await page.getByRole("link", { name: what }).first().click();
+  await page.getByRole("link", { name: "1 waiting for your approval" }).waitFor();
+  await page.getByRole("button", { name: "Mine 1" }).click();
+  await page.getByRole("option", { name: new RegExp(what) }).click();
+  await page.getByRole("link", { name: "Review request" }).click();
   await page.getByRole("heading", { name: "Approve someone else's statement" }).waitFor();
   await page.getByText("Checked in this browser: these are the statement's own bytes").waitFor();
   await page.getByRole("button", { name: "Approve with your passkey" }).click();

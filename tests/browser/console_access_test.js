@@ -251,8 +251,7 @@ async function until(page, locator, tries = 20) {
     current = bob;
     await b.getByRole("link", { name: "Home" }).click();
     await until(b, b.getByText("alice answered your question: insurance check"));
-    await b.getByText("alice answered your question: insurance check")
-      .getByRole("link").click();
+    await b.getByRole("link", { name: "Open what alice shared" }).click();
     await b.getByRole("heading", { name: "alice's answer" }).waitFor();
     await b.getByText("Verified: Alice confirms that taken is below 2027-01-01.").waitFor();
     await b.getByText("the harbour photo").waitFor();

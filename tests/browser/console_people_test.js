@@ -195,6 +195,31 @@ async function tap(page, what) {
     const tokens = JSON.parse(run("token", "list", "--json"));
     assert.ok(tokens.some((t) => t.name === "robot"));
 
+    // A role change between listing a consent and trying to read it.
+    // Only the row is simulated. Opening it uses the real permission check.
+    current = bob;
+    await b.route("**/console/api/inbox?refresh=1", (r) => r.fulfill({ json: {
+      time: Date.now(), problems: [], inbox: [{ peer: "Workshop", function: "inspect",
+        arguments: "Room 10", call: "a".repeat(64), asks_us: true }],
+    } }));
+    await b.getByRole("link", { name: "Home" }).click();
+    const open = b.getByRole("button", { name: "Read inspect from Workshop" });
+    await open.waitFor();
+    current = alice;
+    await a.getByRole("link", { name: "People", exact: true }).click();
+    await a.getByLabel("Role of Bob").selectOption("viewer");
+    await a.getByText("Bob is now viewer.").waitFor();
+    current = bob;
+    const refused = b.waitForResponse("**/console/api/inbox/open");
+    await open.click();
+    assert.equal((await refused).status(), 403);
+    await b.locator("#work").getByRole("alert").waitFor();
+    await b.getByRole("button", { name: "Refresh", exact: true }).click();
+    await b.getByText("Signed in as Bob (viewer)").waitFor();
+    await b.locator("#work").getByText(/^Read only\./).waitFor();
+    assert.equal(await open.count(), 0);
+    assert.equal(await b.getByRole("link", { name: "Register a document" }).count(), 0);
+
     for (const p of people) {
       assert.deepEqual(p.violations, [], `${p.name}: no CSP violation or script error`);
     }

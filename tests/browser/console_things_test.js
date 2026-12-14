@@ -138,6 +138,15 @@ async function waitRunning() {
     await page.getByRole("button", { name: "Open the thing" }).click();
     await page.getByRole("heading", { name: "Waiting for an answer" }).waitFor();
     await page.getByRole("heading", { name: "Request: sync" }).waitFor();
+    // Home links to this exact instance. Looking at the queue never
+    // answers a request, and returning after answering removes it.
+    const before = page.url();
+    await page.getByRole("link", { name: "Home" }).click();
+    await page.getByRole("option", { name: /^sync/ }).click();
+    await page.getByRole("link", { name: "View details" }).click();
+    await page.getByRole("heading", { name: "Request: sync" }).waitFor();
+    await page.locator("[data-work-item]:focus").getByRole("heading", { name: "Request: sync" }).waitFor();
+    assert.equal(page.url(), before);
     await page.getByRole("button", { name: "Answer sync: done" }).click();
     await tap("Done");
     await page.getByRole("button", { name: "Open the thing" }).click();
@@ -161,6 +170,10 @@ async function waitRunning() {
     const verified = run("contract", "verify", proof, "--ledger-id", ledgerId, "--deploy-out", proofDeploy);
     assert.doesNotMatch(verified, /VERIFICATION FAILED/);
     assert.match(run("bo", "rebuild", proofDeploy), /rebuilds/);
+    await page.getByRole("link", { name: "Back to work queue" }).click();
+    await page.locator(".work-refresh:enabled").waitFor();
+    assert.equal(await page.locator(".work-row").count(), 0);
+    await page.getByText("This item is no longer in the open list.").waitFor();
     await page.getByRole("link", { name: "Verify" }).click();
     await page.locator("#verify-proof").setInputFiles(proof);
     await page.getByLabel("Expected ledger id (optional)").fill(ledgerId);

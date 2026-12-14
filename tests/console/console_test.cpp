@@ -168,6 +168,7 @@ TEST_CASE("the console serves its page with its security headers", "[console]") 
     for (const std::string host : {"127.0.0.1:7470", "[::1]:7470", "LOCALHOST:7470"}) {
         INFO(host);
         CHECK(c.handle(request("GET", "/console/console.js", host)).status == 200);
+        CHECK(c.handle(request("GET", "/console/work.js", host)).status == 200);
     }
     const auto script = c.handle(request("GET", "/console/console.js", "localhost:7470"));
     CHECK(script.content_type == "text/javascript; charset=utf-8");
@@ -4442,7 +4443,15 @@ TEST_CASE("documents between two consoles: asked, granted, delivered, and accept
 
     // Bob's console fetches it (as its poll would), and reads it verified.
     put(fb.w.state / "access" / (request + ".cbor"), kanhe::client::read_file(outbox));
-    CHECK(answer_of(fb.w.get("/console/api/access", b))["asked_by_us"][0]["status"] == "delivered");
+    const auto arrived = answer_of(fb.w.get("/console/api/access", b))["asked_by_us"][0];
+    CHECK(arrived["status"] == "delivered");
+    CHECK(arrived["may_open"] == true);
+    for (const auto role : {console::Role::viewer, console::Role::member}) {
+        const auto reader = fb.w.session_for(role == console::Role::viewer ? "Vera" : "Max", role);
+        const auto list = answer_of(fb.w.get("/console/api/access", reader));
+        CHECK(list["asked_by_us"][0]["may_open"] == false);
+        CHECK(fb.w.get("/console/api/access/deliveries/" + request, reader).status == 403);
+    }
     const auto opened = answer_of(fb.w.get("/console/api/access/deliveries/" + request, b));
     CHECK(opened["organization"] == "Alice");
     CHECK(opened["record"] == record);

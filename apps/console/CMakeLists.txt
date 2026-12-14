@@ -21,7 +21,7 @@ kanhe_target_defaults(kanhe_console)
 
 # The page's files are compiled in with #embed where the compiler has it
 # (bo/ probes for it), and otherwise from byte lists CMake writes.
-set(web_files web/index.html web/console.css web/console.js web/console.webmanifest web/kanhe.svg
+set(web_files web/index.html web/console.css web/console.js web/work.js web/console.webmanifest web/kanhe.svg
     web/i18n/en.json web/i18n/zh-Hant-HK.json web/i18n/zh-Hans-CN.json)
 if(KANHE_HAVE_EMBED)
     target_compile_definitions(kanhe_console PRIVATE KANHE_CONSOLE_EMBED=1)

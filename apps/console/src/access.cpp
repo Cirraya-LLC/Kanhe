@@ -730,6 +730,15 @@ http::Response Console::access_route(const http::Request& request) const {
                     : ended                                                            ? "ended"
                     : asked->until <= now                                              ? "expired"
                                                                                        : "waiting";
+                // A shared status does not imply access to the sealed reply.
+                // Opening it checks the permission again against current state.
+                bool may_open = false;
+                if (status == "delivered" || status == "accepted") {
+                    served->read_state([&](const protocol::LedgerState& state) {
+                        const auto* record = state.record(r.id);
+                        may_open = record != nullptr && may_read_private(signer, state, *record);
+                    });
+                }
                 asked_by_us.push_back(
                     {{"request", id},
                      {"peer", peer_name(peers, asked->ledger)},
@@ -741,6 +750,7 @@ http::Response Console::access_route(const http::Request& request) const {
                                        ? nlohmann::json(protocol::condition_text(*asked->condition))
                                        : nlohmann::json()},
                      {"status", status},
+                     {"may_open", may_open},
                      {"online", online_peer(dir, asked->ledger).has_value()},
                      {"receipt", acceptance != accepted.end()
                                      ? nlohmann::json(hex_of(acceptance->second.receipt))
@@ -798,6 +808,7 @@ http::Response Console::access_route(const http::Request& request) const {
         });
         return json(200,
                     {{"time", now},
+                     {"role", name_of(signer.role)},
                      {"asked_of_us", asked_of_us},
                      {"asked_by_us", asked_by_us},
                      {"granted", granted},

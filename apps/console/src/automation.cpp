@@ -211,6 +211,7 @@ http::Response Console::automation_route(const http::Request& request) const {
             }
         });
         out["locked"] = services_.keys == nullptr || !services_.keys->unlocked();
+        out["role"] = name_of(signer.role);
         out["may_change"] = may_change;
         if (work_only) {
             return json(200, out);

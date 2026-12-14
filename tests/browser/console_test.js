@@ -125,6 +125,7 @@ async function waitRunning() {
     const recent = page.locator(".recent a").first();
     await recent.waitFor();
     assert.equal(await recent.getAttribute("href"), `#/thing/${record}`);
+    await require("./console_work").checkWork(page);
     assert.equal(await page.locator(".cover .id").isVisible(), false);
     await page.locator(".cover summary").click();
     assert.equal(await page.locator(".cover .id").innerText(), ledgerId);
@@ -403,6 +404,8 @@ async function waitRunning() {
     });
     assert.equal(sink, "TypeError", "innerHTML with a string is refused");
     await probe.close();
+    await require("./console_work").expireWork(page);
+    assert.deepEqual(violations, [], "no CSP violation or script error on expiry");
     console.log("console browser test: passed");
   } finally {
     if (browser) await browser.close();
