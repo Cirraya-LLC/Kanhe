@@ -102,8 +102,7 @@ Result<SignedApproval> parse_approval(ByteView encoded) {
 
 Status verify_approval(const crypto::Provider& provider, crypto::HashAlg ledger_hash,
                        const SignedApproval& approval, const crypto::PublicKey& key) {
-    return detail::verify_envelope(provider, ledger_hash,
-                                   detail::Envelope{approval.envelope, approval.kid}, key);
+    return detail::verify_envelope(provider, ledger_hash, approval.envelope, approval.kid, key);
 }
 
 Result<Bytes> approval_challenge(const crypto::Provider& provider, crypto::HashAlg ledger_hash,

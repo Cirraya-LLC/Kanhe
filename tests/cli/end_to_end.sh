@@ -44,6 +44,13 @@ mode_of() { ls -l "$1" | cut -c1-10; }
 # --- General -----------------------------------------------------------------
 run version | contains 'SM2-SM3'
 run version --json | json 'd["protocol_version"]' | contains -x 1
+# A buffered write error must reach the caller even for a short report.
+if [ -c /dev/full ] && [ -w /dev/full ]; then
+    if run version --json > /dev/full 2> out.txt; then
+        fail "version reported success after an output error"
+    fi
+    contains 'cannot write JSON to standard output' out.txt
+fi
 run --help | contains 'record issue'
 run help record | contains 'record transition'
 run record show --help | contains 'Usage: kanhe record show RECORD'

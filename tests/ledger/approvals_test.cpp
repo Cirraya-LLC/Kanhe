@@ -762,6 +762,60 @@ TEST_CASE("evidence carries every approval, every approver whole, and the guardi
     }
 }
 
+TEST_CASE("a cutoff accounts for the signer and both approvers before their receipt",
+          "[approvals][evidence][longterm]") {
+    Office office;
+    const auto draft = office.record();
+    const auto request =
+        office.sign(office.clerk.key, office.in_person(office.clerk, draft.statement));
+    const auto id = office.ok(request, office.all(request, {&office.lee, &office.chan}));
+    auto bundle = office.exported(id);
+    const auto head = protocol::parse_checkpoint(bundle.checkpoint);
+    REQUIRE(head);
+    const auto seconds = head->checkpoint.timestamp / 1000 + 1;
+    auto witness = KeyPair::generate(crypto::SigAlg::esp256);
+    REQUIRE(witness);
+    const auto dated = protocol::cosign_checkpoint(*witness, provider(), head->checkpoint, seconds);
+    REQUIRE(dated);
+    bundle.cosignatures.push_back(dated->encoded);
+    const auto encoded = protocol::encode_bundle(bundle);
+    REQUIRE(encoded);
+
+    protocol::VerifyOptions options;
+    options.trusted_witnesses.push_back(witness->public_key());
+    const auto ordinary = protocol::verify_bundle(provider(), *encoded, options);
+    REQUIRE(ordinary);
+    CHECK(ordinary->distrusted.empty());
+
+    options.distrust.push_back({crypto::SignatureFamily::ed25519, (seconds + 1) * 1000});
+    const auto report = protocol::verify_bundle(provider(), *encoded, options);
+    REQUIRE(report);
+    REQUIRE(report->events.size() == 1);
+    const auto& event = report->events.front();
+    REQUIRE(event.approvals.size() == 2);
+    using Object = protocol::SignedObject;
+    std::vector<Object> objects;
+    std::vector<protocol::Id> signers;
+    for (const auto& signature : report->distrusted) {
+        if (signature.index == event.index) {
+            objects.push_back(signature.signed_object);
+            if (signature.approver) {
+                signers.push_back(*signature.approver);
+            }
+        }
+    }
+    CHECK(objects == std::vector{Object::statement, Object::presence, Object::approval,
+                                 Object::approval_presence, Object::approval,
+                                 Object::approval_presence, Object::receipt});
+    const auto& first = event.approvals[0].approver.id;
+    const auto& second = event.approvals[1].approver.id;
+    CHECK(signers == std::vector{first, first, second, second});
+
+    // The attestation must be strictly earlier than the cutoff.
+    options.distrust.front().after = seconds * 1000;
+    CHECK_FALSE(protocol::verify_bundle(provider(), *encoded, options));
+}
+
 TEST_CASE("a guarded rotation without its approvals fails replay, and a witness ignores them",
           "[approvals][guardians][evidence][witness]") {
     Office o;

@@ -193,6 +193,34 @@ TEST_CASE("evidence verification catches tampering and omissions", "[evidence]")
             CHECK_FALSE(protocol::verify_bundle(provider(), encode(bad), options));
         }
     }
+    SECTION("a shared root still needs every distinct receipt seal") {
+        auto bad = good;
+        REQUIRE(bad.entries.size() > 1);
+        const auto first = protocol::parse_receipt(bad.entries.front().receipt);
+        const auto last = protocol::parse_receipt(bad.entries.back().receipt);
+        REQUIRE(first);
+        REQUIRE(last);
+        REQUIRE(first->envelope.protected_bytes == last->envelope.protected_bytes);
+        REQUIRE(first->envelope.signature == last->envelope.signature);
+        protocol::ReceiptSeal seal{last->envelope.protected_bytes, last->envelope.signature};
+        SECTION("same header with a different signature") {
+            seal.signature.back() ^= 1;
+        }
+        SECTION("same signature with a different key identifier") {
+            const auto checkpoint = protocol::parse_checkpoint(good.checkpoint);
+            REQUIRE(checkpoint);
+            const auto other = protocol::seal_receipts(s.witness, provider(), last->tree_hash,
+                                                       checkpoint->checkpoint.root);
+            REQUIRE(other);
+            seal.protected_bytes = other->protected_bytes;
+        }
+        auto receipt = protocol::issue_receipt(seal, last->proof);
+        REQUIRE(receipt);
+        bad.entries.back().receipt = std::move(*receipt);
+        const auto report = protocol::verify_bundle(provider(), encode(bad), options);
+        REQUIRE_FALSE(report);
+        CHECK(report.error().detail == "a receipt is not signed by the ledger's log key");
+    }
     SECTION("a missing dependency") {
         // Drop the delegation that authorized the agent (granted by alice).
         auto bad = good;

@@ -239,8 +239,8 @@ Result<SignedCheckpoint> parse_checkpoint(ByteView encoded) {
 
 Status verify_checkpoint(const crypto::Provider& provider, const SignedCheckpoint& checkpoint,
                          const crypto::PublicKey& log_key) {
-    return detail::verify_envelope(provider, checkpoint.checkpoint.tree_hash,
-                                   detail::Envelope{checkpoint.envelope, checkpoint.kid}, log_key);
+    return detail::verify_envelope(provider, checkpoint.checkpoint.tree_hash, checkpoint.envelope,
+                                   checkpoint.kid, log_key);
 }
 
 Result<SignedCheckpoint> cosign_checkpoint(const crypto::Signer& witness_key,
@@ -257,9 +257,8 @@ Result<SignedCheckpoint> parse_cosignature(ByteView encoded) {
 
 Status verify_cosignature(const crypto::Provider& provider, const SignedCheckpoint& cosignature,
                           const crypto::PublicKey& witness_key) {
-    return detail::verify_envelope(provider, cosignature.checkpoint.tree_hash,
-                                   detail::Envelope{cosignature.envelope, cosignature.kid},
-                                   witness_key);
+    return detail::verify_envelope(provider, cosignature.checkpoint.tree_hash, cosignature.envelope,
+                                   cosignature.kid, witness_key);
 }
 
 // ---------------------------------------------------------------------------
@@ -336,8 +335,8 @@ Result<SignedStateCommitment> sign_state_commitment(const crypto::Signer& log_ke
 Status verify_state_commitment(const crypto::Provider& provider,
                                const SignedStateCommitment& commitment,
                                const crypto::PublicKey& log_key) {
-    return detail::verify_envelope(provider, commitment.commitment.tree_hash,
-                                   detail::Envelope{commitment.envelope, commitment.kid}, log_key);
+    return detail::verify_envelope(provider, commitment.commitment.tree_hash, commitment.envelope,
+                                   commitment.kid, log_key);
 }
 
 // ---------------------------------------------------------------------------
@@ -453,12 +452,17 @@ Result<Receipt> parse_receipt(ByteView encoded) {
     if (path->size() > merkle::max_inclusion_proof_length) {
         return fail(Errc::malformed, "inclusion path is too long");
     }
+    proof.path.reserve(path->size());
+    const auto digest_size = crypto::digest_size(tree_hash);
     for (const cbor::Value& node : *path) {
-        KANHE_TRY(Bytes bytes, detail::as_bytes_value(node));
-        if (bytes.size() != crypto::digest_size(tree_hash)) {
+        const Bytes* bytes = node.as_bytes();
+        if (bytes == nullptr) {
+            return fail(Errc::malformed, "expected a byte string");
+        }
+        if (bytes->size() != digest_size) {
             return fail(Errc::malformed, "inclusion path node has the wrong size");
         }
-        KANHE_TRY(crypto::Digest digest, crypto::Digest::from_bytes(bytes));
+        KANHE_TRY(crypto::Digest digest, crypto::Digest::from_bytes(*bytes));
         proof.path.push_back(digest);
     }
     if (proof.leaf_index >= proof.tree_size) {

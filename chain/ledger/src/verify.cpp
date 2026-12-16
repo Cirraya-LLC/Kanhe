@@ -131,7 +131,7 @@ struct ParsedEntry {
 
 /// A bundle read as far as checking its signatures ahead needs.
 struct ParsedBundle {
-    protocol::EvidenceBundle bundle;
+    std::vector<protocol::EvidenceEntry> encoded;
     crypto::HashAlg hash = crypto::HashAlg::sha256;
     std::vector<ParsedEntry> entries;
     std::optional<protocol::SignedCheckpoint> checkpoint;
@@ -145,9 +145,11 @@ std::optional<ParsedBundle> read_bundle(const crypto::Provider& provider, ByteVi
         return std::nullopt;
     }
     ParsedBundle out;
-    out.bundle = std::move(*bundle);
-    out.entries.resize(out.bundle.entries.size());
-    auto genesis_entry = protocol::decode_log_entry(out.bundle.entries.front().entry);
+    // Drop disclosures, attachments and proofs as soon as the envelope is
+    // read. Only the entries are needed by the parallel signature checks.
+    out.encoded = std::move(bundle->entries);
+    out.entries.resize(out.encoded.size());
+    auto genesis_entry = protocol::decode_log_entry(out.encoded.front().entry);
     if (!genesis_entry || genesis_entry->is_state_commitment()) {
         return std::nullopt;
     }
@@ -157,10 +159,10 @@ std::optional<ParsedBundle> read_bundle(const crypto::Provider& provider, ByteVi
     }
     out.hash = genesis->hash_alg;
     out.entries.front().statement = std::move(*genesis);
-    if (auto checkpoint = protocol::parse_checkpoint(out.bundle.checkpoint)) {
+    if (auto checkpoint = protocol::parse_checkpoint(bundle->checkpoint)) {
         out.checkpoint = std::move(*checkpoint);
     }
-    for (const Bytes& encoded_cosignature : out.bundle.cosignatures) {
+    for (const Bytes& encoded_cosignature : bundle->cosignatures) {
         if (auto cosignature = protocol::parse_cosignature(encoded_cosignature)) {
             out.cosignatures.push_back(std::move(*cosignature));
         }
@@ -171,13 +173,15 @@ std::optional<ParsedBundle> read_bundle(const crypto::Provider& provider, ByteVi
 /// Reads entry `i` (after genesis) of a bundle, and its receipt.
 void read_entry(const crypto::Provider& provider, ParsedBundle& b, std::size_t i) {
     ParsedEntry& out = b.entries[i];
-    if (auto receipt = protocol::parse_receipt(b.bundle.entries[i].receipt)) {
+    const auto encoded =
+        std::move(b.encoded[i]); // Release the raw bytes after decoding this entry.
+    if (auto receipt = protocol::parse_receipt(encoded.receipt)) {
         out.receipt = std::move(*receipt);
     }
     if (i == 0) {
         return;
     }
-    auto entry = protocol::decode_log_entry(b.bundle.entries[i].entry);
+    auto entry = protocol::decode_log_entry(encoded.entry);
     if (!entry) {
         return;
     }
@@ -206,13 +210,15 @@ void add_checkpoint_jobs(const crypto::Provider& provider, const ParsedBundle& b
     jobs.emplace_back([checkpoint, log_key](const crypto::Provider& p) {
         static_cast<void>(protocol::verify_checkpoint(p, *checkpoint, *log_key));
     });
-    std::set<std::pair<Bytes, Bytes>> seals;
+    // Receipts share a seal. Compare the owned bytes in the parsed bundle
+    // without copying either vector for every inclusion proof.
+    std::set<std::pair<const Bytes&, const Bytes&>> seals;
     for (const ParsedEntry& e : b.entries) {
         if (!e.receipt) {
             continue;
         }
-        if (seals.emplace(e.receipt->envelope.protected_bytes, e.receipt->envelope.signature)
-                .second) {
+        const auto& seal = e.receipt->envelope;
+        if (seals.insert({seal.protected_bytes, seal.signature}).second) {
             jobs.emplace_back([r = &*e.receipt, checkpoint, log_key](const crypto::Provider& p) {
                 static_cast<void>(protocol::verify_receipt_signature(
                     p, *r, checkpoint->checkpoint.root, *log_key));
@@ -302,12 +308,9 @@ void add_jobs(const crypto::Provider& provider, const ParsedBundle& b,
     add_checkpoint_jobs(provider, b, trusted, log_key_for, jobs);
 }
 
-} // namespace
-
-std::vector<CheckedSignature> check_ahead(const crypto::Provider& provider, ByteView encoded,
-                                          bool contract_evidence,
-                                          std::span<const crypto::PublicKey> trusted_witnesses,
-                                          SignatureCache* cache) {
+/// Only the parsed bundles need to survive the outer contract envelope.
+std::vector<ParsedBundle> read_bundles(const crypto::Provider& provider, ByteView encoded,
+                                       bool contract_evidence) {
     std::optional<protocol::ContractEvidence> evidence;
     std::vector<ByteView> encoded_bundles;
     if (contract_evidence) {
@@ -323,48 +326,84 @@ std::vector<CheckedSignature> check_ahead(const crypto::Provider& provider, Byte
     } else {
         encoded_bundles.push_back(encoded);
     }
-    // Read every bundle's entries on all cores, then check on all cores.
     std::vector<ParsedBundle> bundles(encoded_bundles.size());
-    std::vector<std::uint8_t> read(encoded_bundles.size(), 0); // not vector<bool>: written apart
     parallel_for(
         encoded_bundles.size(),
         [&](std::size_t begin, std::size_t end) {
             for (std::size_t i = begin; i < end; ++i) {
                 if (auto b = read_bundle(provider, encoded_bundles[i])) {
                     bundles[i] = std::move(*b);
-                    read[i] = 1;
                 }
             }
         },
         2);
-    std::vector<std::pair<std::size_t, std::size_t>> entries;
-    for (std::size_t i = 0; i < bundles.size(); ++i) {
-        for (std::size_t e = 0; read[i] && e < bundles[i].entries.size(); ++e) {
-            entries.emplace_back(i, e);
+    return bundles;
+}
+
+std::vector<std::vector<CheckedSignature>>
+check_ranges(const crypto::Provider& provider, std::vector<ParsedBundle> bundles,
+             std::span<const crypto::PublicKey> trusted_witnesses, SignatureCache* cache) {
+    // A prefix sum maps a work range to its bundles using one offset per
+    // bundle, even for long histories. Unreadable bundles have no entries.
+    std::vector<std::size_t> ends;
+    ends.reserve(bundles.size());
+    std::size_t count = 0;
+    std::size_t extra = 0;
+    for (const auto& b : bundles) {
+        count += b.entries.size();
+        ends.push_back(count);
+        if (b.checkpoint) {
+            // Typically one checkpoint and one shared receipt seal, plus
+            // at most one cosignature per trusted witness.
+            extra += 2 + std::min(b.cosignatures.size(), trusted_witnesses.size());
         }
     }
-    parallel_for(entries.size(), [&](std::size_t begin, std::size_t end) {
-        for (std::size_t k = begin; k < end; ++k) {
-            read_entry(provider, bundles[entries[k].first], entries[k].second);
+    parallel_for(count, [&](std::size_t begin, std::size_t end) {
+        auto i = static_cast<std::size_t>(std::ranges::upper_bound(ends, begin) - ends.begin());
+        while (begin < end) {
+            const auto start = ends[i] - bundles[i].entries.size();
+            const auto stop = std::min(end, ends[i]);
+            for (; begin < stop; ++begin) {
+                read_entry(provider, bundles[i], begin - start);
+            }
+            ++i;
         }
     });
     std::vector<Job> jobs;
-    for (std::size_t i = 0; i < bundles.size(); ++i) {
-        if (read[i]) {
-            add_jobs(provider, bundles[i], trusted_witnesses, jobs);
+    jobs.reserve(count + extra);
+    for (const auto& b : bundles) {
+        if (!b.entries.empty()) {
+            add_jobs(provider, b, trusted_witnesses, jobs);
         }
     }
+    // Each range owns its first slot, including when the pool runs inline.
+    // Batch the recorder's allocations and keep the original check order.
     std::vector<std::vector<CheckedSignature>> made(jobs.size());
     parallel_for(
         jobs.size(),
         [&](std::size_t begin, std::size_t end) {
+            auto& checks = made[begin];
+            checks.reserve(end - begin);
+            const Recorder recorder(provider, cache, checks);
             for (std::size_t i = begin; i < end; ++i) {
-                const Recorder recorder(provider, cache, made[i]);
                 jobs[i](recorder);
             }
         },
         2);
+    return made;
+}
+
+} // namespace
+
+std::vector<CheckedSignature> check_ahead(const crypto::Provider& provider, ByteView encoded,
+                                          bool contract_evidence,
+                                          std::span<const crypto::PublicKey> trusted_witnesses,
+                                          SignatureCache* cache) {
+    // Release the parsed entries and their jobs before allocating the table.
+    auto made = check_ranges(provider, read_bundles(provider, encoded, contract_evidence),
+                             trusted_witnesses, cache);
     std::vector<CheckedSignature> out;
+    out.reserve(made.size());
     for (std::vector<CheckedSignature>& m : made) {
         std::ranges::move(m, std::back_inserter(out));
     }

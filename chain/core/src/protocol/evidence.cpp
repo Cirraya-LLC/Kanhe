@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <memory>
+#include <ranges>
 #include <set>
 #include <span>
 #include <utility>
@@ -17,6 +19,7 @@
 #include "evidence_detail.hpp"
 #include "longterm.hpp"
 #include "reader.hpp"
+#include "related_records.hpp"
 
 namespace kanhe::protocol {
 
@@ -27,17 +30,150 @@ using detail::MapReader;
 
 struct Included {
     std::uint64_t index = 0;
-    LogEntry log_entry;
+    Timestamp registered_at = 0;
     SignedStatement statement;
     /// Set for a state commitment entry, which carries no statement.
-    std::optional<SignedStateCommitment> commitment;
-    Receipt receipt;
+    std::unique_ptr<SignedStateCommitment> commitment;
+    /// Every receipt counts for algorithm coverage. Only the first with
+    /// each distinct seal needs a signature check after replay.
+    crypto::SigAlg receipt_algorithm{};
+    std::unique_ptr<Receipt> receipt;
     /// The statement's approvals (v0.20), in its log entry's order.
     std::vector<SignedApproval> approvals = {};
 };
 
 std::unexpected<Error> verification_failure(std::string_view detail) {
     return fail(Errc::verification_failed, detail);
+}
+
+/// Check inclusion before replay. The log key becomes known only during
+/// replay, so the first occurrence of each receipt seal waits for that key.
+Result<std::vector<Included>> check_inclusions(const crypto::Provider& provider,
+                                               std::vector<EvidenceEntry> entries,
+                                               const Checkpoint& checkpoint, Timestamp genesis_time,
+                                               SignedStatement genesis) {
+    std::vector<Included> included;
+    included.reserve(entries.size());
+    // The memo borrows paths. Keep just the proofs for repeated seals and
+    // release all scratch space before building the ledger state and report.
+    std::vector<InclusionProof> shared;
+    merkle::InclusionMemo memo;
+    // Only the first receipt for a seal survives until replay. The index
+    // borrows its exact header and signature from that owned receipt.
+    using Seal = std::pair<const Bytes&, const Bytes&>;
+    const auto seal = [](const Receipt& r) -> Seal {
+        return {r.envelope.protected_bytes, r.envelope.signature};
+    };
+    std::set<Seal> seals;
+    Timestamp previous_time = genesis_time;
+    for (EvidenceEntry& encoded_entry : entries) {
+        // Release the wire bytes as each entry is consumed.
+        const EvidenceEntry e = std::move(encoded_entry);
+        auto receipt = parse_receipt(e.receipt);
+        if (!receipt) {
+            return verification_failure("a receipt is malformed");
+        }
+        auto root = receipt_root(provider, *receipt, e.entry, &memo);
+        if (!root || receipt->tree_hash != checkpoint.tree_hash ||
+            receipt->proof.tree_size != checkpoint.tree_size || *root != checkpoint.root) {
+            return verification_failure("an entry is not proven to be in the checkpointed log");
+        }
+        const std::uint64_t index = receipt->proof.leaf_index;
+        if (included.empty() ? index != 0 : index <= included.back().index) {
+            return verification_failure("entries must start at genesis and ascend by log index");
+        }
+        Included& item = included.emplace_back();
+        item.index = index;
+        item.receipt_algorithm = receipt->envelope.algorithm;
+        if (seals.contains(seal(*receipt))) {
+            shared.push_back(std::move(receipt->proof));
+        } else {
+            item.receipt = std::make_unique<Receipt>(std::move(*receipt));
+            seals.insert(seal(*item.receipt));
+        }
+
+        if (index == 0) {
+            // The first entry was decoded to establish the ledger identity.
+            item.statement = std::move(genesis);
+            item.registered_at = genesis_time;
+            continue;
+        }
+        KANHE_TRY(LogEntry log_entry, decode_log_entry(e.entry));
+        if (log_entry.registered_at < previous_time) {
+            return verification_failure("entries go back in time");
+        }
+        item.registered_at = log_entry.registered_at;
+        previous_time = log_entry.registered_at;
+        if (log_entry.is_state_commitment()) {
+            auto commitment = parse_state_commitment(provider, log_entry.state_commitment);
+            if (!commitment || commitment->id != log_entry.statement_id ||
+                commitment->commitment.ledger_id != checkpoint.ledger_id ||
+                commitment->commitment.tree_hash != checkpoint.tree_hash ||
+                commitment->commitment.tree_size != index) {
+                return verification_failure("a state commitment in the bundle does not verify");
+            }
+            item.commitment = std::make_unique<SignedStateCommitment>(std::move(*commitment));
+        } else {
+            KANHE_TRY(item.statement,
+                      parse_statement(provider, log_entry.statement, checkpoint.tree_hash));
+            if (item.statement.id != log_entry.statement_id) {
+                return verification_failure("an entry has the wrong statement id");
+            }
+            // Its approvals (v0.20), in the entry's order: replay checks it.
+            item.approvals.reserve(log_entry.approvals.size());
+            for (const Bytes& approval_bytes : log_entry.approvals) {
+                auto approval = parse_approval(approval_bytes);
+                if (!approval) {
+                    return verification_failure("an approval in the bundle is malformed");
+                }
+                item.approvals.push_back(std::move(*approval));
+            }
+        }
+    }
+    return included;
+}
+
+/// Record the algorithms for a dated distrust rule (v0.21, section 11.1).
+/// Read presence credentials before replay can replace them. A failed check
+/// during validation or replay always aborts the whole report.
+void note_signatures(std::vector<detail::ReliedSignature>& out, const LedgerState& state,
+                     const Included& item, std::uint64_t tree_size) {
+    const auto note = [&](SignedObject object, crypto::SigAlg algorithm,
+                          std::optional<Id> approver = std::nullopt) {
+        out.push_back(
+            {object, item.index, std::nullopt, approver, std::nullopt, std::nullopt, algorithm});
+    };
+    const auto presence = [&](SignedObject object, const Id& signer, const PresenceProof& proof) {
+        const ActorState* actor = state.actor(signer);
+        if (actor == nullptr) {
+            return;
+        }
+        const auto credential = std::ranges::find(actor->presence, proof.credential_id,
+                                                  &PresenceCredential::credential_id);
+        if (credential != actor->presence.end()) {
+            const auto approver =
+                object == SignedObject::approval_presence ? std::optional(signer) : std::nullopt;
+            note(object, credential->key.algorithm, approver);
+        }
+    };
+    if (item.commitment) {
+        note(SignedObject::state_commitment, item.commitment->envelope.algorithm);
+    } else {
+        note(SignedObject::statement, item.statement.envelope.algorithm);
+        const Statement& s = item.statement.statement;
+        if (s.actor_id && s.presence) {
+            presence(SignedObject::presence, *s.actor_id, *s.presence);
+        }
+        for (const SignedApproval& signed_approval : item.approvals) {
+            const auto& a = signed_approval.approval;
+            note(SignedObject::approval, signed_approval.envelope.algorithm, a.approver);
+            if (a.presence) {
+                presence(SignedObject::approval_presence, a.approver, *a.presence);
+            }
+        }
+    }
+    out.push_back({SignedObject::receipt, item.index, tree_size, std::nullopt, std::nullopt,
+                   std::nullopt, item.receipt_algorithm});
 }
 
 ActorSummary summarize(const LedgerState& state, const Id& id) {
@@ -169,9 +305,11 @@ std::vector<Id> approvers_of(const LogEntry& entry) {
     return out;
 }
 
-std::vector<Id> involved_objects(const LedgerState& state, const Id& record,
-                                 std::span<const Statement> events, std::span<const Id> related,
-                                 std::span<const Id> approvers) {
+namespace {
+
+std::vector<Id> collect_involved(const LedgerState& state, const Id& record,
+                                 std::ranges::input_range auto&& events,
+                                 std::span<const Id> related, std::span<const Id> approvers) {
     std::vector<Id> out;
     auto add = [&](const Id& id) {
         if (!std::ranges::contains(out, id)) {
@@ -212,6 +350,14 @@ std::vector<Id> involved_objects(const LedgerState& state, const Id& record,
         add_actor(id);
     }
     return out;
+}
+
+} // namespace
+
+std::vector<Id> involved_objects(const LedgerState& state, const Id& record,
+                                 std::span<const Statement> events, std::span<const Id> related,
+                                 std::span<const Id> approvers) {
+    return collect_involved(state, record, events, related, approvers);
 }
 
 // ---------------------------------------------------------------------------
@@ -1034,7 +1180,7 @@ Result<EvidenceReport> finish_report(const crypto::Provider& provider, const Led
     }
     std::map<std::uint64_t, Timestamp> held;
     for (const Included& i : included) {
-        held.emplace(i.index, i.log_entry.registered_at);
+        held.emplace(i.index, i.registered_at);
     }
     KANHE_TRY(std::vector<SignedCheckpoint> anchors,
               check_anchors(provider, state, checkpoint, bundle, held, tally, report));
@@ -1234,65 +1380,9 @@ Result<EvidenceReport> detail::verify_bundle_as_given(const crypto::Provider& pr
         return verification_failure("the checkpoint belongs to a different ledger");
     }
 
-    // Every entry is proven to lead to the checkpoint's root, in order.
-    // Receipts share the upper parts of their paths: each part is hashed
-    // once (the memo points into the receipts, kept in `included`, which
-    // never reallocates).
-    std::vector<Included> included;
-    included.reserve(bundle.entries.size());
-    merkle::InclusionMemo memo;
-    std::optional<std::uint64_t> previous_index;
-    Timestamp previous_time = 0;
-    for (const EvidenceEntry& e : bundle.entries) {
-        auto receipt = parse_receipt(e.receipt);
-        if (!receipt) {
-            return verification_failure("a receipt is malformed");
-        }
-        auto root = receipt_root(provider, *receipt, e.entry, &memo);
-        if (!root || receipt->tree_hash != state->hash() ||
-            receipt->proof.tree_size != checkpoint.checkpoint.tree_size ||
-            *root != checkpoint.checkpoint.root) {
-            return verification_failure("an entry is not proven to be in the checkpointed log");
-        }
-        const std::uint64_t index = receipt->proof.leaf_index;
-        if ((!previous_index && index != 0) || (previous_index && index <= *previous_index)) {
-            return verification_failure("entries must start at genesis and ascend by log index");
-        }
-        KANHE_TRY(LogEntry log_entry, decode_log_entry(e.entry));
-        if (log_entry.registered_at < previous_time) {
-            return verification_failure("entries go back in time");
-        }
-        Included item{index, log_entry, genesis, std::nullopt, std::move(*receipt)};
-        if (index != 0 && log_entry.is_state_commitment()) {
-            auto commitment = parse_state_commitment(provider, log_entry.state_commitment);
-            if (!commitment || commitment->id != log_entry.statement_id ||
-                commitment->commitment.ledger_id != state->ledger_id() ||
-                commitment->commitment.tree_hash != state->hash() ||
-                commitment->commitment.tree_size != index) {
-                return verification_failure("a state commitment in the bundle does not verify");
-            }
-            item.commitment = std::move(*commitment);
-        } else if (index != 0) {
-            KANHE_TRY(item.statement,
-                      parse_statement(provider, log_entry.statement, state->hash()));
-            if (item.statement.id != log_entry.statement_id) {
-                return verification_failure("an entry has the wrong statement id");
-            }
-            // Its approvals (v0.20), in the entry's order: replay checks it.
-            for (const Bytes& approval_bytes : log_entry.approvals) {
-                auto approval = parse_approval(approval_bytes);
-                if (!approval) {
-                    return verification_failure("an approval in the bundle is malformed");
-                }
-                item.approvals.push_back(std::move(*approval));
-            }
-        } else if (log_entry != genesis_entry) {
-            return verification_failure("the genesis entry is inconsistent");
-        }
-        previous_index = index;
-        previous_time = log_entry.registered_at;
-        included.push_back(std::move(item));
-    }
+    KANHE_TRY(const std::vector<Included> included,
+              check_inclusions(provider, std::move(bundle.entries), checkpoint.checkpoint,
+                               genesis_entry.registered_at, std::move(genesis)));
 
     // Replay the included statements under the ledger rules, noting each
     // proof of presence against the credentials of the moment, and what the
@@ -1302,17 +1392,17 @@ Result<EvidenceReport> detail::verify_bundle_as_given(const crypto::Provider& pr
     std::map<std::uint64_t, ContractAccept> outcomes;
     // What each statement's approvals counted for (v0.20).
     std::map<std::uint64_t, ApprovalTally> tallies;
-    // The algorithms of the presence credentials that signed (v0.21: the
-    // signatures step 12 checks): a statement's, and its approvals', by
-    // approver.
-    std::map<std::uint64_t, crypto::SigAlg> presence_algorithms;
-    std::map<std::pair<std::uint64_t, IdKey>, crypto::SigAlg> approval_presence_algorithms;
-    auto credential_algorithm = [](const ActorState& actor, const PresenceProof& proof) {
-        const auto it = std::ranges::find(actor.presence, proof.credential_id,
-                                          &PresenceCredential::credential_id);
-        return it == actor.presence.end() ? std::nullopt : std::optional(it->key.algorithm);
-    };
+
+    // Only a dated cutoff needs per-signature bookkeeping. Validate every
+    // entry, receipt and approval regardless of the recipient's options.
+    std::vector<detail::ReliedSignature> relied;
+    if (!options.distrust.empty()) {
+        relied.reserve(2 * included.size() + 1 + bundle.anchors.size() + bundle.renewals.size());
+    }
     for (const Included& item : included) {
+        if (!options.distrust.empty()) {
+            note_signatures(relied, *state, item, checkpoint.checkpoint.tree_size);
+        }
         if (item.index == 0 || item.commitment) {
             continue;
         }
@@ -1321,28 +1411,14 @@ Result<EvidenceReport> detail::verify_bundle_as_given(const crypto::Provider& pr
                 if (auto check = verify_presence(provider, state->hash(), s, item.statement.kid,
                                                  signer->presence)) {
                     presence[item.index] = std::move(*check);
-                    if (const auto alg = credential_algorithm(*signer, *s.presence)) {
-                        presence_algorithms[item.index] = *alg;
-                    }
-                }
-            }
-        }
-        // An approval's proof of presence verifies, or the replay refuses
-        // its statement: its credential is the approver's of the moment.
-        for (const SignedApproval& approval : item.approvals) {
-            const ActorState* approver = state->actor(approval.approval.approver);
-            if (approver != nullptr && approval.approval.presence) {
-                if (const auto alg = credential_algorithm(*approver, *approval.approval.presence)) {
-                    approval_presence_algorithms[{item.index, key_of(approval.approval.approver)}] =
-                        *alg;
                 }
             }
         }
         // A contract call runs once: what validate ran is the outcome, and
         // apply takes it.
         Validation validation;
-        if (!state->validate(provider, item.statement, item.log_entry.registered_at, nullptr,
-                             &validation, item.approvals)) {
+        if (!state->validate(provider, item.statement, item.registered_at, nullptr, &validation,
+                             item.approvals)) {
             return verification_failure(
                 "an included statement fails the ledger rules or depends on a missing statement");
         }
@@ -1354,8 +1430,8 @@ Result<EvidenceReport> detail::verify_bundle_as_given(const crypto::Provider& pr
         if (const ApprovalTally* tally = validation.approvals()) {
             tallies.emplace(item.index, *tally);
         }
-        KANHE_CHECK(state->apply(provider, item.statement, item.index, item.log_entry.registered_at,
-                                 &validation));
+        KANHE_CHECK(
+            state->apply(provider, item.statement, item.index, item.registered_at, &validation));
     }
 
     // Now the keys: the checkpoint and every receipt with the log key in
@@ -1365,53 +1441,15 @@ Result<EvidenceReport> detail::verify_bundle_as_given(const crypto::Provider& pr
     if (!verify_checkpoint(provider, checkpoint, log_key)) {
         return verification_failure("the checkpoint is not signed by the ledger's log key");
     }
-    std::set<std::pair<Bytes, Bytes>> verified;
     for (const Included& item : included) {
-        auto seal =
-            std::pair(item.receipt.envelope.protected_bytes, item.receipt.envelope.signature);
-        if (!verified.contains(seal)) {
-            if (!verify_receipt_signature(provider, item.receipt, checkpoint.checkpoint.root,
-                                          log_key)) {
-                return verification_failure("a receipt is not signed by the ledger's log key");
-            }
-            verified.insert(std::move(seal));
+        if (item.receipt && !verify_receipt_signature(provider, *item.receipt,
+                                                      checkpoint.checkpoint.root, log_key)) {
+            return verification_failure("a receipt is not signed by the ledger's log key");
         }
         if (item.commitment &&
             !verify_state_commitment(provider, *item.commitment, state->log_key_for(item.index))) {
             return verification_failure("a state commitment in the bundle does not verify");
         }
-    }
-
-    // The signatures the entries carry, which the steps above relied on, in
-    // log order (v0.21, section 11.1): each statement, its proof of
-    // presence, its approvals each with its proof, or a state commitment;
-    // then its receipt.
-    std::vector<detail::ReliedSignature> relied;
-    for (const Included& item : included) {
-        const std::uint64_t i = item.index;
-        if (item.commitment) {
-            relied.push_back({SignedObject::state_commitment, i, std::nullopt, std::nullopt,
-                              std::nullopt, std::nullopt, item.commitment->envelope.algorithm});
-        } else {
-            relied.push_back({SignedObject::statement, i, std::nullopt, std::nullopt, std::nullopt,
-                              std::nullopt, item.statement.envelope.algorithm});
-            if (const auto alg = presence_algorithms.find(i); alg != presence_algorithms.end()) {
-                relied.push_back({SignedObject::presence, i, std::nullopt, std::nullopt,
-                                  std::nullopt, std::nullopt, alg->second});
-            }
-            for (const SignedApproval& approval : item.approvals) {
-                const Id& approver = approval.approval.approver;
-                relied.push_back({SignedObject::approval, i, std::nullopt, approver, std::nullopt,
-                                  std::nullopt, approval.envelope.algorithm});
-                if (const auto alg = approval_presence_algorithms.find({i, key_of(approver)});
-                    alg != approval_presence_algorithms.end()) {
-                    relied.push_back({SignedObject::approval_presence, i, std::nullopt, approver,
-                                      std::nullopt, std::nullopt, alg->second});
-                }
-            }
-        }
-        relied.push_back({SignedObject::receipt, i, checkpoint.checkpoint.tree_size, std::nullopt,
-                          std::nullopt, std::nullopt, item.receipt.envelope.algorithm});
     }
 
     const RecordState* record = state->record(bundle.record);
@@ -1518,6 +1556,7 @@ Result<EvidenceReport> detail::verify_bundle_as_given(const crypto::Provider& pr
         return std::ranges::lower_bound(included, index, {}, &Included::index);
     };
     const RecordRegisterBody* registration = nullptr;
+    report.events.reserve(history.size());
     for (const std::uint64_t index : history) {
         const auto it = included_at(index);
         const Statement& statement = it->statement.statement;
@@ -1538,15 +1577,18 @@ Result<EvidenceReport> detail::verify_bundle_as_given(const crypto::Provider& pr
         // (v0.8), by the ids derived from it.
         std::vector<Id> children;
         std::vector<Id> requests;
-        if (const auto outcome = outcomes.find(index); outcome != outcomes.end()) {
-            for (std::size_t n = 0; n < outcome->second.children.size(); ++n) {
+        // Each call appears once in the history, including a child's
+        // creating call. Transfer the run to the report after deriving ids.
+        auto outcome = outcomes.extract(index);
+        if (outcome) {
+            for (std::size_t n = 0; n < outcome.mapped().children.size(); ++n) {
                 auto child = child_instance_id(provider, state->hash(), it->statement.id, n);
                 if (!child) {
                     return std::unexpected(child.error());
                 }
                 children.push_back(*child);
             }
-            for (std::size_t n = 0; n < outcome->second.requests.size(); ++n) {
+            for (std::size_t n = 0; n < outcome.mapped().requests.size(); ++n) {
                 auto request = request_id(provider, state->hash(), it->statement.id, n);
                 if (!request) {
                     return std::unexpected(request.error());
@@ -1564,7 +1606,7 @@ Result<EvidenceReport> detail::verify_bundle_as_given(const crypto::Provider& pr
         }
         report.events.push_back(RecordEvent{
             .index = index,
-            .registered_at = it->log_entry.registered_at,
+            .registered_at = it->registered_at,
             .issued_at = statement.issued_at,
             .type = statement.type(),
             .actor = summarize(*state, *statement.actor_id),
@@ -1575,7 +1617,7 @@ Result<EvidenceReport> detail::verify_bundle_as_given(const crypto::Provider& pr
             .contract_call = std::holds_alternative<ContractCallBody>(statement.body)
                                  ? std::optional(std::get<ContractCallBody>(statement.body))
                                  : std::nullopt,
-            .outcome = outcomes.contains(index) ? std::optional(outcomes.at(index)) : std::nullopt,
+            .outcome = outcome ? std::optional(std::move(outcome.mapped())) : std::nullopt,
             .children = std::move(children),
             .requests = std::move(requests),
             .answered = std::move(answered),
@@ -1596,7 +1638,7 @@ Result<EvidenceReport> detail::verify_bundle_as_given(const crypto::Provider& pr
         const auto it = included_at(setting.index);
         GuardianReport g;
         g.index = setting.index;
-        g.registered_at = it->log_entry.registered_at;
+        g.registered_at = it->registered_at;
         g.rule = setting.guardians;
         if (setting.guardians) {
             for (const Id& guardian : setting.guardians->approvers) {
@@ -1631,11 +1673,11 @@ Result<EvidenceReport> detail::verify_bundle_as_given(const crypto::Provider& pr
 
     // The record's own events, and the records they name (v0.18, step 7):
     // a claim's source, its local sources, the scripts its events name.
-    std::vector<Statement> own_events;
-    for (const std::uint64_t index : history) {
-        own_events.push_back(included_at(index)->statement.statement);
-    }
-    const std::vector<Id> related = related_records(own_events, state->ledger_id());
+    const auto own_events =
+        history | std::views::transform([&](std::uint64_t index) -> const Statement& {
+            return included_at(index)->statement.statement;
+        });
+    const std::vector<Id> related = collect_related_records(own_events, state->ledger_id());
     // A related record's statement, which the bundle must hold.
     auto statement_at = [&](std::uint64_t index) -> const Included* {
         const auto it = included_at(index);
@@ -1654,7 +1696,7 @@ Result<EvidenceReport> detail::verify_bundle_as_given(const crypto::Provider& pr
         if (registered == nullptr) {
             return std::nullopt;
         }
-        t.registered = registered->log_entry.registered_at;
+        t.registered = registered->registered_at;
         for (const std::uint64_t index : r.history) {
             const Included* item = statement_at(index);
             if (item == nullptr) {
@@ -1662,7 +1704,7 @@ Result<EvidenceReport> detail::verify_bundle_as_given(const crypto::Provider& pr
             }
             if (std::holds_alternative<RecordRevokeBody>(item->statement.statement.body) &&
                 !t.revoked) {
-                t.revoked = item->log_entry.registered_at;
+                t.revoked = item->registered_at;
             }
         }
         if (r.superseded_by) {
@@ -1670,7 +1712,7 @@ Result<EvidenceReport> detail::verify_bundle_as_given(const crypto::Provider& pr
             if (item == nullptr) {
                 return std::nullopt;
             }
-            t.replaced = item->log_entry.registered_at;
+            t.replaced = item->registered_at;
             t.replaced_by = Id(*r.superseded_by);
         }
         return t;
@@ -1771,13 +1813,6 @@ Result<EvidenceReport> detail::verify_bundle_as_given(const crypto::Provider& pr
                 }
             }
         }
-        std::vector<Statement> events;
-        events.reserve(included.size());
-        for (const Included& item : included) {
-            if (!item.commitment && item.index > 0) {
-                events.push_back(item.statement.statement);
-            }
-        }
         std::map<IdKey, const StateProof*> proven;
         for (const StateProof& proof : bundle.state_proofs) {
             if (!proven.emplace(key_of(proof.leaf.id), &proof).second) {
@@ -1803,7 +1838,13 @@ Result<EvidenceReport> detail::verify_bundle_as_given(const crypto::Provider& pr
                 approvers.push_back(approval.approval.approver);
             }
         }
-        for (const Id& id : involved_objects(*state, bundle.record, events, related, approvers)) {
+        auto events = included | std::views::filter([](const Included& item) {
+                          return !item.commitment && item.index > 0;
+                      }) |
+                      std::views::transform([](const Included& item) -> const Statement& {
+                          return item.statement.statement;
+                      });
+        for (const Id& id : collect_involved(*state, bundle.record, events, related, approvers)) {
             const auto proof = proven.find(key_of(id));
             if (proof == proven.end()) {
                 return verification_failure(

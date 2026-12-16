@@ -1614,8 +1614,8 @@ Result<SignedStatement> parse_statement(const crypto::Provider& provider, ByteVi
 
 Status verify_statement(const crypto::Provider& provider, const SignedStatement& statement,
                         const crypto::PublicKey& key) {
-    return detail::verify_envelope(provider, statement.hash_alg,
-                                   detail::Envelope{statement.envelope, statement.kid}, key);
+    return detail::verify_envelope(provider, statement.hash_alg, statement.envelope, statement.kid,
+                                   key);
 }
 
 } // namespace kanhe::protocol

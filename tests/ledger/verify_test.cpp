@@ -377,6 +377,35 @@ TEST_CASE("every evidence vector verifies on all cores as core alone, damaged co
     CHECK(unsigned_checkpoints > 0);
 }
 
+TEST_CASE("signature ranges skip unreadable bundles and preserve check order",
+          "[ledger][verify][parallel]") {
+    const auto vectors = evidence_vectors();
+    REQUIRE_FALSE(vectors.empty());
+    const auto evidence = protocol::decode_contract_evidence(vectors.front());
+    REQUIRE(evidence);
+    const auto& bundle = evidence->instance_bundle;
+    const auto one = ledger::detail::check_ahead(provider(), bundle, false, {}, nullptr);
+    REQUIRE_FALSE(one.empty());
+
+    // Zero-length intervals before, between and after the readable bundles.
+    protocol::ContractEvidence mixed;
+    mixed.instance_bundle = Bytes{0xff};
+    mixed.consent_bundles = {bundle, {}, {}, bundle, {}};
+    const auto encoded = protocol::encode_contract_evidence(mixed);
+    REQUIRE(encoded);
+    const auto checks = ledger::detail::check_ahead(provider(), *encoded, true, {}, nullptr);
+    REQUIRE(checks.size() == 2 * one.size());
+    for (std::size_t i = 0; i < checks.size(); ++i) {
+        const auto& expected = one[i % one.size()];
+        CHECK(checks[i].key == expected.key);
+        CHECK(checks[i].message == expected.message);
+        CHECK(checks[i].signature == expected.signature);
+        CHECK(checks[i].outcome == expected.outcome);
+    }
+    ledger::SignatureCache cache;
+    CHECK_FALSE(every_way_evidence(*encoded, {}, cache, false));
+}
+
 TEST_CASE("checks made ahead are exactly the checks core makes", "[ledger][verify][vectors]") {
     for (const Bytes& encoded : evidence_vectors()) {
         const Counting alone(provider());

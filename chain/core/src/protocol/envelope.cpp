@@ -101,15 +101,15 @@ Result<Envelope> parse_dated_envelope(ByteView encoded, std::string_view content
 }
 
 Status verify_envelope(const crypto::Provider& provider, crypto::HashAlg hash,
-                       const Envelope& envelope, const crypto::PublicKey& key) {
+                       const cose::Sign1& message, const Id& kid, const crypto::PublicKey& key) {
     auto expected = key_id(provider, hash, key);
     if (!expected) {
         return std::unexpected(expected.error());
     }
-    if (*expected != envelope.kid) {
+    if (*expected != kid) {
         return fail(Errc::verification_failed, "key does not match the kid in the header");
     }
-    return cose::verify(provider, envelope.message, key);
+    return cose::verify(provider, message, key);
 }
 
 } // namespace kanhe::protocol::detail

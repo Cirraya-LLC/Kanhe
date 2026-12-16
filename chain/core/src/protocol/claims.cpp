@@ -8,6 +8,7 @@
 #include <kanhe/core/protocol/claims.hpp>
 
 #include "reader.hpp"
+#include "related_records.hpp"
 
 namespace kanhe::protocol {
 
@@ -436,15 +437,7 @@ std::string claim_text(const Claim& claim) {
 }
 
 std::optional<Id> claim_source(std::span<const Statement> events) {
-    for (const Statement& s : events) {
-        const auto* body = std::get_if<RecordRegisterBody>(&s.body);
-        if (body != nullptr && body->record_type == claim_type && body->metadata) {
-            if (auto claim = decode_claim(*body->metadata)) {
-                return claim->source;
-            }
-        }
-    }
-    return std::nullopt;
+    return detail::find_claim_source(events);
 }
 
 } // namespace kanhe::protocol

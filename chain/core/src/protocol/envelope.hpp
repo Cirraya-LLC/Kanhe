@@ -45,6 +45,7 @@ struct Envelope {
 /// Verifies an envelope's signature with `key`, which must be the key that
 /// `kid` names under `hash`.
 [[nodiscard]] Status verify_envelope(const crypto::Provider& provider, crypto::HashAlg hash,
-                                     const Envelope& envelope, const crypto::PublicKey& key);
+                                     const cose::Sign1& message, const Id& kid,
+                                     const crypto::PublicKey& key);
 
 } // namespace kanhe::protocol::detail

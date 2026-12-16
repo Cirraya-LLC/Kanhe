@@ -70,6 +70,19 @@ Errc parse_error(const Bytes& message) {
 
 } // namespace
 
+TEST_CASE("Sig_structure matches the general CBOR writer at length boundaries", "[core][cose]") {
+    for (const auto size : {0U, 1U, 23U, 24U, 255U, 256U, 65535U, 65536U}) {
+        CAPTURE(size);
+        const Bytes header(size, 0x80);
+        const Bytes aad(size, 0x00);
+        const Bytes payload(size, 0xff);
+        const auto actual = cose::sig_structure(header, aad, payload);
+        REQUIRE(actual);
+        CHECK(*actual == encoded(Value::array({Value::text("Signature1"), Value::bytes(header),
+                                               Value::bytes(aad), Value::bytes(payload)})));
+    }
+}
+
 TEST_CASE("COSE_Sign1 vectors from independent implementations", "[core][cose][vectors]") {
     const auto document = load_vectors("cose-sign1.json");
     for (const auto& vector : document["vectors"]) {

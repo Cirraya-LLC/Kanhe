@@ -2,7 +2,7 @@
 // Copyright 2026 Cirraya
 
 #include <algorithm>
-#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -94,12 +94,19 @@ Status check_disjoint(const cbor::Map& a, const cbor::Map& b, Errc code) {
 } // namespace
 
 Result<Bytes> sig_structure(ByteView protected_bytes, ByteView external_aad, ByteView payload) {
-    return cbor::encode(cbor::Value::array({
-        cbor::Value::text(std::string(sign1_context)),
-        cbor::Value::bytes(protected_bytes),
-        cbor::Value::bytes(external_aad),
-        cbor::Value::bytes(payload),
-    }));
+    // Fixed Sig_structure, encoded once. Only the constant context is text.
+    // Each string head is at most nine bytes, including its length.
+    Bytes out;
+    out.reserve(1 + 4 * 9 + sign1_context.size() + protected_bytes.size() + external_aad.size() +
+                payload.size());
+    cbor::append_head(out, cbor::Major::array, 4);
+    cbor::append_head(out, cbor::Major::text, sign1_context.size());
+    out.insert(out.end(), sign1_context.begin(), sign1_context.end());
+    for (ByteView field : {protected_bytes, external_aad, payload}) {
+        cbor::append_head(out, cbor::Major::bytes, field.size());
+        out.insert(out.end(), field.begin(), field.end());
+    }
+    return out;
 }
 
 Result<Bytes> sign(const crypto::Signer& signer, ByteView payload, const SignOptions& options) {

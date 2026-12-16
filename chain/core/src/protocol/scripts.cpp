@@ -5,10 +5,10 @@
 #include <array>
 #include <string>
 
-#include <kanhe/core/protocol/claims.hpp>
 #include <kanhe/core/protocol/scripts.hpp>
 
 #include "reader.hpp"
+#include "related_records.hpp"
 
 namespace kanhe::protocol {
 
@@ -135,33 +135,7 @@ Result<cbor::Value> encode_script(const Script& script) {
 }
 
 std::vector<Id> related_records(std::span<const Statement> events, const Id& ledger) {
-    std::vector<Id> out;
-    auto add = [&](const Id& id) {
-        if (!std::ranges::contains(out, id)) {
-            out.push_back(id);
-        }
-    };
-    if (const auto source = claim_source(events)) {
-        add(*source);
-    }
-    // The record's own registration is its first event; a later one in its
-    // history registered the version that superseded it (v0.10), whose
-    // sources are that version's.
-    if (!events.empty()) {
-        if (const auto* r = std::get_if<RecordRegisterBody>(&events.front().body)) {
-            for (const Source& s : r->sources) {
-                if (s.ledger == ledger) {
-                    add(s.record);
-                }
-            }
-        }
-    }
-    for (const Statement& statement : events) {
-        if (statement.provenance && statement.provenance->script) {
-            add(*statement.provenance->script);
-        }
-    }
-    return out;
+    return detail::collect_related_records(events, ledger);
 }
 
 } // namespace kanhe::protocol
