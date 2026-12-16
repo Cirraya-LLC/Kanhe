@@ -22,6 +22,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <kanhe/client/errors.hpp>
 #include <kanhe/client/ranges.hpp>
 #include <kanhe/client/records.hpp>
 #include <kanhe/client/support.hpp>
@@ -114,11 +115,13 @@ std::optional<client::Vault> Console::private_data(const protocol::LedgerState& 
     const protocol::RecordState* r = state.record(record);
     const std::filesystem::path file = services_.directory.parent_path() / "vault" / "records" /
                                        (to_hex(record.bytes()) + ".cbor");
-    if (r == nullptr || services_.keys == nullptr || !services_.keys->unlocked() ||
-        !services_.keys->vault_public_key() || !std::filesystem::exists(file)) {
+    if (r == nullptr || services_.keys == nullptr || !services_.keys->unlocked()) {
         return std::nullopt;
     }
     try {
+        if (!services_.keys->vault_public_key() || !std::filesystem::exists(file)) {
+            return std::nullopt;
+        }
         const auto key = services_.keys->open_vault_key();
         client::Vault vault =
             client::open_vault_file(client::read_file(file), state.ledger_id(), record, &key);
@@ -126,6 +129,9 @@ std::optional<client::Vault> Console::private_data(const protocol::LedgerState& 
             return std::nullopt;
         }
         return vault;
+    } catch (const client::ActionError&) {
+        // Optional private data may be unreadable. Never expose the vault path.
+        return std::nullopt;
     } catch (const std::exception&) {
         return std::nullopt;
     }

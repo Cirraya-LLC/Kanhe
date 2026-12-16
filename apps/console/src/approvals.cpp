@@ -45,6 +45,7 @@
 #include <kanhe/core/protocol/approval_file.hpp>
 #include <kanhe/core/protocol/approvals.hpp>
 #include <kanhe/core/protocol/common.hpp>
+#include <kanhe/core/protocol/log.hpp>
 #include <kanhe/core/protocol/presence.hpp>
 #include <kanhe/core/protocol/ranges.hpp>
 #include <kanhe/core/protocol/record.hpp>
@@ -578,7 +579,7 @@ void Console::continue_machine(const std::string& by, const protocol::Id& actor,
     }
     intent["action"] = "machine.delegate";
     intent["actor"] = hex_of(actor);
-    auto step = machine_step(Signed{{}, {}, owner->name, Role::owner}, intent);
+    auto step = machine_step(owner->role, intent);
     auto* made_step = std::get_if<PersonStep>(&step);
     if (made_step == nullptr || !made_step->as_organization) {
         return;
@@ -743,18 +744,26 @@ http::Response Console::approvals_route(const http::Request& request) const {
         }
         nlohmann::json view;
         nlohmann::json summary;
+        nlohmann::json previous;
         std::string why_not;
         bool mine = false;
         served->read_state([&](const protocol::LedgerState& state) {
             view = node::held_json(*services_.provider, state, target->id, *held);
             const auto parsed =
                 protocol::parse_statement(*services_.provider, held->statement, state.hash());
-            if (!parsed) {
-                why_not = "the statement does not parse";
+            if (!parsed || parsed->id != target->id) {
+                why_not = "the statement does not match the requested id";
                 return;
             }
             const protocol::Statement& st = parsed->statement;
             mine = actor && st.actor_id && *st.actor_id == *actor;
+            if (held->state == node::HeldState::open) {
+                const auto valid = state.validate_held(*services_.provider, *parsed, now);
+                if (!valid) {
+                    why_not = std::string(valid.error().detail);
+                    return;
+                }
+            }
             summary = describe_statement(st, state);
             summary.update(provenance_summary(state, st));
             // A new post-quantum key of the ledger's: a step of preparing it
@@ -804,6 +813,9 @@ http::Response Console::approvals_route(const http::Request& request) const {
             if (by != nullptr && by->is_organization()) {
                 summary["by_organization"] = true;
             }
+            if (by != nullptr && by->responsible) {
+                view["signer_responsible"] = actor_json(state, *by->responsible);
+            }
             if (held->state != node::HeldState::open) {
                 why_not = "it is held no more: " + std::string(node::name(held->state));
             } else if (!actor) {
@@ -815,6 +827,32 @@ http::Response Console::approvals_route(const http::Request& request) const {
             } else if (!node::may_approve(*services_.provider, state, *held, *actor)) {
                 why_not = "no approval rule of it names you";
             }
+            // Only a current approver can request the comparison. Even then
+            // the previous version's private data follows its own access
+            // rules. Send the original bytes so the device can check the
+            // predecessor id and its fields itself before comparing them.
+            const auto* reg = std::get_if<protocol::RecordRegisterBody>(&st.body);
+            if (!why_not.empty() || signer.role == Role::viewer || reg == nullptr ||
+                !reg->supersedes) {
+                return;
+            }
+            const auto* old = state.record(*reg->supersedes);
+            if (old == nullptr) {
+                return;
+            }
+            static_cast<void>(served->visit_entry(old->registered_at_index, [&](ByteView bytes) {
+                if (const auto entry = protocol::decode_log_entry(bytes)) {
+                    previous = {{"statement", to_base64url(entry->statement)}, {"fields", nullptr}};
+                }
+            }));
+            if (!previous.is_null() && !held->fields.empty() &&
+                may_read_private(signer, state, *old)) {
+                if (const auto vault = private_data(state, *reg->supersedes)) {
+                    if (const auto prior = encoded_fields(vault->fields)) {
+                        previous["fields"] = to_base64url(*prior);
+                    }
+                }
+            }
         });
         const auto fields = encoded_fields(held->fields);
         const bool may = why_not.empty() && signer.role != Role::viewer;
@@ -824,6 +862,7 @@ http::Response Console::approvals_route(const http::Request& request) const {
         return json(200,
                     {{"held", std::move(view)},
                      {"statement", to_base64url(held->statement)},
+                     {"previous", std::move(previous)},
                      {"fields", fields ? nlohmann::json(to_base64url(*fields)) : nlohmann::json()},
                      {"hash", crypto::cose_id(served->hash())},
                      {"summary", std::move(summary)},
@@ -881,8 +920,8 @@ http::Response Console::approvals_route(const http::Request& request) const {
         }
         const auto parsed =
             protocol::parse_statement(*services_.provider, held->statement, state.hash());
-        if (!parsed) {
-            problem = "the held statement does not parse";
+        if (!parsed || parsed->id != target->id) {
+            problem = "the held statement does not match the requested id";
             return;
         }
         const protocol::Statement& st = parsed->statement;
@@ -1097,6 +1136,12 @@ void Console::approvals_write(const http::Request& request,
         respond(error(404, "not_found", "no approval of yours waits for this statement"));
         return;
     }
+    // A user name can be linked to a different actor while a tap is pending.
+    if (user == nullptr || actor != prepared->approval.approver || user->key != prepared->key) {
+        respond(
+            error(409, "conflict", "your signing identity changed: review the statement again"));
+        return;
+    }
     protocol::PresenceProof proof;
     for (auto [key, into] : {std::pair{"credential_id", &proof.credential_id},
                              std::pair{"authenticator_data", &proof.authenticator_data},
@@ -1139,8 +1184,12 @@ void Console::approvals_write(const http::Request& request,
             statement = std::move(*parsed);
         }
     });
-    if (!current_key || !statement) {
+    if (!current_key) {
         respond(error(409, "conflict", "this user's actor is not on the ledger, or is revoked"));
+        return;
+    }
+    if (!statement || statement->id != target->id) {
+        respond(error(409, "conflict", "the held statement does not match the requested id"));
         return;
     }
     std::optional<protocol::SignedApproval> signed_approval;

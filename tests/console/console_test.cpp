@@ -5532,8 +5532,31 @@ TEST_CASE("automation: an executor and an AI agent added with two taps, keys han
         f.w.post_as("/console/api/prepare", {{"action", "machine.register"}, {"name", "x"}}, member)
             .status == 403);
 
-    // An executor: its device, then calls on the rules answering notify requests only.
+    // Losing the owner role between steps bars both a prepared grant and
+    // queuing another one behind registration.
     const std::string notifier = step({{"action", "machine.register"}, {"name", "notifier"}});
+    const auto pending = f.w.post_as("/console/api/prepare",
+                                     {{"action", "machine.delegate"},
+                                      {"actor", notifier},
+                                      {"contract", contract},
+                                      {"kinds", {"notify"}},
+                                      {"functions", {"result"}}},
+                                     owner);
+    REQUIRE(pending.status == 200);
+    auto people = console::load_people(f.w.state);
+    people.find("Alice")->role = console::Role::admin;
+    console::save_people(f.w.state, people);
+    CHECK(approve(f.w, owner, answer_of(pending), f.alice).status == 403);
+    CHECK(f.w.post_as("/console/api/prepare",
+                      {{"action", "machine.register"},
+                       {"name", "pending"},
+                       {"then", {{"action", "machine.delegate"}, {"may", {{"register", true}}}}}},
+                      owner)
+              .status == 403);
+    people.find("Alice")->role = console::Role::owner;
+    console::save_people(f.w.state, people);
+
+    // An executor can call the rules to answer notify requests only.
     CHECK(f.w.post_as("/console/api/prepare",
                       {{"action", "machine.delegate"},
                        {"actor", notifier},

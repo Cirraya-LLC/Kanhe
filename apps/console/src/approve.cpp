@@ -497,7 +497,7 @@ http::Response Console::prepare_route(const http::Request& request) const {
         // A step of approving a person or adding a machine, revoking what
         // someone may do, setting the organization's guardians, or giving
         // the ledger a post-quantum key.
-        auto step = action.starts_with("machine.")     ? machine_step(signer, intent)
+        auto step = action.starts_with("machine.")     ? machine_step(signer.role, intent)
                     : action.starts_with("guardians.") ? guardians_step(signer, intent)
                     : action.starts_with("long-term.") ? long_term_step(signer, intent)
                                                        : person_step(signer, intent);
@@ -857,6 +857,11 @@ Console::sign_approval(const http::Request& request) const {
     const std::string origin = canonical(*request.header("origin"));
     if (!prepared || prepared->origin != origin) {
         return error(404, "not_found", "nothing of yours waits for confirmation under that id");
+    }
+    // An owner can lose that role while the passkey prompt is open.
+    // Recheck both the organization's signatures and deferred machine grants.
+    if (signer.role != Role::owner && (prepared->as_organization || prepared->then.is_object())) {
+        return error(403, "forbidden", "only an owner can confirm this action");
     }
     // Sent for approval (spec v0.20): a note for those who approve it, and
     // whether a registration's fields are shown to them.

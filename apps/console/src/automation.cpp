@@ -3,7 +3,7 @@
 
 // Automation: the machines that act on the ledger without a person's tap
 // (devices, and AI agents answerable to a person), the requests waiting for
-// executors, and what the keeper fires next. Owners and admins add an
+// executors, and what the keeper fires next. Owners add an
 // executor or an AI agent with two taps (its actor, with a key made here;
 // a delegation as narrow as its work, never in person) and take its key
 // once, with an API token and its setup: the console never keeps a
@@ -205,7 +205,11 @@ http::Response Console::automation_route(const http::Request& request) const {
             for (const User& u : users.users) {
                 if (const auto actor = id_of(u.actor)) {
                     if (const auto* p = state.actor(*actor); p != nullptr && !p->revoked) {
-                        people.push_back({{"name", u.name}, {"actor", u.actor}});
+                        const bool may_approve = u.role != Role::viewer &&
+                                                 p->kind == protocol::ActorKind::person &&
+                                                 !p->presence.empty();
+                        people.push_back(
+                            {{"name", u.name}, {"actor", u.actor}, {"may_approve", may_approve}});
                     }
                 }
             }
@@ -331,9 +335,12 @@ http::Response Console::automation_route(const http::Request& request) const {
             {"name", handed->name},     {"key_file", key_file}, {"key", to_base64url(*encrypted)},
             {"token_name", token_name}, {"token", token},       {"server", ledger_url}};
         if (handed->agent) {
+            // Confine file-taking tools to a separate operator-created
+            // directory. The directory containing the key and token is private.
             const nlohmann::json args = nlohmann::json::array(
-                {"mcp", "--server", ledger_url, "--token-file", handed->name + ".token", "--as",
-                 key_file, "--passphrase-file", handed->name + ".passphrase"});
+                {"mcp", "--server", ledger_url, "--ledger-id", hex_of(config.ledger),
+                 "--token-file", handed->name + ".token", "--as", key_file, "--passphrase-file",
+                 handed->name + ".passphrase", "--files", handed->name + "-files"});
             nlohmann::json server = nlohmann::json::object();
             server["command"] = "kanhe";
             server["args"] = args;
@@ -353,13 +360,18 @@ http::Response Console::automation_route(const http::Request& request) const {
 }
 
 std::variant<Console::PersonStep, http::Response>
-Console::machine_step(const Signed& who, const nlohmann::json& intent) const {
-    if (who.role != Role::owner && who.role != Role::admin) {
+Console::machine_step(Role role, const nlohmann::json& intent) const {
+    if (role != Role::owner && role != Role::admin) {
         return error(403, "forbidden", "only an owner or an admin adds machines");
     }
     const ledger::Ledger* const served = ledger();
     const std::string action = intent.value("action", "");
     if (action == "machine.register") {
+        // Reject a two-step setup before registering a machine whose grant
+        // this user cannot authorize, including a deferred grant.
+        if (role != Role::owner && intent.contains("then")) {
+            return error(403, "forbidden", "only an owner sets up a machine with a delegation");
+        }
         const std::string name = intent.value("name", "");
         if (!valid_machine_name(name)) {
             return error(400, "invalid_argument",
@@ -406,7 +418,7 @@ Console::machine_step(const Signed& who, const nlohmann::json& intent) const {
     if (action == "machine.delegate") {
         // What a machine may do needs no presence, so the organization
         // grants it, with its root key: an owner's to approve.
-        if (who.role != Role::owner) {
+        if (role != Role::owner) {
             return error(
                 403, "forbidden",
                 "only an owner grants a machine what it may do (the organization signs it)");
@@ -476,7 +488,7 @@ Console::machine_step(const Signed& who, const nlohmann::json& intent) const {
         // that may endorse records and nothing else. Two approvals by an
         // owner, each the organization's word: the device, then its
         // delegation; each asks again for what is still missing.
-        if (who.role != Role::owner) {
+        if (role != Role::owner) {
             return error(403, "forbidden",
                          "only an owner turns credentials on (the organization signs it)");
         }
@@ -534,7 +546,7 @@ Console::machine_step(const Signed& who, const nlohmann::json& intent) const {
     if (action == "machine.certify") {
         // The console's machine issues certificates of one kind: the
         // organization lets it, an owner approves.
-        if (who.role != Role::owner) {
+        if (role != Role::owner) {
             return error(403, "forbidden",
                          "only an owner lets the console issue certificates (the organization "
                          "signs it)");
@@ -565,7 +577,7 @@ Console::machine_step(const Signed& who, const nlohmann::json& intent) const {
         // The console's machine answers parties' questions by itself (spec
         // v0.15), within what each kind lets it: the organization lets it,
         // an owner approves.
-        if (who.role != Role::owner) {
+        if (role != Role::owner) {
             return error(403, "forbidden",
                          "only an owner lets the console answer by itself (the organization "
                          "signs it)");

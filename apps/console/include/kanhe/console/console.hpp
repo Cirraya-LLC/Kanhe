@@ -685,7 +685,7 @@ private:
     /// its token and setup (POST .../setup); one step of adding a machine.
     [[nodiscard]] http::Response automation_route(const http::Request& request) const;
     [[nodiscard]] std::variant<PersonStep, http::Response>
-    machine_step(const Signed& who, const nlohmann::json& intent) const;
+    machine_step(Role role, const nlohmann::json& intent) const;
     /// A machine's key after its registration, for one download within ten
     /// minutes, by the user who approved it.
     struct Handed {
