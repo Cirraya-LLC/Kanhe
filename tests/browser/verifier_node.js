@@ -230,6 +230,7 @@ const text = (name) => fs.readFileSync(path.join(dir, name), "utf8").trim();
     assert.equal(got.memberships.length, c.memberships.length, c.name);
     got.memberships.forEach((m, i) => {
       const want = c.memberships[i];
+      assert.equal(m.covers_registration, want.checkpoint_time >= want.record_time, c.name);
       for (const key of ["trust_node", "trusted", "trust_node_name", "membership", "kind", "name", "verified", "at_record", "at_checkpoint"]) {
         assert.equal(m[key], want[key], c.name + ": " + key);
       }

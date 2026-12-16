@@ -221,6 +221,13 @@ renewals. Do not infer that every counted party signed this exact checkpoint
 or saw this particular record. Inspect the individual signatures and their
 coverage if your procedure requires that stronger condition.
 
+In `memberships[]`, check `covers_registration` before interpreting `at_record`.
+A proof that stops before registration can still project the last known
+standing as `active`. It cannot establish that the organization remained a
+member until the record was issued. Ask for a later checkpoint. Conversely,
+a suspension after registration can coexist with verified membership then.
+Check current standing separately before starting a new relationship.
+
 The file replaces direct trust inputs and requirements. Do not add separate
 witnesses, roots, trust nodes, distrust dates, thresholds or requirement flags.
 Attachments, an expected ledger that agrees, and a [range challenge](../../README.md#range-proofs)

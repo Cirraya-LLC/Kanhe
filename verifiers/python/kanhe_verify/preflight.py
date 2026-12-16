@@ -115,10 +115,8 @@ def evaluate(args, result: Report | None, *, evaluated_at=None) -> dict:
         policy.update(name=args.policy_name, sha256=args.policy_sha256)
     if usable:
         record = result.record
-        # The protocol can project the last known standing beyond the proof.
-        # Require coverage through registration, comparing the original milliseconds.
         member = any(m.trusted and m.values.verified and m.values.member == result.ledger.id
-                     and m.checkpoint_time >= m.record_time and m.at_record == "active"
+                     and report.covers_registration(m) and m.at_record == "active"
                      for m in result.memberships)
         missing = statuses.count("not-provided")
         policy.update(trusted_witnesses=result.witnesses_trusted,

@@ -521,6 +521,11 @@ def provenance_text(report: Report) -> list:
     return lines
 
 
+def covers_registration(m) -> bool:
+    """Check coverage in milliseconds before formatting either time."""
+    return m.checkpoint_time >= m.record_time
+
+
 def membership_json(m) -> dict:
     """What a report states of a membership proof (section 11, v0.16): the
     trust node's ledger id, whether it is trusted, and the name the
@@ -533,7 +538,8 @@ def membership_json(m) -> dict:
             "membership": m.membership.hex(), "kind": v.kind, "name": v.name, "verified": v.verified,
             "registration": v.registration, "jurisdiction": v.jurisdiction, "until": iso_time(v.until),
             "registered_at": iso_time(m.registered_at), "record_time": iso_time(m.record_time),
-            "at_record": m.at_record, "checkpoint_time": iso_time(m.checkpoint_time),
+            "at_record": m.at_record, "covers_registration": covers_registration(m),
+            "checkpoint_time": iso_time(m.checkpoint_time),
             "at_checkpoint": m.at_checkpoint}
 
 
@@ -555,8 +561,12 @@ def membership_text(m, subject: str) -> list:
     lines.append(f"               {who}")
     if v.until is not None:
         lines.append(f"               until {human_time(v.until)}")
-    lines.append(f"               {_STANDING_WORDS[m.at_record]} when the {subject} was registered; "
-                 f"{_STANDING_WORDS[m.at_checkpoint]} at the proof's checkpoint ({human_time(m.checkpoint_time)})")
+    if covers_registration(m):
+        lines.append(f"               {_STANDING_WORDS[m.at_record]} when the {subject} was registered")
+    else:
+        lines.append("               This proof ends before registration. Standing then is unconfirmed.")
+    lines.append(f"               {_STANDING_WORDS[m.at_checkpoint]} at the proof's checkpoint "
+                 f"({human_time(m.checkpoint_time)})")
     return lines
 
 

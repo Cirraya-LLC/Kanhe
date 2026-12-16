@@ -45,10 +45,18 @@ using Json = nlohmann::ordered_json;
 [[nodiscard]] Json provenance_json(const protocol::Provenance& provenance);
 [[nodiscard]] Json checkpoint_json(const protocol::Checkpoint& checkpoint);
 
-/// The verification report as JSON. `ledger_checked` says whether the
-/// verifier compared the ledger id with one learned out of band.
+/// The protocol can project a membership's last known standing beyond
+/// its checkpoint. Only a proof reaching registration covers that time.
+[[nodiscard]] constexpr bool
+covers_registration(const protocol::EvidenceReport::MembershipReport& membership) noexcept {
+    return membership.checkpoint_time >= membership.record_time;
+}
+
 /// A source's status as the JSON report gives it (v0.18): one word.
 [[nodiscard]] std::string_view source_status_key(protocol::SourceStatus status);
+
+/// The verification report as JSON. `ledger_checked` says whether the
+/// verifier compared the ledger id with one learned out of band.
 [[nodiscard]] Json report_json(const protocol::EvidenceReport& report, bool ledger_checked);
 /// The verification report as text for a terminal.
 [[nodiscard]] std::string report_text(const protocol::EvidenceReport& report, bool ledger_checked);

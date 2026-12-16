@@ -112,6 +112,8 @@ R="$(run verify cert.cbor --ledger-id "$SCHOOL" --trust-node "$NODE=HK Trust" --
 # known standing, but the recipient needs a proof through the record's time.
 [ "$(echo "$R" | json 'd["preflight"]["policy"]["verified_member_at_record"]')" = False ] ||
     fail "an earlier proof cannot establish membership at registration"
+[ "$(echo "$R" | json 'd["memberships"][0]["covers_registration"]')" = False ] || fail "early proof"
+run verify cert.cbor --trust-node "$NODE=HK Trust" | contains "This proof ends before registration"
 expect_exit 3 verify cert.cbor --ledger-id "$SCHOOL" --trust-node "$NODE=HK Trust" --require-membership
 expect_exit 3 verify cert.cbor --require-membership
 [ "$(echo "$R" | json 'd["memberships"][0]["trusted"]')" = True ] || fail "trusted"
@@ -139,6 +141,8 @@ run backup create --ledger node --log-key n-log.key --out node-then.cxb > /dev/n
 run export "$CERT" --ledger school --log-key s-log.key --out cert2.cbor > /dev/null
 R="$(run verify cert2.cbor --ledger-id "$SCHOOL" --trust-node "$NODE=HK Trust" --json)"
 [ "$(echo "$R" | json 'd["memberships"][0]["at_record"]')" = active ] || fail "active when issued"
+[ "$(echo "$R" | json 'd["memberships"][0]["covers_registration"]')" = True ] || fail "later proof"
+run verify cert2.cbor --trust-node "$NODE=HK Trust" | contains "active when this record was registered"
 # Historical acceptance remains distinct from deciding to start a new relationship.
 run verify cert2.cbor --trust-node "$NODE=HK Trust" --require-membership --json |
     json 'd["preflight"]["policy"]["status"]' | contains -x met

@@ -230,11 +230,9 @@ bool preflight(Json& out, const protocol::EvidenceReport* report, const Requirem
     bool member = false;
     std::size_t missing = 0;
     if (usable) {
-        // The protocol projects the last known standing beyond the proof's
-        // checkpoint. A recipient needs the history through registration.
         member = std::ranges::any_of(report->memberships, [&](const auto& m) {
             return m.trusted && m.membership.verified && m.membership.member == report->ledger_id &&
-                   m.checkpoint_time >= m.record_time && m.at_record == protocol::Standing::active;
+                   covers_registration(m) && m.at_record == protocol::Standing::active;
         });
         missing =
             static_cast<std::size_t>(std::ranges::count_if(report->attachments, [](const auto& a) {

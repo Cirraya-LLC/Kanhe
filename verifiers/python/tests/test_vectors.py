@@ -588,8 +588,11 @@ class TrustNodes(unittest.TestCase):
                     self.assertNotEqual(m.trust_node_name, m.report.ledger.name)
                 # The report's JSON gives the same facts, its times in ISO 8601.
                 j = report.to_json(result)["memberships"]
-                self.assertEqual([list(x) for x in j], [list(x) for x in case["memberships"]])
-                for x, want in zip(j, case["memberships"]):
+                for x, want in zip(j, case["memberships"], strict=True):
+                    # Coverage is a report annotation. The proof and its projected
+                    # standing keep all their original fields in vector order.
+                    self.assertEqual(x.pop("covers_registration"), want["checkpoint_time"] >= want["record_time"])
+                    self.assertEqual(list(x), list(want))
                     for key in ("registered_at", "record_time", "checkpoint_time", "until"):
                         self.assertEqual(x[key], report.iso_time(want[key]))
                     self.assertEqual({k: x[k] for k in ("trusted", "trust_node_name", "at_record", "at_checkpoint")},
@@ -636,6 +639,10 @@ class TrustNodes(unittest.TestCase):
                 self.assertEqual(check["policy"]["verified_member_at_record"], accepted)
                 self.assertEqual(check["policy"]["reasons"], [] if accepted else ["missing_verified_membership"])
                 self.assertEqual(m.at_record, "active")
+                self.assertEqual(report.membership_json(m)["covers_registration"], accepted)
+                text = "\n".join(report.membership_text(m, "record"))
+                self.assertEqual("active when the record was registered" in text, accepted)
+                self.assertEqual("This proof ends before registration" in text, not accepted)
 
     def _cli(self, argv) -> tuple:
         out, err = io.StringIO(), io.StringIO()

@@ -599,6 +599,7 @@ Json memberships_json(const protocol::EvidenceReport& r) {
                        {"until", p.until ? Json(iso_time(*p.until)) : Json(nullptr)},
                        {"record_time", iso_time(m.record_time)},
                        {"at_record", standing_key(m.at_record)},
+                       {"covers_registration", covers_registration(m)},
                        {"checkpoint_time", iso_time(m.checkpoint_time)},
                        {"at_checkpoint", standing_key(m.at_checkpoint)}});
     }
@@ -622,10 +623,15 @@ std::string memberships_text(const protocol::EvidenceReport& r) {
                            p.registration ? ", registration " + *p.registration : std::string(),
                            p.jurisdiction ? ", " + *p.jurisdiction : std::string(),
                            p.until ? ", until " + format_time(*p.until) : std::string());
+        if (covers_registration(m)) {
+            out += std::format("               {} when this record was registered\n",
+                               protocol::standing_name(m.at_record));
+        } else {
+            out += "               This proof ends before registration. Standing then is "
+                   "unconfirmed.\n";
+        }
         out +=
-            std::format("               {} when this record was registered; {} at {} (the "
-                        "proof's checkpoint)\n",
-                        protocol::standing_name(m.at_record),
+            std::format("               {} at {} (the proof's checkpoint)\n",
                         protocol::standing_name(m.at_checkpoint), format_time(m.checkpoint_time));
     }
     return out;

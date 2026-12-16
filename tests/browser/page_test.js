@@ -224,6 +224,30 @@ async function verdict(page) {
     await page.waitForFunction(() => document.getElementById("verdict-title").textContent === "Not verified");
     await page.close();
 
+    // A projected "active" standing cannot identify the issuer if the
+    // membership proof stops short of the registration. A later suspension
+    // does not erase verified membership at registration.
+    const vectors = JSON.parse(fs.readFileSync(path.join(__dirname, "../../testvectors/protocol-v0.16.json")));
+    for (const covered of [false, true]) {
+      const entry = vectors.bundles.valid.find(({ memberships: [m] }) =>
+        m?.trusted && m.verified && m.at_record === "active" &&
+        (covered ? m.at_checkpoint === "suspended" : m.checkpoint_time < m.record_time));
+      assert.ok(entry);
+      page = await open("file://" + pagePath);
+      const node = entry.trust_nodes[0];
+      await page.fill("#trust-nodes", node.ledger + "=" + node.name);
+      await page.setInputFiles("#bundle-file", {
+        name: "membership.cbor", mimeType: "application/cbor", buffer: Buffer.from(entry.bundle, "hex"),
+      });
+      v = await verdict(page);
+      assert.equal(v.kind, covered ? "ok" : "warn", v.detail);
+      const decision = await page.evaluate(() => window.lastReport.preflight.policy);
+      assert.equal(decision.verified_member_at_record, covered);
+      const facts = await page.textContent("#facts");
+      assert.match(facts, covered ? /active when this was issued.*suspended/ : /This proof ends before registration/);
+      await page.close();
+    }
+
     // 6. A contract instance's evidence: every call, what the contract made
     // of it, and each consent with who gave it. The page's report is the one
     // `kanhe contract verify --json` gives for the same evidence.

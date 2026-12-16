@@ -139,6 +139,10 @@ Nothing cryptographic is implemented here:
 name the report gives it, repeatable; a ledger named twice is a usage error. The JSON report's
 `memberships` lists every proof, trusted or not, in the bundle's order, with the field names of
 `kanhe verify --json` and its times in ISO 8601 like every other time in the report.
+`covers_registration` compares the checkpoint and registration in milliseconds.
+If it is false, `at_record` projects the last known standing beyond the proof.
+Such a proof cannot meet `--require-membership`. A later suspension does not
+erase verified membership at registration.
 
 Approvals and guardians (spec v0.20) appear in the JSON report with these fields, which
 `kanhe verify --json` shares (actors as everywhere in the report, `{id, kind, name, revoked}` and
