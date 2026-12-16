@@ -128,6 +128,7 @@ const paths = {
     people: "M13 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM2 20a7 6 0 0 1 14 0m1-15a3 3 0 0 1 0 6m1 4q4 1 4 5",
     parties: "M9 8V5H3v14H1m2 0h20M9 19V9l6-5 6 5v10M13 12h.1m3.9 0h.1M13 15h.1m3.9 0h.1",
     automation: "M3 3h7v6H3zM14 15h7v6h-7zM7 9v6q0 3 3 3h4M14 6h4q2 0 2 2v2m-3-2 3 3 3-3",
+    node: "M3 3h18v6H3zM3 12h18v6H3zM6 6h1m-1 9h1m5 3v3m-5 0h10",
     settings: "M3 6h9m4 0h5M3 12h4m4 0h10M3 18h11m4 0h3M16 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM11 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM18 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z",
     language: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM2 12h20M12 2q-8 10 0 20 8-10 0-20Z",
     logout: "M10 4H4v16h6M9 12h12m-5-5 5 5-5 5",
@@ -1907,14 +1908,44 @@ function rangesView(report, challenge = "") {
     return parts;
 }
 
+/// Decisions are made in the same verifier as the CLI. Never infer
+/// permission to act from a passing proof or a local witness quorum.
+function preflightView(report) {
+    const check = report.preflight;
+    if (!check) return [];
+    const p = check.policy;
+    const summary = el("dl", { class: "facts" });
+    const row = (label, text, cls = "") =>
+        summary.append(el("dt", { text: t("preflight." + label) }), el("dd", { class: cls, text }));
+    row("evidence", t("preflight." + check.evidence.status));
+    if (p.sha256) {
+        row("profile", p.name);
+        row("digest", p.sha256, "id");
+    }
+    row("policy", t("preflight." + (p.status === "met" && !p.sha256 ? "direct" : p.status)));
+    if (p.status !== "not_evaluated") {
+        const count = (found, minimum) => t("preflight.count", { found, minimum });
+        row("witnesses", count(p.trusted_witnesses, p.min_witnesses));
+        row("timestamps", count(p.trusted_timestamps, p.min_timestamps));
+        if (p.require_membership) row("membership", yesNo(p.verified_member_at_record));
+    }
+    const save = el("button", { type: "button", text: t("preflight.save") });
+    save.addEventListener("click", () =>
+        saveText(JSON.stringify(report, null, 2) + "\n", "kanhe-check.json", "application/json"));
+    return [summary, ...p.reasons.map((reason) => el("p", { text: t("preflight." + reason) })),
+            el("p", { class: "hint", text: t("preflight.authority") }), save,
+            el("small", { class: "hint", text: t("preflight.save_hint") })];
+}
+
 /// A localized verification report, from the verifier's JSON; with the
 /// challenge its range proofs were required to carry, if any.
 function reportView(given, challenge = "") {
     const parts = [];
-    if (given.error) {
+    if (given.error && !given.ledger) {
         parts.push(el("div", { class: "error", role: "alert" },
                       el("strong", { text: t("verify.failed") }),
                       el("p", { text: t("verify.reason", { reason: given.error }) })));
+        parts.push(...preflightView(given));
         return parts;
     }
     // A thing with rules: its instance's evidence report, with the contract's
@@ -1923,12 +1954,14 @@ function reportView(given, challenge = "") {
     const report = contract ? { ...contract.report, kind: "contract" } : given;
     const mismatch = (report.attachments ?? []).some((a) => a.status === "mismatch");
     const unconfirmed = !report.ledger.id_checked;
+    const unmet = report.preflight?.policy.status === "unmet";
+    const title = mismatch ? "verify.mismatch_title" : unmet ? "preflight.waiting"
+        : unconfirmed ? "verify.unconfirmed_title" : "verify.verified_title";
     parts.push(el("div", { class: mismatch ? "error" : "notice", role: "status" },
-                  el("strong", { text: t(mismatch ? "verify.mismatch_title"
-                                                  : unconfirmed ? "verify.unconfirmed_title"
-                                                                : "verify.verified_title") }),
-                  el("p", { text: t(mismatch ? "verify.mismatch"
-                                             : unconfirmed ? "verify.unconfirmed" : "verify.verified") })));
+                  el("strong", { text: t(title) }),
+                  el("p", { text: t(mismatch ? "verify.mismatch" : unconfirmed ? "verify.unconfirmed"
+                                                                             : "verify.verified") })));
+    parts.push(...preflightView(report));
     const facts = el("dl", { class: "facts" });
     const fact = (key, value, attributes = {}) => {
         facts.append(el("dt", { text: t(key) }), el("dd", { text: String(value), ...attributes }));
@@ -2045,6 +2078,9 @@ function reportMadeFrom(report) {
 function verifyScreen() {
     const proofInput = el("input", { id: "verify-proof", type: "file", accept: ".cbor,application/cbor" });
     const filesInput = el("input", { id: "verify-files", type: "file", multiple: true });
+    const policyInput = el("input", { id: "verify-policy", type: "file", accept: ".kanhepolicy",
+                                      "aria-describedby": "verify-policy-help" });
+    const clearPolicy = el("button", { type: "button", text: t("preflight.clear"), hidden: true });
     const [ledgerField, ledgerInput] = field("verify-ledger", t("verify.ledger"), t("verify.ledger_hint"),
                                              { spellcheck: "false", maxlength: 64 });
     // A challenge for range proofs (v0.22): made here and given to whoever
@@ -2057,13 +2093,48 @@ function verifyScreen() {
     // The heading only exists for a completed check. Keep the live region
     // named while it is empty or showing a validation error as well.
     const result = el("section", { "aria-live": "polite", "aria-label": t("verify.result") });
-    let proof = null;
-    const files = new Map();
+    // A File is immutable. Reuse its read while changing the recipient's
+    // rules, and let the browser release replaced files.
+    const reads = new WeakMap();
+    const bytes = (file) => {
+        if (!reads.has(file)) reads.set(file, file.arrayBuffer().then((b) => new Uint8Array(b)));
+        return reads.get(file);
+    };
+    let revision = 0;
+    const invalidate = () => {
+        ++revision;
+        result.replaceChildren();
+    };
     const check = async () => {
-        if (!proof) {
+        invalidate();
+        const source = proofInput.files[0];
+        if (!source) return;
+        const version = revision;
+        const file = policyInput.files[0];
+        if (file && (!file.size || file.size > 1048576)) {
+            result.replaceChildren(problem(t("preflight.invalid_size")));
+            return;
+        }
+        const files = new Map();
+        let proof, policy;
+        try {
+            if (file) policy = await bytes(file);
+            if (version !== revision) return;
+            proof = await bytes(source);
+            for (const attachment of filesInput.files) {
+                if (version !== revision) return;
+                if (files.has(attachment.name)) {
+                    result.replaceChildren(problem(t("preflight.duplicate")));
+                    return;
+                }
+                files.set(attachment.name, await bytes(attachment));
+            }
+        } catch {
+            if (version === revision) result.replaceChildren(problem(t("preflight.read_error")));
             return;
         }
         const checker = await loadChecker();
+        if (version !== revision) return;
         if (!checker) {
             result.replaceChildren(problem(t("verify.unavailable")));
             return;
@@ -2074,12 +2145,17 @@ function verifyScreen() {
             result.replaceChildren(problem(t("verify.challenge_bad")));
             return;
         }
-        const report = checker.verify(proof, files, ledger, challenge);
+        const report = checker.verify(proof, files, ledger, challenge, policy);
+        if (policy && report.verified && !report.preflight?.policy.sha256) {
+            result.replaceChildren(problem(t("preflight.unreadable")));
+            return;
+        }
+        if (report.preflight) report.preflight.evaluated_at = new Date().toISOString();
         // Not verified with the challenge, but verified without it: a range
         // proof was made before it was asked for, or for someone else.
-        const without = !report.error || !challenge ? null : checker.verify(proof, files, ledger);
+        const without = report.ledger || !challenge ? null : checker.verify(proof, files, ledger, "", policy);
         result.replaceChildren(el("h2", { id: "verify-result", text: t("verify.result") }),
-                               ...(without && !without.error
+                               ...(without?.ledger
                                    ? [el("div", { class: "error", role: "alert" },
                                          el("strong", { text: t("verify.challenge_failed") }),
                                          el("p", { text: t("verify.challenge_failed_detail") }))]
@@ -2090,27 +2166,20 @@ function verifyScreen() {
         challengeInput.value = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
         await check();
     });
-    const take = async (list) => {
-        for (const file of list) {
-            const bytes = new Uint8Array(await file.arrayBuffer());
-            if (file.name.endsWith(".cbor") && !proof) {
-                proof = bytes;
-            } else {
-                files.set(file.name, bytes);
-            }
-        }
-        await check();
-    };
-    proofInput.addEventListener("change", async () => {
-        proof = null;
-        await take(proofInput.files);
+    proofInput.addEventListener("change", check);
+    filesInput.addEventListener("change", check);
+    policyInput.addEventListener("change", () => {
+        clearPolicy.hidden = !policyInput.files.length;
+        check();
     });
-    filesInput.addEventListener("change", async () => {
-        for (const file of filesInput.files) {
-            files.set(file.name, new Uint8Array(await file.arrayBuffer()));
-        }
-        await check();
+    clearPolicy.addEventListener("click", () => {
+        policyInput.value = "";
+        clearPolicy.hidden = true;
+        policyInput.focus();
+        check();
     });
+    ledgerInput.addEventListener("input", invalidate);
+    challengeInput.addEventListener("input", invalidate);
     ledgerInput.addEventListener("change", check);
     challengeInput.addEventListener("change", check);
     const drop = el("section", { class: "drop", "aria-label": t("verify.drop") },
@@ -2120,10 +2189,20 @@ function verifyScreen() {
         drop.classList.add("over");
     });
     drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-    drop.addEventListener("drop", async (event) => {
+    drop.addEventListener("drop", (event) => {
         event.preventDefault();
         drop.classList.remove("over");
-        await take(event.dataTransfer.files);
+        // The file controls show exactly what will be checked, including
+        // after a drop. Another drop replaces each selection it supplies.
+        const proof = new DataTransfer();
+        const attachments = new DataTransfer();
+        for (const file of event.dataTransfer.files) {
+            if (file.name.endsWith(".cbor") && !proof.files.length) proof.items.add(file);
+            else attachments.items.add(file);
+        }
+        if (proof.files.length) proofInput.files = proof.files;
+        if (attachments.files.length) filesInput.files = attachments.files;
+        check();
     });
     show(el("div", { class: "page-head" }, el("h1", { text: t("verify.title") }),
             state.who ? null : el("a", { href: "#/", text: t("sign_in.title") })),
@@ -2133,7 +2212,11 @@ function verifyScreen() {
                proofInput),
             el("div", { class: "field" }, el("label", { for: "verify-files", text: t("verify.with_files") }),
                filesInput),
-            ledgerField, challengeField), result);
+            ledgerField, el("div", { class: "field" },
+                el("label", { for: "verify-policy", text: t("preflight.choose") }),
+                policyInput, clearPolicy,
+                el("small", { class: "hint", id: "verify-policy-help", text: t("preflight.hint") })),
+            challengeField), result);
 }
 
 // --- Kinds and new documents --------------------------------------------------------
@@ -2557,6 +2640,154 @@ async function madeFromPart() {
             script: script.value || null,
         }),
     };
+}
+
+// --- Node and trust --------------------------------------------------------
+
+// Counts describe this ledger. The recipient chooses trusted keys locally
+// when checking a file. Service availability says nothing about that choice.
+function nodeSheet(report) {
+    const { node, trust, readiness, backup, long_term: keys, last_restore_drill: drill } = report;
+    const v = node?.validation;
+    const text = (key, args) => t("node." + key, args);
+    const unknown = text("unknown");
+    const count = (n) => Number.isSafeInteger(n) && n >= 0 ? n.toLocaleString(state.language) : unknown;
+    const when = (at) => Number.isFinite(at) && Math.abs(at) <= 8640000000000000 ? timeText(at) : unknown;
+    const hint = (key) => el("p", { class: "hint", text: text(key) });
+    const link = (to, label) => el("a", { href: "#/" + to }, label, icon("arrow"));
+    const section = (key, rows, ...extra) =>
+        el("section", { "aria-labelledby": "node-" + key },
+           el("h2", { id: "node-" + key, text: text(key) }),
+           el("dl", {}, rows.filter(Boolean).flatMap(([name, value]) => [
+               el("dt", { text: text(name) }), el("dd", { "data-node": name }, value ?? unknown),
+           ])), ...extra);
+    const role = ["primary", "replica", "leader", "follower"].includes(node?.role)
+        ? text(node.role) : unknown;
+    const history = ["replayed", "checking", "verified", "unchecked", "failed"].includes(v?.state)
+        ? text(v.state) : unknown;
+    const service = node?.available === true ? text("available")
+        : node?.available === false ? text("unavailable") : unknown;
+    const progress = v?.state === "checking" && v.snapshot_size > 0
+        ? el("progress", { "aria-label": text("replay"), max: v.snapshot_size, value: v.replayed_size })
+        : null;
+    const sheet = el("div", { class: "node-sheet", "data-validation": v?.state },
+        section("service", [
+            ["availability", service], ["role", role],
+            node?.cluster_members != null && ["members", count(node.cluster_members)],
+            ["writes", typeof node?.writable === "boolean" ? yesNo(node.writable) : unknown],
+            ["version", node?.version || unknown],
+        ], hint("provenance")),
+        section("history", [
+            ["entries", count(node?.size ?? report.entries)],
+            ["validated", count(v?.validated_size)],
+            ["validation", history],
+            v?.snapshot_size != null && ["replay", text("of", { n: count(v.replayed_size), total: count(v.snapshot_size) })],
+            trust && ["checkpoint", trust.checkpoint ? count(trust.checkpoint.size) : text("none")],
+        ], progress, v?.state === "unchecked" ? hint("audit") : null));
+    const panel = el("div", { id: "node-details" });
+    if (node?.available === false || v?.state === "failed") {
+        panel.append(problem(text(v?.state === "failed" ? "mismatch" : "stopped")), sheet);
+        return panel;
+    }
+    if (typeof report.ledger_id === "string" && report.organization) {
+        panel.append(ledgerCover({ id: report.ledger_id, organization: report.organization }));
+    }
+    const peers = trust?.peers;
+    const peersText = peers ? text("peersCount", { all: count(peers.count), routed: count(peers.routed) }) : unknown;
+    const stored = (algorithm) => {
+        if (algorithm === "not-configured") return t("readiness.not_configured");
+        return ["ML-KEM-768", "X25519"].includes(algorithm) ? algorithm : unknown;
+    };
+    const backupState = !backup ? unknown : backup.problem ? text("backupFailed")
+        : !backup.folder ? t("readiness.not_configured") : backup.overdue ? text("overdue")
+        : backup.at ? text("recorded") : text("pending");
+    sheet.append(
+        section("witnesses", [
+            ["cosigned", trust?.checkpoint ? count(trust.checkpoint.cosignatures) : text("none")],
+            ["witnessKeys", count(trust?.witness_keys)],
+            ["timestamps", count(trust?.timestamps)],
+            report.manages && ["peers", peersText],
+            report.manages && ["public", count(trust?.public_witnesses)],
+            report.manages && ["trustNodes", count(trust?.trust_nodes)],
+        ], hint("trustHint"), el("div", { class: "node-links" },
+            link("verify", text("verify")), link("parties", text("connections")))),
+        section("keys", [
+            ["rootKey", keys?.root_key?.algorithm], ["logKey", keys?.log_key?.algorithm],
+            report.manages && ["vault", stored(readiness?.vault)],
+            report.manages && ["console", stored(readiness?.console_keys)],
+            ["expiring", count(keys?.certificates_expiring?.length)],
+        ], el("div", { class: "node-links" }, report.manages
+            ? link("settings/readiness", t("readiness.title")) : link("settings/long-term", t("long_term.title")))),
+        section("backups", [
+            ["daily", el("span", { class: backup?.problem || backup?.overdue ? "node-warning" : null,
+                                   text: backupState })],
+            ["last", !backup ? unknown : backup.at ? when(backup.at) : text("none")],
+            ["backedUp", backup?.at ? count(backup.size) : unknown],
+            ["drill", !backup ? unknown : !drill ? text("unrecorded") : when(drill.at)],
+            drill && ["drillCreated", when(drill.created)],
+            drill && ["drillHeight", count(drill.entries)],
+        ], hint("backupHint"), el("div", { class: "node-links" },
+            link("settings/backups", t(report.manages ? "home.manage_backup" : "settings.backups")))));
+    panel.append(sheet);
+    return panel;
+}
+
+async function nodeScreen() {
+    const visit = navigation;
+    const seen = el("span", { class: "hint", role: "status" });
+    const refresh = el("button", { type: "button", "aria-controls": "node-report" },
+                       icon("refresh"), t("work.refresh"));
+    const area = el("div", { id: "node-report" });
+    const heading = el("div", { class: "page-head node-head" },
+                       el("h1", { text: t("node.title") }), seen, refresh);
+    let timer;
+    function followReplay() {
+        if (visit !== navigation) return;
+        const selection = window.getSelection();
+        if (document.hidden || area.contains(document.activeElement) ||
+            (selection && !selection.isCollapsed && selection.containsNode(area, true))) {
+            // Pause while someone reads, selects or copies the current report.
+            timer = setTimeout(followReplay, 3000);
+            return;
+        }
+        update();
+    }
+    async function update() {
+        clearTimeout(timer);
+        if (visit !== navigation) return;
+        refresh.disabled = true;
+        area.setAttribute("aria-busy", "true");
+        seen.textContent = t("status.working");
+        try {
+            const report = await homeRead("node");
+            if (visit !== navigation) return;
+            if (!report.node?.validation || !Number.isSafeInteger(report.observed_at)) {
+                throw new Error("Incomplete node status");
+            }
+            area.replaceChildren(nodeSheet(report));
+            seen.textContent = t("node.observed", { time: timeText(report.observed_at) });
+            if (report.node.available && report.node.validation.state === "checking") {
+                timer = setTimeout(followReplay, 3000);
+            }
+        } catch (error) {
+            if (visit !== navigation) return;
+            if (error.status === 401) return expiredSession();
+            seen.textContent = "";
+            if (error.status === 423) {
+                state.who.keys = "locked";
+                show(keysNotice(), el("h1", { text: t("node.title") }),
+                     el("p", { class: "hint", text: t("home.locked") }));
+                return;
+            }
+            area.replaceChildren(problem(t(error.status === 403 ? "work.denied" : "node.readError")));
+        } finally {
+            refresh.disabled = false;
+            area.removeAttribute("aria-busy");
+        }
+    }
+    refresh.addEventListener("click", update);
+    show(heading, area);
+    await update();
 }
 
 // --- Settings ----------------------------------------------------------------------
@@ -3560,7 +3791,8 @@ async function automationScreen() {
                        return el("li", {}, `${m.name} `, go);
                    })));
     }
-    parts.push(notice, executorForm(listed), agentForm(listed));
+    parts.push(notice);
+    if (listed.role === "owner") parts.push(executorForm(listed), agentForm(listed));
     if (visit !== navigation) return;
     showSections(...parts);
 }
@@ -3625,15 +3857,18 @@ function agentForm(listed) {
         return [key, input, el("div", {}, el("label", { for: `agent-may-${key}` }, input, " ", t(`people.may.${key}`)))];
     };
     const words = ["register", "endorse", "revoke", "act"].map(box);
+    const approvals = approvalRuleEditor(listed.people.filter((p) => p.may_approve)
+        .map((p) => ({ id: p.actor, name: p.name, kind: 1 })), true);
     const notice = el("div", { role: "status" });
     const add = el("button", { type: "submit", class: "primary", text: t("automation.add_agent") });
     const form = el("form", { novalidate: true }, nameField, modelField, versionField,
                     el("div", { class: "field" }, el("label", { for: "agent-responsible", text: t("automation.responsible") }), responsible),
                     el("fieldset", {}, el("legend", { text: t("people.what_they_may") }), words.map(([, , v]) => v)),
-                    notice, add);
+                    approvals.view, notice, add);
     form.addEventListener("submit", async (event) => {
         event.preventDefault();
         const may = Object.fromEntries(words.map(([k, input]) => [k, input.checked]));
+        if (!approvals.addTo(may, notice)) return;
         await addMachine({ action: "machine.register", name: name.value.trim(), agent: true, model: model.value.trim(),
                            model_version: version.value.trim(), responsible: responsible.value },
                          { action: "machine.delegate", may }, name.value.trim(), true, notice);
@@ -3672,7 +3907,15 @@ function machineSetupScreen(actor, delegation, name, agent) {
                            ...shown(t("automation.command"), setup.command, 3),
                            el("p", { class: "hint", text: t("automation.connectors_hint") }));
             } else {
-                parts.push(...shown(t("automation.mcp"), JSON.stringify(setup.mcp, null, 2), 10),
+                const disclose = el("input", { type: "checkbox", id: "agent-show-approval-fields" });
+                const [label, config] = shown(t("automation.mcp"), JSON.stringify(setup.mcp, null, 2), 10);
+                disclose.addEventListener("change", () => {
+                    const startup = structuredClone(setup.mcp);
+                    if (disclose.checked) startup.mcpServers.kanhe.args.push("--show-approval-fields");
+                    config.value = JSON.stringify(startup, null, 2);
+                });
+                parts.push(el("label", {}, disclose, " ", t("approvals.disclose")),
+                           el("p", { class: "hint", text: t("approvals.disclose_hint") }), label, config,
                            el("p", { class: "hint", text: t("automation.mcp_hint") }));
             }
             result.replaceChildren(...parts, goButton(t("nav.automation"), "#/automation"));
@@ -3988,7 +4231,8 @@ function mayWords(d, listed) {
     if (d.until) text += `; ${t("people.may.until", { time: timeText(d.until) })}`;
     if (d.approvals) {
         // Others approve what they sign under it (spec v0.20).
-        const named = (id) => (listed.actors ?? []).find((a) => a.id === id) ?? { id };
+        const named = (id) => listed.actors?.find((a) => a.id === id) ??
+            listed.people?.find((p) => p.actor === id) ?? { id };
         text += `; ${t("people.may.needs", { rule: ruleText({ ...d.approvals, approvers: d.approvals.approvers.map(named) }) })}`;
     }
     return d.revoked ? t("people.may.withdrawn", { what: text }) : text;
@@ -4111,6 +4355,53 @@ async function peopleScreen() {
     showSections(...parts);
 }
 
+/// An agent can be held for people's approvals with verified presence.
+/// Validate the rule before the first registration or delegation step.
+function approvalRuleEditor(actors, forAgent = false) {
+    const needs = el("input", { type: "checkbox", id: "may-approvals" });
+    const count = el("input", { type: "number", id: "approvals-k", min: 1, max: 16, value: 2, inputmode: "numeric" });
+    const days = el("input", { type: "number", id: "approvals-days", min: 1, max: 30, value: 7, inputmode: "numeric" });
+    const anyway = el("input", { type: "checkbox", id: "approvals-open" });
+    const boxes = new Map();
+    const pick = el("fieldset", {});
+    const drawPeople = () => {
+        pick.replaceChildren(el("legend", { text: t("people.approvers") }),
+            ...actors.filter((a) => a.kind === 1 || (!forAgent && anyway.checked)).map((a) => {
+                const box = boxes.get(a.id) ?? el("input", { type: "checkbox", value: a.id });
+                boxes.set(a.id, box);
+                return el("div", {}, el("label", {}, box, " ",
+                    a.kind === 1 ? a.name : t(a.kind === 2 ? "people.approver_agent" : "people.approver_device", { name: a.name })));
+            }));
+    };
+    drawPeople();
+    anyway.addEventListener("change", drawPeople);
+    const detail = el("div", { hidden: true },
+        el("div", { class: "field" }, el("label", { for: "approvals-k", text: t("people.approvals_k") }), count),
+        pick,
+        el("div", { class: "field" }, el("label", { for: "approvals-days", text: t("people.approvals_days") }), days,
+           el("span", { class: "hint", text: t("people.approvals_days_hint") })),
+        forAgent ? null : el("div", {}, el("label", { for: "approvals-open" }, anyway, " ", t("people.approvals_open"))),
+        forAgent ? null : el("p", { class: "hint", text: t("people.approvals_open_warning") }));
+    needs.addEventListener("change", () => { detail.hidden = !needs.checked; });
+    const view = el("fieldset", {}, el("legend", { text: t("people.approvals_title") }),
+                    el("div", {}, el("label", { for: "may-approvals" }, needs, " ", t("people.approvals_needed"))),
+                    el("p", { class: "hint", text: t(forAgent ? "approvals.agent_rule_hint" : "people.approvals_hint") }), detail);
+    const addTo = (may, notice) => {
+        if (!needs.checked) return true;
+        const k = Number(count.value);
+        const window = Number(days.value);
+        const approvers = [...boxes.entries()].filter(([, box]) => box.checked && box.isConnected).map(([id]) => id);
+        if (!Number.isInteger(k) || k < 1 || k > approvers.length || approvers.length > 16 ||
+            !Number.isInteger(window) || window < 1 || window > 30) {
+            notice.replaceChildren(problem(t("approvals.rule_invalid")));
+            return false;
+        }
+        may.approvals = { k, approvers, within: window * 86400000, without_presence: !forAgent && anyway.checked };
+        return true;
+    };
+    return { view, addTo };
+}
+
 /// What an enrolled person may do, chosen in plain words, then approved in
 /// up to three taps: their actor, their passkeys, the delegation.
 function approvePersonScreen(u, listed) {
@@ -4137,42 +4428,13 @@ function approvePersonScreen(u, listed) {
     const rules = choose(listed.contracts.map((c) => ({ value: c.id, label: c.name ?? `${c.id.slice(0, 12)}...` })),
                          t("people.which_rules"), "rules");
     const [untilField, until] = field("may-until", t("people.until"), t("people.until_hint"), { type: "date" });
-    // Others approve what they sign under it (spec v0.20): how many, of
-    // whom, within how many days; in person only, unless chosen otherwise.
-    const needs = el("input", { type: "checkbox", id: "may-approvals" });
-    const count = el("input", { type: "number", id: "approvals-k", min: 1, max: 16, value: 2, inputmode: "numeric" });
-    const days = el("input", { type: "number", id: "approvals-days", min: 1, max: 30, value: 7, inputmode: "numeric" });
-    const anyway = el("input", { type: "checkbox", id: "approvals-open" });
-    const boxes = new Map();
-    const pick = el("fieldset", {});
-    const drawPeople = () => {
-        pick.replaceChildren(el("legend", { text: t("people.approvers") }),
-            ...(listed.actors ?? []).filter((a) => a.kind === 1 || anyway.checked).map((a) => {
-                const box = boxes.get(a.id) ?? el("input", { type: "checkbox", value: a.id });
-                boxes.set(a.id, box);
-                return el("div", {}, el("label", {}, box, " ",
-                    a.kind === 1 ? a.name : t(a.kind === 2 ? "people.approver_agent" : "people.approver_device", { name: a.name })));
-            }));
-    };
-    drawPeople();
-    anyway.addEventListener("change", drawPeople);
-    const detail = el("div", { hidden: true },
-        el("div", { class: "field" }, el("label", { for: "approvals-k", text: t("people.approvals_k") }), count),
-        pick,
-        el("div", { class: "field" }, el("label", { for: "approvals-days", text: t("people.approvals_days") }), days,
-           el("span", { class: "hint", text: t("people.approvals_days_hint") })),
-        el("div", {}, el("label", { for: "approvals-open" }, anyway, " ", t("people.approvals_open"))),
-        el("p", { class: "hint", text: t("people.approvals_open_warning") }));
-    needs.addEventListener("change", () => { detail.hidden = !needs.checked; });
-    const approvalsPart = el("fieldset", {}, el("legend", { text: t("people.approvals_title") }),
-                             el("div", {}, el("label", { for: "may-approvals" }, needs, " ", t("people.approvals_needed"))),
-                             el("p", { class: "hint", text: t("people.approvals_hint") }), detail);
+    const approvals = approvalRuleEditor(listed.actors ?? []);
     const notice = el("div", { role: "status" });
     const go = el("button", { type: "submit", class: "primary", text: t("people.approve_steps", {
         n: { actor: 3, presence: 2, delegation: 1 }[u.step] ?? 1 }) });
     const form = el("form", { novalidate: true },
                     el("fieldset", {}, el("legend", { text: t("people.what_they_may") }), words.map(([, , v]) => v)),
-                    kinds.view, rules.view, untilField, approvalsPart, notice, go, " ", backButton(t("approve.cancel")));
+                    kinds.view, rules.view, untilField, approvals.view, notice, go, " ", backButton(t("approve.cancel")));
     form.addEventListener("submit", async (event) => {
         event.preventDefault();
         const picked = (c) => (c.all.checked ? null : c.each.filter(([i]) => i.checked).map(([i]) => i.value));
@@ -4180,14 +4442,7 @@ function approvePersonScreen(u, listed) {
         may.kinds = picked(kinds);
         may.contracts = picked(rules);
         may.until = until.value ? Date.parse(`${until.value}T23:59:59Z`) : null;
-        if (needs.checked) {
-            may.approvals = {
-                k: Number(count.value),
-                approvers: [...boxes.entries()].filter(([, box]) => box.checked && box.isConnected).map(([id]) => id),
-                within: Number(days.value) * 86400000,
-                without_presence: anyway.checked,
-            };
-        }
+        if (!approvals.addTo(may, notice)) return;
         const steps = [
             ...(u.step === "actor" ? [{ action: "person.register", user: u.name }] : []),
             ...(u.step === "actor" || u.step === "presence" ? [{ action: "person.presence", user: u.name }] : []),
@@ -6288,7 +6543,7 @@ async function loadChecker() {
             // A proof file, with the files it may check, the ledger it
             // should come from, and a challenge its range proofs must carry
             // (hex, or empty for none).
-            verify: (proof, files, ledger, challenge = "") => {
+            verify: (proof, files, ledger, challenge = "", policy = null) => {
                 module._kanhe_proof_reset();
                 for (const [name, content] of files) {
                     const label = new TextEncoder().encode(name);
@@ -6310,7 +6565,8 @@ async function loadChecker() {
                         return { verified: false, error: t("verify.challenge_bad") };
                     }
                 }
-                return call("_kanhe_proof_verify", proof, new TextEncoder().encode(ledger));
+                return call("_kanhe_proof_verify", proof, new TextEncoder().encode(ledger),
+                            ...(policy ? [policy] : [0, 0]));
             },
             fieldRoot: (request) => call("_kanhe_field_root",
                                          new TextEncoder().encode(JSON.stringify(request))),
@@ -6507,7 +6763,9 @@ function provableAgrees(check, decoded, summary) {
 const PEOPLE_KEYS = {
     "actor-register": ["kind", "display_name", "key", "responsible", "model"],
     "actor-set-presence": ["subject", "credentials"],
-    "delegation-grant": ["grantee", "scope"],
+    // The page shows the plain-language permissions as well as the scope.
+    // Both must agree with the grant that the device decoded.
+    "delegation-grant": ["grantee", "scope", "may"],
     "delegation-revoke": ["delegation", "reason"],
 };
 
@@ -7162,6 +7420,47 @@ async function approvalsScreen() {
     showSections(...parts);
 }
 
+/// Compare the two registrations the browser has decoded. A withheld set
+/// of fields is unknown, never a list of deletions. Compare typed values,
+/// not their salts or the display names of the documents.
+function approvalChanges(current, previous) {
+    const changes = [];
+    const parts = [];
+    const compare = (scope, before, after) => {
+        const old = new Map(before.map((f) => [f.name, f]));
+        const next = new Map(after.map((f) => [f.name, f]));
+        for (const key of new Set([...old.keys(), ...next.keys()])) {
+            const a = old.get(key);
+            const b = next.get(key);
+            if (a && b && a.value === b.value && a.text === b.text) continue;
+            changes.push({ name: t(scope, { name: key }), before: a, after: b });
+        }
+    };
+    const named = (metadata) => Object.entries(metadata).map(([name, value]) => ({ name, value, text: true }));
+    if (previous?.fields && current.fields) {
+        compare("register.private_field", previous.fields, current.fields);
+    } else {
+        parts.push(el("p", { class: "notice", text: t("approvals.private_unknown") }));
+    }
+    if (previous?.statement.metadata && current.statement.metadata) {
+        compare("register.public_field", named(previous.statement.metadata), named(current.statement.metadata));
+    } else {
+        parts.push(el("p", { class: "notice", text: t("approvals.public_unknown") }));
+    }
+    const cell = (f) => f ? el("code", { text: f.text ? JSON.stringify(f.value) : f.value })
+        : el("em", { text: t("approvals.absent") });
+    if (changes.length) {
+        parts.unshift(...table(t("approvals.changes"), [
+            ["column.name", (f) => f.name],
+            ["approvals.before", (f) => cell(f.before)],
+            ["approvals.after", (f) => cell(f.after)],
+        ], changes));
+    } else if (!parts.length) {
+        parts.push(el("p", { text: t("approvals.no_changes") }));
+    }
+    return parts;
+}
+
 /// Someone else's statement, waiting for approvals: decoded here from its
 /// bytes (its id recomputed, its shown fields checked against its field
 /// root), compared with what the console says of it, then approved with a
@@ -7177,29 +7476,41 @@ async function approvalScreen(id) {
              goButton(t("approvals.open_list"), "#/approvals"));
         return;
     }
-    let checkedHere = false;
-    let fields = null;
-    let decoded = null;
+    let read = null;
+    let previous = null;
     if (check) {
-        const statement = new Uint8Array(fromBase64url(view.statement));
-        const shown = view.fields ? new Uint8Array(fromBase64url(view.fields)) : new Uint8Array(0);
-        const read = check.statementId(statement, shown, view.hash);
-        decoded = read.ok ? read.statement : null;
-        if (!read.ok || read.id !== id || held.id !== id ||
-            !heldAgrees(check, decoded, summary, read.fields) ||
-            (decoded.actor ?? null) !== (held.signer?.id ?? null) ||
-            (decoded.delegation ?? null) !== (held.delegation ?? null) || decoded.issued_at !== held.issued_at) {
+        const decode = (source) => check.statementId(new Uint8Array(fromBase64url(source.statement)),
+            source.fields ? new Uint8Array(fromBase64url(source.fields)) : new Uint8Array(0), view.hash);
+        try {
+            read = decode(view);
+            previous = view.previous ? decode(view.previous) : null;
+            const decoded = read.statement;
+            if (!read.ok || read.id !== id || held.id !== id ||
+                !heldAgrees(check, decoded, summary, read.fields) ||
+                (decoded.actor ?? null) !== (held.signer?.id ?? null) ||
+                (decoded.delegation ?? null) !== (held.delegation ?? null) || decoded.issued_at !== held.issued_at ||
+                (previous && (!previous.ok || previous.id !== decoded.supersedes ||
+                              previous.statement.type !== "record-register" ||
+                              previous.statement.ledger !== decoded.ledger))) {
+                throw new Error("approval mismatch");
+            }
+        } catch {
             if (visit !== navigation) return;
             show(el("h1", { text: t("approvals.review_title") }), problem(t("approvals.mismatch")),
                  goButton(t("approvals.open_list"), "#/approvals"));
             return;
         }
-        fields = read.fields;
-        checkedHere = true;
     }
+    const decoded = read?.statement;
+    const fields = read?.fields;
     const facts = statementFacts(summary);
     const fact = (key, value) => facts.append(el("dt", { text: t(key) }), el("dd", { text: String(value) }));
-    fact(summary.by_organization ? "approvals.signed_by_org" : "approvals.signed_by", nameOf(held.signer));
+    const signer = held.signer;
+    const by = signer?.kind === "agent" || signer?.kind === "device"
+        ? t(`verify.actor.${signer.kind}`, { name: nameOf(signer) }) : nameOf(signer);
+    fact(summary.by_organization ? "approvals.signed_by_org" : "approvals.signed_by", by);
+    fact("approvals.attribution", t(held.signer_verified ? "approvals.human" : "approvals.machine"));
+    if (held.signer_responsible) fact("approvals.responsible", nameOf(held.signer_responsible));
     fact("approvals.issued", timeText(held.issued_at));
     fact("approvals.sent", timeText(held.held_at));
     for (const f of fields ?? []) {
@@ -7211,22 +7522,62 @@ async function approvalScreen(id) {
     for (const f of summary.files ?? []) {
         facts.append(el("dt", { text: t("register.file") }), el("dd", { text: `${f.name}, ${sizeText(f.size)}` }));
     }
-    const parts = [el("h1", { text: t("approvals.review_title") }), el("p", { text: t("approvals.review_intro") }), facts,
-                   el("p", { class: "id", text: id }),
-                   el("p", { class: "hint", text: t(checkedHere ? "approvals.checked_here" : "approve.checked_by_console") })];
-    if (summary.type === "record-register" && summary.field_count > 0) {
+    const parts = [el("h1", { text: t("approvals.review_title") }), el("p", { text: t("approvals.review_intro") })];
+    if (read && decoded.supersedes && view.may_approve) parts.push(...approvalChanges(read, previous));
+    parts.push(facts, el("p", { class: "hint", text: t(read ? "approvals.checked_here" : "approve.checked_by_console") }));
+    if (read) {
+        const ids = el("dl", { class: "facts" });
+        const add = (key, value) => {
+            if (value) ids.append(el("dt", { text: t(key) }), el("dd", { class: "id", text: value }));
+        };
+        add("approvals.ledger_id", decoded.ledger);
+        add("approvals.signer_id", decoded.actor);
+        add("approvals.key_id", read.kid);
+        add("approvals.delegation_id", decoded.delegation);
+        add("approvals.field_root", decoded.field_root);
+        parts.push(el("details", {}, el("summary", { text: t("approvals.identifiers") }), ids,
+                      el("p", { class: "hint", text: t("approvals.identity_source") })));
+    }
+    parts.push(el("p", {}, t("approvals.statement_id"), " ", el("code", { id: "approval-statement-id", text: id })));
+    if (read && summary.type === "record-register" && summary.field_count > 0) {
         parts.push(el("p", { class: "hint", text: t(fields ? "approvals.fields_shown" : "approvals.fields_sealed") }));
     }
+    // The checker uses null for non-text metadata. Protocol-specific
+    // records have their own decoded terms, ordinary records may not.
+    const opaque = decoded?.type === "record-register" && decoded.metadata === null &&
+        !decoded.access && !decoded.consent && !decoded.claim && !decoded.script_approval;
+    if (opaque) parts.push(el("p", { class: "notice", text: t("approvals.metadata_hidden") }));
+    if (summary.files?.length) parts.push(el("p", { class: "notice", text: t("approvals.unchecked_files") }));
     parts.push(el("h2", { text: t("approvals.progress_title") }), heldProgress(held));
     const notice = el("div", { role: "status" });
     const buttons = [];
+    let accept = null;
+    const current = () => visit === navigation && location.hash === `#/approval/${id}`;
+    // One decision at a time. Preserve any controls already disabled.
+    const pauseActions = () => {
+        const enabled = buttons.filter((button) => !button.disabled);
+        if (accept) enabled.push(accept);
+        for (const control of enabled) control.disabled = true;
+        return (keepDisabled = null) => {
+            for (const control of enabled) control.disabled = control === keepDisabled;
+        };
+    };
     if (view.may_approve) {
         const approve = el("button", { type: "button", class: "primary", text: t("approvals.button") });
-        approve.addEventListener("click", async () => {
+        const sealed = summary.type === "record-register" && summary.field_count > 0 && !fields;
+        if (!read || sealed || opaque) {
+            accept = el("input", { type: "checkbox" });
             approve.disabled = true;
+            accept.addEventListener("change", () => { approve.disabled = !accept.checked; });
+            parts.push(el("label", { class: "check" }, accept, " ", t("approvals.acknowledge_unchecked")));
+        }
+        approve.addEventListener("click", async () => {
+            const resume = pauseActions();
             status(t("status.working"));
             try {
                 const prepared = await api("POST", `approvals/${id}/prepare`, {});
+                // Leaving this review cancels the tap, even if we return to the same ID.
+                if (!current()) return;
                 let challenge = prepared.public_key.challenge;
                 if (check) {
                     // The approval's own challenge, from the payload the
@@ -7250,6 +7601,7 @@ async function approvalScreen(id) {
                         timeout: options.timeout,
                     },
                 });
+                if (!current()) return;
                 const done = await api("POST", `approvals/${id}/approve`, {
                     prepared: prepared.prepared,
                     credential_id: toBase64url(credential.rawId),
@@ -7257,7 +7609,7 @@ async function approvalScreen(id) {
                     client_data_json: toBase64url(credential.response.clientDataJSON),
                     signature: toBase64url(credential.response.signature),
                 });
-                if (visit !== navigation) return;
+                if (!current()) return;
                 show(el("h1", { text: t("approvals.done_title") }),
                      el("p", { role: "status", text: done.statement_id ? t("approvals.registered", { index: done.index })
                                                                        : t("approvals.kept") }),
@@ -7267,22 +7619,23 @@ async function approvalScreen(id) {
             } catch (error) {
                 notice.replaceChildren(problem(passkeyProblem(error)));
             } finally {
-                approve.disabled = false;
+                resume();
                 status("");
             }
         });
         const decline = el("button", { type: "button", text: t("approvals.decline") });
         decline.addEventListener("click", async () => {
-            decline.disabled = true;
+            const resume = pauseActions();
             try {
                 await api("POST", `approvals/${id}/decline`, {});
+                resume(decline);
                 notice.replaceChildren(el("p", { text: t("approvals.declined") }));
             } catch (error) {
-                decline.disabled = false;
+                resume();
                 notice.replaceChildren(problem(t("error.server", { message: error.message })));
             }
         });
-        buttons.push(approve, " ", decline);
+        buttons.push(approve, decline);
         parts.push(el("p", { class: "hint", text: t("approvals.decline_hint") }));
     } else if (view.why_not) {
         parts.push(el("p", { class: "hint", text: t("approvals.not_yours", { why: view.why_not }) }));
@@ -7290,20 +7643,21 @@ async function approvalScreen(id) {
     if (view.may_withdraw) {
         const withdraw = el("button", { type: "button", text: t("approvals.withdraw") });
         withdraw.addEventListener("click", async () => {
-            withdraw.disabled = true;
+            const resume = pauseActions();
             try {
                 await api("DELETE", `approvals/${id}`);
+                if (!current()) return;
                 state.flash = t("approvals.withdrawn");
                 location.hash = "#/approvals";
             } catch (error) {
-                withdraw.disabled = false;
+                resume();
                 notice.replaceChildren(problem(t("error.server", { message: error.message })));
             }
         });
-        buttons.push(" ", withdraw);
+        buttons.push(withdraw);
     }
-    if (visit !== navigation) return;
-    show(...parts, notice, ...buttons, " ", goButton(t("approvals.open_list"), "#/approvals"));
+    if (!current()) return;
+    show(...parts, notice, ...buttons.flatMap((button) => [button, " "]), goButton(t("approvals.open_list"), "#/approvals"));
 }
 
 // --- Navigation ------------------------------------------------------------------
@@ -7520,6 +7874,7 @@ function chrome() {
         : hash.startsWith("#/kinds") ? "kinds"
         : hash.startsWith("#/rules") ? "rules"
         : hash.startsWith("#/verify") ? "verify"
+        : hash === "#/node" ? "node"
         : hash.startsWith("#/settings") ? "settings" : "home";
     for (const link of document.querySelectorAll("#nav a")) {
         if (link.dataset.route === current) {
@@ -7616,6 +7971,7 @@ async function route() {
             : hash.startsWith("#/certificates") ? certificatesScreen()
             : hash.startsWith("#/rules/new") ? rulesEditor()
             : hash.startsWith("#/rules") ? rulesScreen()
+            : hash === "#/node" ? nodeScreen()
             : hash.startsWith("#/settings") ? settingsScreen() : homeScreen());
     } catch (error) {
         if (visit !== navigation) return;

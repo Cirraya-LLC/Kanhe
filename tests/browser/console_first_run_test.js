@@ -226,7 +226,7 @@ const slotKinds = () =>
     await page.getByText(/^Last backup: .*\.kanhebackup\)$/).first().waitFor();
     const sealed = fs.readdirSync(suggested).filter((f) => f.endsWith(".kanhebackup"));
     assert.equal(sealed.length >= 1, true, "a sealed backup in the folder");
-    fs.writeFileSync(path.join(work, "code.txt"), `${code}\n`);
+    fs.writeFileSync(path.join(work, "code.txt"), `${code}\n`, { mode: 0o600 });
     const restored = JSON.parse(run("kanhe-console", "restore", path.join(suggested, sealed[0]), "--ledger",
                                     path.join(work, "restored"), "--recovery-code-file",
                                     path.join(work, "code.txt"), "--json"));
@@ -271,6 +271,11 @@ const slotKinds = () =>
 
     // After a restart, the phone's passkey unlocks the console.
     run("kanhe-console", "stop");
+    // A recovery rehearsal checks the saved prefix even after a passkey change.
+    const drill = JSON.parse(run("kanhe-console", "backup", "check", path.join(suggested, sealed[0]),
+                                 "--recovery-code-file", path.join(work, "code.txt"), "--json"));
+    assert.equal(drill.ledger_id, restored.ledger_id);
+    assert.ok(drill.in_memory && drill.entries < drill.local_entries);
     consoleProcess = start();
     await waitRunning();
     await phone.page.goto(base);
@@ -278,6 +283,10 @@ const slotKinds = () =>
     await phone.page.getByRole("heading", { name: "Home" }).waitFor();
     await phone.page.getByRole("definition").filter({ hasText: /^Alice$/ }).waitFor();
     assert.equal(await phone.page.getByText("This console is locked").count(), 0);
+    await phone.page.getByRole("link", { name: "Node and trust" }).click();
+    assert.equal(await phone.page.locator('[data-node="drillHeight"]').innerText(), String(drill.entries));
+    assert.notEqual(await phone.page.locator('[data-node="drill"]').innerText(), "No result recorded");
+    assert.equal(await phone.page.getByText(code).count(), 0);
 
     assert.deepEqual(violations, [], "no CSP violation or script error");
     console.log("console first-run browser test: passed");

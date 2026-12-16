@@ -82,7 +82,7 @@ async function fits(page, name) {
 }
 
 const screens = ["#/", "#/things", "#/new", "#/reports", "#/kinds", "#/rules", "#/parties",
-                 "#/people", "#/automation", "#/scripts", "#/approvals", "#/exchange", "#/verify", "#/settings"];
+                 "#/people", "#/automation", "#/scripts", "#/approvals", "#/exchange", "#/verify", "#/node", "#/settings"];
 
 /// Opens a screen from the menu if it has an entry there, else by its
 /// address; the menu closes again, and the bar stays short.
@@ -210,7 +210,7 @@ async function open(page, hash) {
     // Short, narrow screens, and tablet widths either side of the sidebar.
     for (const width of [320, 768, 900, 1280]) {
       await page.setViewportSize({ width, height: 710 });
-      for (const hash of ["#/", "#/things", "#/new", "#/settings"]) {
+      for (const hash of ["#/", "#/things", "#/new", "#/node", "#/settings"]) {
         const previous = await page.locator("main h1").elementHandle();
         await page.evaluate((h) => { location.hash = h; }, hash);
         await previous.waitForElementState("hidden");

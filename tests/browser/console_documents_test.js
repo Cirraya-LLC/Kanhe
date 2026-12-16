@@ -169,7 +169,36 @@ async function waitRunning() {
     const result = page.getByRole("region", { name: "Result", exact: true });
     assert.equal(await result.count(), 1);
     assert.equal(await result.getAttribute("aria-live"), "polite");
+    // A slow, older selection cannot replace the newer file's result.
+    await page.evaluate(() => {
+      const original = File.prototype.arrayBuffer;
+      File.prototype.arrayBuffer = function () {
+        if (this.name !== "older.cbor") return original.call(this);
+        File.prototype.arrayBuffer = original;
+        return new Promise((resolve) => { window.finishOlderRead = () => resolve(new ArrayBuffer(0)); });
+      };
+    });
+    await page.locator("#verify-proof").setInputFiles({
+      name: "older.cbor", mimeType: "application/cbor", buffer: Buffer.from([0]),
+    });
+    await page.waitForFunction(() => window.finishOlderRead !== undefined);
     await page.locator("#verify-proof").setInputFiles(proof);
+    await result.getByText("Verified, but whose ledger?").waitFor();
+    await page.evaluate(() => window.finishOlderRead());
+    assert.ok(await result.getByText("Verified, but whose ledger?").isVisible());
+    const policy = path.join(work, "recipient.kanhepolicy");
+    const saved = JSON.parse(run("trust", "policy", "create", "--name", "Photo review",
+                                 "--ledger-id", ledgerId, "--require-attachments", "--out", policy, "--json"));
+    await page.locator("#verify-policy").setInputFiles(policy);
+    await result.getByText("Evidence verified · Policy unmet").waitFor();
+    await result.getByText(saved.sha256, { exact: true }).waitFor();
+    const checkFile = page.waitForEvent("download");
+    await result.getByRole("button", { name: "Save check as JSON" }).click();
+    const details = JSON.parse(fs.readFileSync(await (await checkFile).path(), "utf8"));
+    assert.equal(details.verified, false);
+    assert.deepEqual(details.preflight.policy.reasons, ["missing_attachments"]);
+    assert.equal(details.preflight.authorization, "not_evaluated");
+    await page.getByRole("button", { name: "Clear policy" }).click();
     await result.getByText("Verified, but whose ledger?").waitFor();
     const challenge = page.locator("#verify-challenge");
     await challenge.fill("a");
@@ -184,7 +213,10 @@ async function waitRunning() {
     await page.getByText("Registered by Alice, in person (passkey, verified)").waitFor();
     await page.locator("#verify-files").setInputFiles(photo);
     await page.getByText(/photo\.jpg, .*: matches/).waitFor();
+    await page.locator("#verify-policy").setInputFiles(policy);
+    await result.getByText("Requirements met", { exact: true }).waitFor();
     await page.locator("#verify-files").setInputFiles(forged);
+    await result.getByText("Not evaluated", { exact: true }).waitFor();
     await page.getByText("A file does not match").waitFor();
     await page.getByText(/photo\.jpg, .*: does NOT match/).waitFor();
     // The report in the reader's language.
@@ -208,12 +240,30 @@ async function waitRunning() {
       await standalone.dispatchEvent("#ledger", "change");
       await standalone.waitForFunction(
         () => document.getElementById("verdict-title").textContent === "Verified");
+      await standalone.setInputFiles("#policy-file", policy);
+      await standalone.waitForFunction(() => window.lastReport?.preflight?.policy.status === "unmet");
+      await standalone.getByText("Evidence verified · Policy unmet", { exact: true }).first().waitFor();
       await standalone.setInputFiles("#attachment-files", photo);
+      await standalone.waitForFunction(() => window.lastReport?.preflight?.policy.status === "met");
       await standalone.waitForFunction(
         () => /matches/.test(document.getElementById("attachments").textContent));
+      const download = standalone.waitForEvent("download");
+      await standalone.locator("#save-check").click();
+      const audit = JSON.parse(fs.readFileSync(await (await download).path(), "utf8"));
+      assert.equal(audit.preflight.policy.sha256, saved.sha256);
+      assert.equal(audit.preflight.authorization, "not_evaluated");
+      assert.match(audit.preflight.evaluated_at, /Z$/);
       await standalone.setInputFiles("#attachment-files", forged);
       await standalone.waitForFunction(
         () => /DOES NOT MATCH/.test(document.getElementById("attachments").textContent));
+      const mismatch = await standalone.evaluate(() => window.lastReport.preflight);
+      assert.equal(mismatch.policy.status, "not_evaluated");
+      assert.equal(mismatch.evidence.reason, "attachment_mismatch");
+      await standalone.setInputFiles("#policy-file", {
+        name: "empty.kanhepolicy", mimeType: "application/json", buffer: Buffer.alloc(0),
+      });
+      await standalone.waitForFunction(() => window.lastReport?.verified === false && !window.lastReport.preflight);
+      assert.ok(await standalone.locator("#save-check").isHidden());
       await standalone.close();
     } else {
       console.log("the standalone verifier page was not given: skipped");

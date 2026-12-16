@@ -60,6 +60,7 @@ async function person(browser, name, longTerm) {
   }
   const context = await browser.newContext({ locale: "en-GB", acceptDownloads: true });
   const page = await context.newPage();
+  if (longTerm) await page.clock.install();
   const violations = [];
   page.on("console", (m) => {
     if (/Content Security Policy|Refused to/.test(m.text())) violations.push(m.text());
@@ -138,6 +139,27 @@ const statusLine = async (page) => (await page.locator("#long-term-status").text
 const reminder = "These records rely on signatures a future quantum computer could forge: " +
                  "prepare for the long term before 2030.";
 
+async function nodeStatus(person) {
+  const { page, run } = person;
+  const status = JSON.parse(run("status", "--json"));
+  const data = (name) => page.locator(`#node-details [data-node="${name}"]`);
+  await page.getByRole("link", { name: "Node and trust" }).click();
+  await page.locator('#nav [data-route="node"][aria-current="page"]').waitFor();
+  assert.equal(await data("availability").innerText(), "Available");
+  assert.equal(await data("entries").innerText(), String(status.entries));
+  assert.equal(await data("validated").innerText(), String(status.entries));
+  assert.equal(await data("validation").innerText(), "Full replay complete");
+  assert.equal(await data("vault").innerText(), status.readiness.vault);
+  assert.equal(await data("rootKey").innerText(), status.long_term.root_key.algorithm);
+  assert.equal(await data("public").innerText(), String(status.trust.public_witnesses));
+  assert.equal(await data("drill").innerText(), "No result recorded");
+  assert.match(await data("version").innerText(), /^\d+\.\d+\.\d+/);
+  assert.equal(await page.locator('#node-details a[href="#/verify"]').count(), 1);
+  if (status.trust.checkpoint) {
+    assert.equal(await data("cosigned").innerText(), String(status.trust.checkpoint.cosignatures));
+  }
+}
+
 (async () => {
   const browser = await chromium.launch();
   let witness;
@@ -151,6 +173,49 @@ const reminder = "These records rely on signatures a future quantum computer cou
     assert.equal(aliceStatus.log_key.algorithm, "ML-DSA-65");
     assert.equal(aliceStatus.genesis_post_quantum, true);
     assert.equal(await a.getByRole("link", { name: reminder }).count(), 0);
+    await nodeStatus(alice);
+    // A failed replay must hide the prior summary and stop displaying the
+    // node as available. A read error replaces that view and allows retry.
+    const refresh = a.getByRole("button", { name: "Refresh", exact: true });
+    await a.route("**/console/api/node", async (r) => {
+      const report = await (await r.fetch()).json();
+      report.node.validation = { state: "checking", snapshot_size: 6, replayed_size: 3,
+                                 validated_size: null };
+      report.last_restore_drill = { at: Date.now(), created: Date.now() - 10000, entries: 4 };
+      await r.fulfill({ json: report });
+    }, { times: 1 });
+    await refresh.click();
+    await a.getByText("Checking snapshot", { exact: true }).waitFor();
+    assert.equal(await a.locator('[data-node="validated"]').innerText(), "Unknown");
+    assert.equal(await a.locator('[data-node="replay"]').innerText(), "3 of 6");
+    assert.equal(await a.locator('[data-node="drillHeight"]').innerText(), "4");
+    // A skipped refresh must keep the next poll scheduled, both while
+    // reading the report and while the window is hidden.
+    await a.locator('#node-details a[href="#/verify"]').focus();
+    await a.clock.fastForward(3001);
+    assert.equal(await a.locator('[data-node="validation"]').innerText(), "Checking snapshot");
+    await refresh.focus();
+    await a.evaluate(() => Object.defineProperty(document, "hidden", { value: true, configurable: true }));
+    await a.clock.fastForward(3001);
+    assert.equal(await a.locator('[data-node="validation"]').innerText(), "Checking snapshot");
+    await a.evaluate(() => { delete document.hidden; });
+    await a.clock.fastForward(3001);
+    await a.getByText("Full replay complete", { exact: true }).waitFor();
+    assert.equal(await a.locator('[data-node="drillHeight"]').count(), 0);
+    await a.route("**/console/api/node", (r) => r.fulfill({ json: {
+      observed_at: Date.now(), node: { available: false, size: 9, validation: {
+        state: "failed", snapshot_size: 8, replayed_size: 8, validated_size: null } },
+    } }), { times: 1 });
+    await refresh.click();
+    await a.getByText("Replay failed", { exact: true }).waitFor();
+    assert.equal(await a.locator('[data-node="validated"]').innerText(), "Unknown");
+    assert.equal(await a.locator('[data-node="vault"]').count(), 0);
+    await a.route("**/console/api/node", (r) => r.fulfill({ status: 503, json: {} }), { times: 1 });
+    await refresh.click();
+    await a.getByText(/Could not read the node status/).waitFor();
+    assert.equal(await a.locator("#node-details").count(), 0);
+    await refresh.click();
+    await a.getByText("Full replay complete", { exact: true }).waitFor();
     await settings(a);
     assert.equal(await statusLine(a),
                  "The ledger has used post-quantum root and log keys since its first entry.");
@@ -262,6 +327,9 @@ const reminder = "These records rely on signatures a future quantum computer cou
     await b.getByLabel("Its key").fill(witness.key);
     await b.getByRole("button", { name: "Ask it to witness this ledger" }).click();
     await b.getByText(/^archive-witness cosigned this ledger at \d+ entries/).waitFor();
+    await nodeStatus(bob);
+    assert.equal(await b.locator('[data-node="public"]').innerText(), "1");
+    assert.equal(await b.locator('[data-node="cosigned"]').innerText(), "1");
 
     // The proof file given out before, renewed on the Things screen.
     await b.getByRole("link", { name: "Things" }).click();

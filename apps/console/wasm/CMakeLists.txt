@@ -5,7 +5,8 @@
 # presence challenge; a statement's id and an approval's challenge;
 # verifying a proof file): an ES module and a separate .wasm file, which a native
 # build embeds in the console when KANHE_CONSOLE_WASM_DIR names them.
-add_executable(kanhe_console_wasm console_wasm.cpp)
+add_executable(kanhe_console_wasm console_wasm.cpp ../src/permissions.cpp)
+target_include_directories(kanhe_console_wasm PRIVATE ../include)
 set_target_properties(kanhe_console_wasm PROPERTIES OUTPUT_NAME kanhe-console SUFFIX ".mjs")
 target_link_libraries(kanhe_console_wasm PRIVATE kanhe::verifier kanhe::crypto_openssl)
 target_compile_features(kanhe_console_wasm PRIVATE cxx_std_23)

@@ -9,6 +9,8 @@
 // it waiting on Home, checks it in his browser (its id recomputed from its
 // bytes, its fields against what it commits to), and approves it with his
 // passkey; Lee approves it too, and it is registered with both approvals.
+// An agent revises it through MCP. Only the reviewer with access to the
+// prior private values can compare them. Each approval binds the revision.
 // Then Alice sets 2 of Alice, Chan, and Lee as the organization's
 // guardians: the new guardians approve, and the setting takes effect. The
 // command line agrees at each step.
@@ -108,7 +110,10 @@ async function approveWaiting(page, what) {
     const sheet = path.join(work, "po.json");
     fs.writeFileSync(sheet, JSON.stringify({
       sheet: 1, kind: "document", type: "example.org.po/1", name: "Purchase order", files: "none",
-      fields: [{ name: "item", label: "Item", required: true }] }));
+      fields: [{ name: "item", label: "Item", required: true },
+               { name: "account", label: "Account" }, { name: "amount", label: "Amount" },
+               { name: "counterparty", label: "Counterparty" },
+               { name: "reference", label: "Reference", private: false }] }));
     run("kanhe-console", "kind", "add", sheet);
 
     // Chan, Lee, and Wong register passkeys in their own browsers; Alice
@@ -133,6 +138,11 @@ async function approveWaiting(page, what) {
       await a.reload();
       await a.getByRole("button", { name: `Approve ${name}` }).click();
       await a.getByRole("heading", { name: `Approve ${name}` }).waitFor();
+      // Lee can approve a proposal but has no access to the old record's vault.
+      if (name === "Lee Ka Yan") {
+        await a.locator("#may-register").uncheck();
+        await a.locator("#may-act").uncheck();
+      }
       if (name === "Wong Siu Ming") {
         await a.getByLabel("Others must approve what they sign").check();
         await a.getByLabel("How many must approve").fill("2");
@@ -163,6 +173,10 @@ async function approveWaiting(page, what) {
     current = people.find((p) => p.page === w);
     await w.evaluate(() => { location.hash = "#/new"; });
     await w.getByLabel("Item (required)").fill("Ten chairs");
+    await w.getByLabel("Account", { exact: true }).fill("001");
+    await w.getByLabel("Amount", { exact: true }).fill("1200 HKD");
+    await w.getByLabel("Counterparty", { exact: true }).fill("Example Workshop");
+    await w.getByLabel("Reference", { exact: true }).fill("Order 7");
     await w.getByRole("button", { name: "Prepare" }).click();
     await w.getByText(new RegExp(`^Others must approve this before it is registered: 2 of ${both}, within 7 days\\.$`))
       .waitFor();
@@ -196,6 +210,8 @@ async function approveWaiting(page, what) {
     await l.getByRole("link", { name: "Register a document" }).first().click();
     await l.getByText("Ten chairs", { exact: true }).waitFor();
     await l.getByText("For the new meeting room").first().waitFor();
+    await l.getByText("Note (unsigned)", { exact: true }).waitFor();
+    await l.getByText("Person with verified presence").waitFor();
     await l.getByText(/Chan Tai Man, in person with a passkey/).first().waitFor();
     await l.getByRole("button", { name: "Approve with your passkey" }).click();
     await l.getByRole("heading", { name: "Approved" }).waitFor();
@@ -207,6 +223,224 @@ async function approveWaiting(page, what) {
     await w.evaluate(() => { location.hash = "#/approvals"; });
     await w.reload();
     await w.getByText(/approved and registered on the ledger as entry \d+/).first().waitFor();
+
+    // Admins can inspect machines but cannot complete a two-step grant.
+    run("kanhe-console", "user", "role", "Wong Siu Ming", "admin");
+    await w.evaluate(() => { location.hash = "#/automation"; });
+    await w.getByRole("table", { name: "Machines", exact: true }).waitFor();
+    assert.equal(await w.getByRole("heading", { name: /^Add an (executor|AI agent)$/ }).count(), 0);
+    run("kanhe-console", "user", "role", "Wong Siu Ming", "member");
+
+    // Give an agent only the right to submit after two human approvals.
+    // An incomplete rule must not start registration.
+    const first = records()[0].id;
+    current = alice;
+    await a.evaluate(() => { location.hash = "#/automation"; });
+    async function prepareAgent(name) {
+      await a.locator("#agent-name").fill(name);
+      await a.getByLabel("Model", { exact: true }).fill("test-model");
+      await a.locator("#agent-responsible").selectOption({ label: "Alice" });
+      await a.locator("#agent-may-act").uncheck();
+      await a.getByLabel("Others must approve what they sign").check();
+      assert.equal(await a.locator("#approvals-open").count(), 0);
+      await a.getByLabel("How many must approve").fill("2");
+      await a.getByLabel("Chan Tai Man", { exact: true }).check();
+      await a.getByRole("button", { name: "Add an AI agent" }).click();
+      await a.getByText(/Choose 1 to 16 reviewers/).waitFor();
+      await a.getByLabel("Lee Ka Yan", { exact: true }).check();
+      await a.getByRole("button", { name: "Add an AI agent" }).click();
+      await a.getByText("Register a machine", { exact: true }).first().waitFor();
+    }
+    // The raw scope is intact, but the displayed threshold has been changed.
+    await prepareAgent("review-probe");
+    await a.route("**/console/api/prepare", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      assert.equal(json.summary.scope.approvals.k, 2);
+      json.summary.may.approvals.k = 1;
+      await route.fulfill({ response, json });
+    }, { times: 1 });
+    await confirm(a, "Register a machine");
+    await a.getByText(/does not match what it asked you to sign/).waitFor();
+    assert.equal(await a.getByRole("button", { name: "Confirm with your passkey" }).count(), 0);
+    await a.reload();
+    await prepareAgent("drafter");
+    await confirm(a, "Register a machine");
+    await confirm(a, "Grant what they may do");
+
+    // Use the generated configuration. Keep setup credentials out of error logs.
+    current = null;
+    await a.getByLabel("Passphrase for its key").fill("drafter passphrase");
+    await a.getByRole("button", { name: "Get its key and token" }).click();
+    const mcp = async () => JSON.parse(await a.getByLabel("For an MCP client:").inputValue()).mcpServers.kanhe.args;
+    assert(!(await mcp()).includes("--show-approval-fields"));
+    await a.locator("#agent-show-approval-fields").check();
+    const args = await mcp();
+    assert(args.includes("--show-approval-fields") && args.includes("--ledger-id"));
+    assert.equal(args[args.indexOf("--files") + 1], "drafter-files");
+    fs.mkdirSync(path.join(work, "drafter-files"), { mode: 0o700 });
+    const saving = a.waitForEvent("download");
+    saving.catch(() => {});
+    await a.getByRole("button", { name: "Save drafter.key" }).click();
+    await (await saving).saveAs(path.join(work, "drafter.key"));
+    fs.writeFileSync(path.join(work, "drafter.token"), await a.getByLabel("Its API token (drafter):").inputValue(),
+                     { mode: 0o600 });
+    fs.writeFileSync(path.join(work, "drafter.passphrase"), "drafter passphrase\n", { mode: 0o600 });
+    await a.getByRole("button", { name: "Automation" }).click();
+    await a.getByRole("heading", { name: "Automation", level: 1 }).waitFor();
+    current = alice;
+    const request = { jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+      _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" }, name: "kanhe_issue_record",
+      arguments: { record_type: "example.org.po/1", fields: { item: "Ten chairs", account: "002",
+                   amount: "1400 HKD", counterparty: "Example Workshop" },
+                   metadata: { reference: "Order 8" }, supersedes: first } } };
+    const reply = JSON.parse(execFileSync(kanhe, [...args, "--cache", path.join(work, "agent-cache")],
+        { cwd: work, env: { ...env, KANHE_LEDGER: undefined }, encoding: "utf8", input: JSON.stringify(request) + "\n" }));
+    if (reply.error || reply.result.isError) throw new Error(reply.error?.message ?? reply.result.content[0].text);
+    const held = reply.result.structuredContent;
+    assert(held.held_for_approval && held.fields_shown && !held.recorded);
+    const revision = held.statement_id;
+    assert.equal(records().length, 1, "the agent cannot replace a record by itself");
+
+    // A revision has new salts even for unchanged fields. Verify the old
+    // registration and both sets of fields before highlighting changes.
+    const review = (page) => page.evaluate((id) => { location.hash = `#/approval/${id}`; }, revision);
+    const endpoint = `**/api/approvals/${revision}`;
+    current = people.find((p) => p.page === c);
+    await c.route(endpoint, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.previous.fields = json.fields;
+      await route.fulfill({ response, json });
+    }, { times: 1 });
+    await review(c);
+    await c.getByText(/does not match the statement's own bytes/).waitFor();
+    assert.equal(await c.getByRole("button", { name: "Approve with your passkey" }).count(), 0);
+    // A damaged old vault leaves public comparisons visible and never
+    // sends a filesystem path back to the reviewer.
+    const oldFile = path.join(ledger, "vault", "records", `${first}.cbor`);
+    const savedVault = fs.readFileSync(oldFile);
+    try {
+      fs.writeFileSync(oldFile, "damaged");
+      const reading = c.waitForResponse(endpoint);
+      await c.reload();
+      const response = await reading;
+      assert.equal(response.status(), 200);
+      const data = await response.json();
+      assert.equal(data.previous.fields, null);
+      assert(!JSON.stringify(data).includes(ledger));
+      await c.getByText(/The private fields could not be compared/).waitFor();
+      await c.getByText('"Order 7"', { exact: true }).waitFor();
+    } finally {
+      fs.writeFileSync(oldFile, savedVault);
+    }
+    await c.route(endpoint, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.fields = null;
+      json.summary.fields_shown = false;
+      json.previous.fields = null;
+      await route.fulfill({ response, json });
+    }, { times: 1 });
+    await c.reload();
+    const sign = c.getByRole("button", { name: "Approve with your passkey" });
+    const accept = c.getByLabel(/I understand what this device could not check/);
+    await accept.waitFor();
+    assert(await sign.isDisabled());
+    await accept.check();
+    assert(await sign.isEnabled());
+    await c.reload();
+    const differences = c.getByRole("table", { name: "Field changes from the previous version" });
+    await differences.waitFor();
+    const account = differences.getByRole("row").filter({ hasText: "account (private)" });
+    assert.deepEqual(await account.locator("code").allTextContents(), ['"001"', '"002"']);
+    const amount = differences.getByRole("row").filter({ hasText: "amount (private)" });
+    assert.deepEqual(await amount.locator("code").allTextContents(), ['"1200 HKD"', '"1400 HKD"']);
+    await c.getByText("Example Workshop", { exact: true }).waitFor();
+    const reference = differences.getByRole("row").filter({ hasText: "reference (public)" });
+    assert.deepEqual(await reference.locator("code").allTextContents(), ['"Order 7"', '"Order 8"']);
+    assert.equal(await differences.getByText("item (private)").count(), 0);
+    assert.equal(await c.locator("#approval-statement-id").textContent(), revision);
+    await c.getByText("drafter (an AI agent)", { exact: true }).waitFor();
+    await c.getByText("Machine without verified human presence", { exact: true }).waitFor();
+    await c.getByText("Responsible party", { exact: true }).waitFor();
+    await c.getByText("Check identifiers on another device").click();
+    const info = JSON.parse(run("approval", "show", revision, "--json"));
+    await c.getByText(info.signer_key_id, { exact: true }).waitFor();
+
+    // Leave during preparation, then return to the very same request.
+    // The late answer must never open a passkey prompt on the new visit.
+    await c.evaluate(() => {
+      const get = navigator.credentials.get.bind(navigator.credentials);
+      window.passkeyCalls = 0;
+      navigator.credentials.get = (options) => { window.passkeyCalls++; return get(options); };
+    });
+    let release;
+    const blocked = new Promise((resolve) => { release = resolve; });
+    await c.route(`${endpoint}/prepare`, async (route) => {
+      const response = await route.fetch();
+      await blocked;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    const preparing = c.waitForRequest(`${endpoint}/prepare`);
+    const late = c.waitForResponse(`${endpoint}/prepare`);
+    await sign.click();
+    await preparing;
+    assert(await c.getByRole("button", { name: "Decline" }).isDisabled());
+    await c.evaluate(() => { location.hash = "#/approvals"; });
+    await c.getByRole("heading", { name: "Approvals", level: 1 }).waitFor();
+    await review(c);
+    await sign.waitFor();
+    release();
+    await (await late).finished();
+    await c.waitForFunction(() => document.getElementById("status").textContent === "");
+    assert.equal(await c.evaluate(() => window.passkeyCalls), 0);
+
+    // A response substituted after review must stop before the passkey step.
+    await c.route(`${endpoint}/prepare`, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.public_key.challenge = Buffer.alloc(32).toString("base64url");
+      await route.fulfill({ response, json });
+    }, { times: 1 });
+    await sign.click();
+    await c.getByText(/does not match the statement's own bytes/).waitFor();
+    assert.equal(await c.evaluate(() => window.passkeyCalls), 0);
+    assert.equal(JSON.parse(run("approval", "show", revision, "--json")).missing[0], 2);
+
+    // Relink the account between a real tap and submission. The previous
+    // actor and key are still live, but they no longer belong to this user.
+    const reviewer = JSON.parse(run("kanhe-console", "user", "show", "Chan Tai Man", "--json"));
+    const other = JSON.parse(run("kanhe-console", "user", "show", "Lee Ka Yan", "--json"));
+    const link = (as) => run("kanhe-console", "user", "link", reviewer.name, "--actor", as.actor, "--key", as.key);
+    await c.route(`${endpoint}/approve`, async (route) => {
+      link(other);
+      let response;
+      try {
+        response = await route.fetch();
+      } finally {
+        link(reviewer);
+      }
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await sign.click();
+    await c.getByText(/your signing identity changed/).waitFor();
+    assert.equal(JSON.parse(run("approval", "show", revision, "--json")).missing[0], 2);
+    await c.reload();
+    await sign.click();
+    await c.getByRole("heading", { name: "Approved" }).waitFor();
+
+    current = people.find((p) => p.page === l);
+    const answer = l.waitForResponse((r) => r.url().endsWith(`/api/approvals/${revision}`));
+    await review(l);
+    assert.equal((await (await answer).json()).previous.fields, null);
+    await l.getByText(/The private fields could not be compared/).waitFor();
+    await l.getByText('"Order 7"', { exact: true }).waitFor();
+    assert.equal(await l.getByText('"001"', { exact: true }).count(), 0);
+    assert.equal(await l.getByText('"1200 HKD"', { exact: true }).count(), 0);
+    await l.getByRole("button", { name: "Approve with your passkey" }).click();
+    await l.getByRole("heading", { name: "Approved" }).waitFor();
+    assert.equal(JSON.parse(run("record", "show", first, "--json")).superseded_by, revision);
 
     // Alice sets guardians: 2 of Alice, Chan, and Lee, guarding everything
     // the organization signs. The warnings come first.

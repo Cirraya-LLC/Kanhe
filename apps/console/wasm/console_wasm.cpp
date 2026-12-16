@@ -22,6 +22,7 @@
 #include <variant>
 #include <vector>
 
+#include <kanhe/console/people.hpp>
 #include <kanhe/core/bytes.hpp>
 #include <kanhe/core/cbor.hpp>
 #include <kanhe/core/crypto.hpp>
@@ -39,6 +40,7 @@
 #include <kanhe/core/protocol/scripts.hpp>
 #include <kanhe/core/protocol/statement.hpp>
 #include <kanhe/crypto/openssl.hpp>
+#include <kanhe/verifier/preflight.hpp>
 #include <kanhe/verifier/report.hpp>
 
 #if defined(KANHE_RANGE_PROOFS)
@@ -117,46 +119,6 @@ Json access_terms(std::string_view type, const cbor::Value& metadata) {
         }
     }
     return Json();
-}
-
-/// An approval rule (spec v0.20), as the console's summary writes it.
-Json rule_json(const protocol::ApprovalRule& rule) {
-    Json approvers = Json::array();
-    for (const protocol::Id& a : rule.approvers) {
-        approvers.push_back(to_hex(a.bytes()));
-    }
-    return {{"k", rule.needed},
-            {"approvers", approvers},
-            {"within", rule.within},
-            {"without_presence", rule.without_presence}};
-}
-
-/// A delegation's scope, as the console's summary writes it.
-Json scope_json(const protocol::Scope& scope) {
-    Json types = Json::array();
-    for (const protocol::StatementType t : scope.statement_types) {
-        types.push_back(std::string(protocol::name(t)));
-    }
-    Json contracts;
-    if (scope.contracts) {
-        contracts = Json::array();
-        for (const protocol::Id& c : *scope.contracts) {
-            contracts.push_back(to_hex(c.bytes()));
-        }
-    }
-    auto optional_list = [](const std::optional<std::vector<std::string>>& list) {
-        return list ? Json(*list) : Json();
-    };
-    return {{"types", types},
-            {"record_types", optional_list(scope.record_types)},
-            {"contracts", contracts},
-            {"functions", optional_list(scope.functions)},
-            {"request_kinds", optional_list(scope.request_kinds)},
-            {"not_before", scope.not_before ? Json(*scope.not_before) : Json()},
-            {"not_after", scope.not_after ? Json(*scope.not_after) : Json()},
-            {"may_delegate", scope.may_delegate},
-            {"require_presence", scope.require_presence},
-            {"approvals", scope.approvals ? rule_json(*scope.approvals) : Json()}};
 }
 
 /// What a statement says, for the person about to approve it: its type and
@@ -314,7 +276,8 @@ Json describe(const protocol::Statement& s) {
         out["credentials"] = credentials;
     } else if (const auto* g = std::get_if<protocol::DelegationGrantBody>(&s.body)) {
         out["grantee"] = to_hex(g->grantee.bytes());
-        out["scope"] = scope_json(g->scope);
+        out["scope"] = console::scope_json(g->scope);
+        out["may"] = console::permissions_json(console::permissions_of(g->scope));
     } else if (const auto* v = std::get_if<protocol::DelegationRevokeBody>(&s.body)) {
         out["delegation"] = to_hex(v->delegation.bytes());
         out["reason"] = v->reason ? Json(*v->reason) : Json();
@@ -334,7 +297,8 @@ Json describe(const protocol::Statement& s) {
     } else if (const auto* guardians = std::get_if<protocol::LedgerSetGuardiansBody>(&s.body)) {
         // The guardians (spec v0.20), or none; and what they guard (null:
         // everything the organization signs).
-        out["guardians"] = guardians->guardians ? rule_json(*guardians->guardians) : Json();
+        out["guardians"] =
+            guardians->guardians ? Json(console::rule_json(*guardians->guardians)) : Json();
         Json guarded;
         if (guardians->guarded) {
             guarded = Json::array();
@@ -631,9 +595,12 @@ EMSCRIPTEN_KEEPALIVE void kanhe_proof_attachment(const std::uint8_t* name, std::
 
 /// `ledger` is the expected ledger id in hex, or empty.
 EMSCRIPTEN_KEEPALIVE char* kanhe_proof_verify(const std::uint8_t* bundle, std::size_t size,
-                                              const std::uint8_t* ledger, std::size_t ledger_size) {
+                                              const std::uint8_t* ledger, std::size_t ledger_size,
+                                              const std::uint8_t* policy, std::size_t policy_size) {
     try {
-        protocol::VerifyOptions options = proof_options;
+        // Each call consumes the files staged since kanhe_proof_reset.
+        // Moving them avoids a second full copy of every attachment.
+        auto options = std::exchange(proof_options, initial_options());
         if (ledger_size > 0) {
             const auto bytes =
                 from_hex(std::string(reinterpret_cast<const char*>(ledger), ledger_size));
@@ -648,6 +615,10 @@ EMSCRIPTEN_KEEPALIVE char* kanhe_proof_verify(const std::uint8_t* bundle, std::s
         const bool checked = options.expected_ledger.has_value();
         const ByteView input(bundle, size);
         if (protocol::decode_contract_evidence(input)) {
+            if (policy) {
+                return to_c_string({{"verified", false},
+                                    {"error", "a record policy cannot verify contract evidence"}});
+            }
             const auto report = protocol::verify_contract_evidence(provider(), input, options);
             if (!report) {
                 return to_c_string(
@@ -657,14 +628,9 @@ EMSCRIPTEN_KEEPALIVE char* kanhe_proof_verify(const std::uint8_t* bundle, std::s
             out["kind"] = "contract";
             return to_c_string(out);
         }
-        const auto report = protocol::verify_bundle(provider(), input, options);
-        if (!report) {
-            return to_c_string(
-                {{"verified", false}, {"kind", "record"}, {"error", report.error().detail}});
-        }
-        Json out = verifier::report_json(*report, checked);
-        out["kind"] = "record";
-        return to_c_string(out);
+        return to_c_string(verifier::verify_record_json(provider(), input, options,
+                                                        ByteView(policy, policy_size),
+                                                        crypto::openssl::read_certificates, false));
     } catch (const std::exception& e) {
         return to_c_string(
             {{"verified", false}, {"error", std::string("internal error: ") + e.what()}});
