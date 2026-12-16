@@ -512,6 +512,20 @@ std::vector<CommandSpec> console_commands() {
          with({ledger_option,
                {"folder", "DIR", "The folder (default: the console's backup folder)"}}),
          cmd_console_backup_list},
+        {{"backup", "check"},
+         "Rehearse a sealed backup restore in memory against the local ledger",
+         "Console",
+         "FILE",
+         1,
+         1,
+         with({ledger_option,
+               {"recovery-code-file", "FILE",
+                "The recovery code, on its first line (default: asked on the terminal)"}}),
+         cmd_console_backup_check,
+         "Stop the console first. Use a regular file up to 256 MiB. Open it with the recovery\n"
+         "code, replay the signed backup, and compare its history to the local ledger through\n"
+         "the saved height. Record only a successful check. Nothing is installed. A separate\n"
+         "restore into a new directory tests the target disk and console sign-in."},
         {{"restore"},
          "Restore a sealed backup into a new ledger directory",
          "Console",

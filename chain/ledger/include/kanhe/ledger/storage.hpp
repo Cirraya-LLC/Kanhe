@@ -58,8 +58,8 @@ class FileSystem {
 public:
     virtual ~FileSystem() = default;
 
-    /// Opens `name` for appending, creating it if needed. A newly created
-    /// file's directory entry is durable when this returns.
+    /// Opens `name`, creating it if needed on a writable file system. A
+    /// newly created file's directory entry is durable when this returns.
     [[nodiscard]] virtual Result<std::unique_ptr<AppendFile>> open(std::string_view name) = 0;
     [[nodiscard]] virtual bool exists(std::string_view name) const = 0;
 
@@ -76,6 +76,9 @@ class PosixFileSystem final : public FileSystem {
 public:
     /// Creates `directory` if it does not exist.
     [[nodiscard]] static Result<PosixFileSystem> open_directory(std::filesystem::path directory);
+    /// Only open existing regular files for reading. Do not create the
+    /// directory or missing files, follow links to files, or permit repairs.
+    [[nodiscard]] static PosixFileSystem read_only(std::filesystem::path directory);
 
     [[nodiscard]] Result<std::unique_ptr<AppendFile>> open(std::string_view name) override;
     [[nodiscard]] bool exists(std::string_view name) const override;
@@ -83,6 +86,7 @@ public:
 private:
     explicit PosixFileSystem(std::filesystem::path directory) : directory_(std::move(directory)) {}
     std::filesystem::path directory_;
+    bool read_only_ = false;
 };
 
 /// An exclusive, advisory lock on a ledger directory, so that only one
@@ -93,6 +97,9 @@ public:
     /// Waits up to `timeout_ms` for the lock on `directory`.
     [[nodiscard]] static Result<DirectoryLock> acquire(const std::filesystem::path& directory,
                                                        std::uint64_t timeout_ms = 5000);
+    /// Hold the same lock for inspection without creating a missing lock file.
+    [[nodiscard]] static Result<DirectoryLock>
+    acquire_existing(const std::filesystem::path& directory, std::uint64_t timeout_ms = 5000);
 
     DirectoryLock(DirectoryLock&& other) noexcept;
     DirectoryLock& operator=(DirectoryLock&& other) noexcept;
@@ -101,6 +108,8 @@ public:
     ~DirectoryLock();
 
 private:
+    [[nodiscard]] static Result<DirectoryLock> acquire_as(const std::filesystem::path& directory,
+                                                          std::uint64_t timeout_ms, bool create);
     explicit DirectoryLock(int fd) noexcept : fd_(fd) {}
     int fd_ = -1;
 };

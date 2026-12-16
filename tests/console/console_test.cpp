@@ -5674,6 +5674,13 @@ TEST_CASE("backups: sealed for the recovery code, written once a day, restored w
     const std::string owner = f.made["session"].get<std::string>();
     const std::string code = f.made["recovery_code"].get<std::string>();
     TempDirectory folder;
+    // Span several read-back blocks and finish with a partial block. Vault
+    // files are opaque here, including embedded zeros and non-text bytes.
+    const auto attachment = std::filesystem::path("vault/files") / std::string(64, 'a') / "0.cbor";
+    kanhe::Bytes content(48 * 1024 + 17, 0);
+    content.front() = 0xff;
+    content.back() = 0x81;
+    put(served.session.directory() / attachment, content);
     // Without a folder, nothing to back up to.
     CHECK(f.w.post_as("/console/api/backup", nlohmann::json::object(), owner).status == 409);
     REQUIRE(f.w.post_as("/console/api/settings", {{"backup_folder", folder.path.string()}}, owner)
@@ -5713,6 +5720,14 @@ TEST_CASE("backups: sealed for the recovery code, written once a day, restored w
         kanhe::client::read_file(served.session.directory() / "console" / "slots" / "recovery.p8");
     const auto inconsistent =
         console::seal_backup(plain, header.ledger, header.created + 1, f.w.keys.recipient(), slot);
+    const auto drill =
+        console::check_sealed_backup(sealed, code, provider(), served.session.directory());
+    REQUIRE(drill);
+    CHECK(drill->restored.is_signed);
+    CHECK(drill->restored.size == served.session.ledger().size());
+    CHECK(drill->local_entries == drill->restored.size);
+    CHECK_FALSE(
+        console::check_sealed_backup(inconsistent, code, provider(), served.session.directory()));
     TempDirectory empty;
     REQUIRE(std::filesystem::create_directory(empty.path));
     const auto permissions = std::filesystem::perms::owner_all | std::filesystem::perms::group_exec;
@@ -5728,6 +5743,7 @@ TEST_CASE("backups: sealed for the recovery code, written once a day, restored w
     const auto restored = console::restore_sealed_backup(sealed, code, elsewhere.path / "ledger");
     REQUIRE(restored);
     CHECK(restored->is_signed);
+    CHECK(kanhe::client::read_file(elsewhere.path / "ledger" / attachment) == content);
     {
         kanhe::client::Session session(kanhe::client::Location{elsewhere.path / "ledger"});
         CHECK(session.ledger().audit());

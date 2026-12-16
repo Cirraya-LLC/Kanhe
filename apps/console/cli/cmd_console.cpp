@@ -19,6 +19,7 @@
 #include <spawn.h>
 #include <stdexcept>
 #include <string>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -1634,6 +1635,95 @@ int cmd_console_backup_list(const Args& args) {
     return exit_ok;
 }
 
+namespace {
+
+/// Keep both input size and file type bounded, even in a shared backup folder.
+Bytes drill_file(const std::filesystem::path& path) {
+    constexpr std::size_t limit = 256U * 1024U * 1024U;
+    struct Input {
+        int fd;
+        ~Input() {
+            if (fd >= 0) {
+                ::close(fd);
+            }
+        }
+    };
+    const Input file{::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)};
+    struct stat st{};
+    if (file.fd < 0 || ::fstat(file.fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+        static_cast<std::uintmax_t>(st.st_size) > limit) {
+        throw CommandError{"give a regular sealed backup file up to 256 MiB"};
+    }
+    Bytes data(static_cast<std::size_t>(st.st_size));
+    std::size_t offset = 0;
+    while (offset < data.size()) {
+        const auto n = ::read(file.fd, data.data() + offset, data.size() - offset);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            throw CommandError{"the sealed backup could not be read in full"};
+        }
+        offset += static_cast<std::size_t>(n);
+    }
+    std::uint8_t extra = 0;
+    if (::read(file.fd, &extra, 1) != 0) {
+        throw CommandError{"the sealed backup changed while reading it"};
+    }
+    return data;
+}
+
+std::string backup_code(const Args& args) {
+    if (const auto from = args.get("recovery-code-file")) {
+        const Bytes bytes = read_file(*from);
+        const std::string code(bytes.begin(), bytes.end());
+        return code.substr(0, code.find('\n'));
+    }
+    return prompt_hidden("The console's recovery code: ");
+}
+
+} // namespace
+
+int cmd_console_backup_check(const Args& args) {
+    const std::filesystem::path dir = args.console_ledger();
+    require_ledger_directory(dir);
+    const auto state = console::state_directory(dir);
+    if (running_console(state)) {
+        throw CommandError{"stop the console before checking the backup"};
+    }
+    const auto file = drill_file(args.positional().front());
+    const auto code = backup_code(args);
+    const auto lock = unwrap(ledger::DirectoryLock::acquire_existing(dir), "locking the ledger");
+    console::BackupCheck check;
+    try {
+        check = unwrap(console::check_sealed_backup(file, code, shared_provider(), dir),
+                       "checking the sealed backup");
+    } catch (const std::runtime_error& e) {
+        throw CommandError{e.what()};
+    }
+    const auto& checked = check.restored;
+    const auto id = hex_id(checked.ledger_id);
+    const auto at = ledger::SystemClock{}.now();
+    auto status = console::load_backup_status(state);
+    status.drill = console::RestoreDrill{id, at, checked.created, checked.size};
+    console::save_backup_status(state, status);
+    const nlohmann::json result{{"ledger_id", id},
+                                {"at", at},
+                                {"created", checked.created},
+                                {"entries", checked.size},
+                                {"files", checked.files},
+                                {"local_entries", check.local_entries},
+                                {"in_memory", true}};
+    console::record_activity(state, {at, "cli", "backups.check", result});
+    if (args.json()) {
+        print_json(result);
+    } else {
+        std::println("in-memory restore passed for ledger {} through entry {} of {} ({} files)", id,
+                     checked.size, check.local_entries, checked.files);
+    }
+    return exit_ok;
+}
+
 int cmd_console_restore(const Args& args) {
     const std::filesystem::path dir = args.console_ledger();
     const std::filesystem::path file = args.positional().front();
@@ -1647,14 +1737,7 @@ int cmd_console_restore(const Args& args) {
         throw CommandError{"a ledger already exists at " + dir.string() +
                            "; restore into a new directory"};
     }
-    std::string code;
-    if (const auto from = args.get("recovery-code-file")) {
-        const Bytes bytes = read_file(*from);
-        code = std::string(bytes.begin(), bytes.end());
-        code = code.substr(0, code.find('\n'));
-    } else {
-        code = prompt_hidden("The console's recovery code: ");
-    }
+    const auto code = backup_code(args);
     if (args.has("post-quantum")) {
         const auto passphrase = args.get("unlock-file")
                                     ? std::optional(unlock_secret(*args.get("unlock-file")))

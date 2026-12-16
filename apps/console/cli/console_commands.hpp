@@ -39,6 +39,7 @@ int cmd_console_user_approve(const Args& args);
 int cmd_console_activity(const Args& args);
 int cmd_console_backup_now(const Args& args);
 int cmd_console_backup_list(const Args& args);
+int cmd_console_backup_check(const Args& args);
 int cmd_console_restore(const Args& args);
 int cmd_console_service_install(const Args& args);
 int cmd_console_service_uninstall(const Args& args);

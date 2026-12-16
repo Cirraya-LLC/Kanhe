@@ -262,20 +262,27 @@ Result<PosixFileSystem> PosixFileSystem::open_directory(std::filesystem::path di
     return PosixFileSystem(std::move(directory));
 }
 
+PosixFileSystem PosixFileSystem::read_only(std::filesystem::path directory) {
+    PosixFileSystem fs(std::move(directory));
+    fs.read_only_ = true;
+    return fs;
+}
+
 Result<std::unique_ptr<AppendFile>> PosixFileSystem::open(std::string_view name) {
     if (!valid_name(name)) {
         return fail(Errc::invalid_argument, "invalid file name");
     }
     const std::filesystem::path path = directory_ / std::string(name);
-    const bool existed = std::filesystem::exists(path);
-    const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    const bool existed = read_only_ || std::filesystem::exists(path);
+    const int flags = read_only_ ? O_RDONLY | O_NOFOLLOW | O_NONBLOCK : O_RDWR | O_CREAT | O_APPEND;
+    const int fd = ::open(path.c_str(), flags | O_CLOEXEC, 0600);
     if (fd < 0) {
         return fail(Errc::invalid_argument, "could not open a ledger file");
     }
     struct stat info{};
-    if (::fstat(fd, &info) != 0) {
+    if (::fstat(fd, &info) != 0 || (read_only_ && !S_ISREG(info.st_mode))) {
         ::close(fd);
-        return fail(Errc::invalid_argument, "could not stat a ledger file");
+        return fail(Errc::invalid_argument, "could not inspect a regular ledger file");
     }
     auto file = std::make_unique<PosixFile>(fd, static_cast<std::uint64_t>(info.st_size));
     if (!existed) {
@@ -296,10 +303,26 @@ bool PosixFileSystem::exists(std::string_view name) const {
 
 Result<DirectoryLock> DirectoryLock::acquire(const std::filesystem::path& directory,
                                              std::uint64_t timeout_ms) {
+    return acquire_as(directory, timeout_ms, true);
+}
+
+Result<DirectoryLock> DirectoryLock::acquire_existing(const std::filesystem::path& directory,
+                                                      std::uint64_t timeout_ms) {
+    return acquire_as(directory, timeout_ms, false);
+}
+
+Result<DirectoryLock> DirectoryLock::acquire_as(const std::filesystem::path& directory,
+                                                std::uint64_t timeout_ms, bool create) {
     const std::filesystem::path path = directory / "lock";
-    const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    const int flags = create ? O_RDWR | O_CREAT : O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
+    const int fd = ::open(path.c_str(), flags | O_CLOEXEC, 0600);
     if (fd < 0) {
         return fail(Errc::invalid_argument, "could not open the ledger lock file");
+    }
+    struct stat info{};
+    if (!create && (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode))) {
+        ::close(fd);
+        return fail(Errc::invalid_argument, "the ledger lock is not a regular file");
     }
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     while (::flock(fd, LOCK_EX | LOCK_NB) != 0) {

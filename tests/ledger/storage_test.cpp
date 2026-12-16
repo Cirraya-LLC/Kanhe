@@ -228,6 +228,18 @@ TEST_CASE("record log works on a POSIX directory", "[ledger][storage]") {
         REQUIRE(reopened->count() == 1);
         CHECK(*reopened->read(0) == Bytes{'p', 'e', 'r', 's', 'i', 's', 't', 'e', 'd'});
         CHECK(fs->open("../escape").error().code == Errc::invalid_argument);
+        auto reader = ledger::PosixFileSystem::read_only(directory);
+        CHECK_FALSE(reader.open("missing"));
+        CHECK_FALSE(reader.exists("missing"));
+        std::filesystem::create_symlink("log", directory / "link");
+        CHECK_FALSE(reader.open("link"));
+        auto file = reader.open("log");
+        REQUIRE(file);
+        CHECK_FALSE((*file)->append(as_bytes("extra")));
+        CHECK_FALSE((*file)->truncate(0));
+        auto checked = ledger::RecordLog::open_to_read(reader, "log");
+        REQUIRE(checked);
+        CHECK(checked->count() == 1);
     }
     std::filesystem::remove_all(directory);
 }
@@ -282,15 +294,18 @@ TEST_CASE("only one process at a time holds a ledger directory", "[ledger][stora
     const auto directory = std::filesystem::temp_directory_path() /
                            ("kanhe-lock-" + std::to_string(ledger::SystemClock{}.now()));
     std::filesystem::create_directories(directory);
+    CHECK_FALSE(ledger::DirectoryLock::acquire_existing(directory, 0));
+    CHECK_FALSE(std::filesystem::exists(directory / "lock"));
     {
         auto first = ledger::DirectoryLock::acquire(directory);
         REQUIRE(first);
         // flock locks belong to open file descriptions, so a second
         // acquisition, even in the same process, must wait and then fail.
-        CHECK(ledger::DirectoryLock::acquire(directory, 100).error().code == Errc::rejected);
+        CHECK(ledger::DirectoryLock::acquire_existing(directory, 0).error().code == Errc::rejected);
         auto moved = std::move(*first);
         CHECK(ledger::DirectoryLock::acquire(directory, 100).error().code == Errc::rejected);
     }
+    CHECK(ledger::DirectoryLock::acquire_existing(directory, 0));
     CHECK(ledger::DirectoryLock::acquire(directory, 100));
     std::filesystem::remove_all(directory);
 }

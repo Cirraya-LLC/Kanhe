@@ -565,6 +565,53 @@ expect_exit 2 kanhe-console restore "$SEALED" --ledger "$WORK/restored" --recove
 grep -q "does not open" out.txt || fail "a wrong recovery code"
 [ ! -e "$WORK/restored/statements" ] || fail "nothing restored with a wrong code"
 json 'd["recovery_code"]' < setup.json > code.txt
+# Rehearse from the saved file. Only a successful check changes the record.
+run kanhe-console backup check --help | grep -- '--recovery-code-file' > /dev/null || fail "drill help"
+run kanhe-console completion bash | grep -- '--recovery-code-file' > /dev/null || fail "drill completion"
+cp "$SCRIPTED/console/backups.json" before-drill.json
+expect_exit 2 kanhe-console backup check "$SEALED" --ledger "$SCRIPTED" --recovery-code-file wrong-code.txt
+cmp before-drill.json "$SCRIPTED/console/backups.json" || fail "a wrong code cannot record a drill"
+# A second copy with an interrupted vault rotation and two unacknowledged
+# tails. Opening it as a writer would repair all three, even on a bad code.
+DRILL_COPY="$WORK/drill-copy"
+cp -R "$SCRIPTED" "$DRILL_COPY"
+mkdir "$DRILL_COPY/vault.next"
+printf 'unfinished' > "$DRILL_COPY/vault.next/pending"
+for log in statements statements.synced; do
+    printf 'torn' >> "$DRILL_COPY/$log"
+    cp "$DRILL_COPY/$log" "before-$log"
+done
+expect_exit 2 kanhe-console backup check "$SEALED" --ledger "$DRILL_COPY" --recovery-code-file wrong-code.txt
+run kanhe-console backup check "$SEALED" --ledger "$DRILL_COPY" --recovery-code-file code.txt > /dev/null
+grep -qx unfinished "$DRILL_COPY/vault.next/pending" || fail "a drill must not recover the vault"
+for log in statements statements.synced; do
+    cmp "before-$log" "$DRILL_COPY/$log" || fail "a drill must not truncate $log"
+done
+mv "$DRILL_COPY/statements.synced" "$DRILL_COPY/missing-sync"
+expect_exit 2 kanhe-console backup check "$SEALED" --ledger "$DRILL_COPY" --recovery-code-file code.txt
+[ ! -e "$DRILL_COPY/statements.synced" ] || fail "a drill must not create a missing log"
+expect_exit 2 kanhe-console backup check "$SEALED" --ledger "$LASTING" --recovery-code-file code.txt
+grep -q 'another ledger' out.txt || fail "drill pinned to the local ledger"
+python3 -c "open('oversize.bin','wb').truncate(256*1024*1024+1)"
+expect_exit 2 kanhe-console backup check oversize.bin --ledger "$SCRIPTED" --recovery-code-file code.txt
+grep -q '256 MiB' out.txt || fail "bounded drill input"
+rm oversize.bin
+ln -s "$SEALED" linked.kanhebackup
+expect_exit 2 kanhe-console backup check linked.kanhebackup --ledger "$SCRIPTED" --recovery-code-file code.txt
+run kanhe-console backup check "$SEALED" --ledger "$SCRIPTED" --recovery-code-file code.txt --json > drill.json
+[ "$(json 'd["in_memory"] and d["entries"] == d["local_entries"] > 0 and d["files"] > 0' < drill.json)" = True ] ||
+    fail "local signed history restored in memory"
+! grep -F -f code.txt drill.json || fail "the drill must not print the code"
+run kanhe-console activity --ledger "$SCRIPTED" --json | json 'd[0]["action"]' | grep -qx "backups.check" ||
+    fail "the activity log records a successful drill"
+cp "$SCRIPTED/console/backups.json" after-drill.json
+[ "$(json 'd["drill"]["at"]' < after-drill.json)" = "$(json 'd["at"]' < drill.json)" ] ||
+    fail "persisted drill time"
+[ "$(json 'd["at"]' < before-drill.json)" = "$(json 'd["at"]' < after-drill.json)" ] ||
+    fail "a drill does not advance the backup time"
+head -c 100 "$SEALED" > damaged.kanhebackup
+expect_exit 2 kanhe-console backup check damaged.kanhebackup --ledger "$SCRIPTED" --recovery-code-file code.txt
+cmp after-drill.json "$SCRIPTED/console/backups.json" || fail "a damaged file cannot overwrite a successful drill"
 run kanhe-console restore "$SEALED" --ledger "$WORK/restored" --recovery-code-file code.txt --json > restored.json
 [ "$(json 'd["ledger_id"]' < restored.json)" = "$(run status --ledger "$SCRIPTED" --json | json 'd["ledger_id"]')" ] ||
     fail "the same ledger restored"
@@ -618,6 +665,8 @@ grep -q 'console holds' out.txt || fail "cannot strand a managed console's seale
 expect_exit 1 kanhe-console backup now --ledger "$NEW" --unlock-file unlock.txt --folder new-backups
 run kanhe-console backup now --ledger "$NEW" --unlock-file new-unlock.txt --folder new-backups --json > new-backup.json
 NEW_FILE=$(json 'd["file"]' < new-backup.json)
+run kanhe-console backup check "$NEW_FILE" --ledger "$NEW" --recovery-code-file upgraded-code.txt |
+    grep -q 'in-memory restore passed' || fail "ML-KEM backup drill"
 [ "$(run kanhe-console backup list --folder new-backups --json | json 'd[0]["algorithm"]')" = ML-KEM-768 ] ||
     fail "new sealed backup label"
 expect_exit 2 kanhe-console restore "$NEW_FILE" --ledger "$WORK/new-restored" --recovery-code-file code.txt

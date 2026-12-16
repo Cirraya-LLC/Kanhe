@@ -68,6 +68,26 @@ struct SealedBackupInfo {
 /// std::runtime_error if the file is not one or the code does not open it.
 [[nodiscard]] Bytes open_sealed_backup(ByteView file, std::string_view recovery_code);
 
+struct BackupCheck {
+    ledger::BackupSummary restored;
+    std::uint64_t local_entries = 0;
+};
+
+/// Replay a signed archive in memory and check its console key and recovery
+/// slot. Compare through the saved height with the durable log itself,
+/// without loading a snapshot, repairing the log or touching the live vault.
+[[nodiscard]] Result<BackupCheck> check_sealed_backup(ByteView file, std::string_view recovery_code,
+                                                      const crypto::Provider& provider,
+                                                      const std::filesystem::path& directory);
+
+/// A historical success for one archive, independent of subsequent backups.
+struct RestoreDrill {
+    std::string ledger_id;
+    protocol::Timestamp at = 0;
+    protocol::Timestamp created = 0;
+    std::uint64_t entries = 0;
+};
+
 /// The last backup's result, kept in `<console>/backups.json`.
 struct BackupStatus {
     protocol::Timestamp at = 0;
@@ -75,6 +95,7 @@ struct BackupStatus {
     std::uint64_t size = 0;
     protocol::Timestamp failed_at = 0;
     std::string problem;
+    std::optional<RestoreDrill> drill = std::nullopt;
 };
 [[nodiscard]] BackupStatus load_backup_status(const std::filesystem::path& console);
 void save_backup_status(const std::filesystem::path& console, const BackupStatus& status);
