@@ -7,6 +7,7 @@
 
 #include <kanhe/client/readiness.hpp>
 #include <kanhe/core/cbor.hpp>
+#include <kanhe/node/api.hpp>
 #include <kanhe/node/archive.hpp>
 #include <kanhe/node/long_term.hpp>
 
@@ -53,9 +54,12 @@ Json status_json(Session& session) {
     // Whether its keys and attestations carry its evidence past the
     // classical algorithms (spec v0.21), with advice.
     out["long_term"] = Json::parse(node::long_term_json(session.ledger(), session.now()).dump());
-    out["readiness"] = client::post_quantum_readiness(
-        session.ledger(),
-        session.server_url().empty() ? std::optional(session.directory()) : std::nullopt);
+    const auto local =
+        session.server_url().empty() ? std::optional(session.directory()) : std::nullopt;
+    out["readiness"] = client::post_quantum_readiness(session.ledger(), local);
+    out["validation"] = node::validation_status(session.ledger(), size);
+    out["server_report"] = session.server_status();
+    out["trust"] = client::trust_coverage(session.ledger(), local);
     // The ledgers archived beside this one (archive add), as a server's
     // GET /v1/status shows them.
     if (session.server_url().empty()) {
@@ -64,6 +68,49 @@ Json status_json(Session& session) {
         }
     }
     return out;
+}
+
+void print_validation(const Json& status) {
+    const auto& local = status["validation"];
+    if (local["snapshot_size"].is_null()) {
+        std::println("validation:    replayed {} entries on this open",
+                     local["validated_size"].dump());
+    } else {
+        std::println("validation:    snapshot at {} not replayed on this open (run kanhe audit)",
+                     local["snapshot_size"].dump());
+    }
+    const auto& server = status["server_report"];
+    if (!server.is_null()) {
+        const auto& validation = server["validation"];
+        std::println("server says:   version {}, {} entries, validation {}",
+                     server["version"].is_null() ? "unknown" : server["version"].get<std::string>(),
+                     server["size"].dump(),
+                     validation.is_null() ? "unknown" : validation["state"].get<std::string>());
+        if (!validation.is_null() && validation["snapshot_size"].is_number_unsigned()) {
+            std::println("               snapshot replayed {} of {} entries",
+                         validation["replayed_size"].is_null() ? "unknown"
+                                                               : validation["replayed_size"].dump(),
+                         validation["snapshot_size"].dump());
+        }
+    }
+    const auto& trust = status["trust"];
+    auto count = [](const Json& n) {
+        return n.is_null() ? std::string("unknown") : n.dump();
+    };
+    if (!trust["checkpoint"].is_null()) {
+        std::println("witnesses:     {} stored cosignatures on the latest checkpoint (size {})",
+                     count(trust["checkpoint"]["cosignatures"]),
+                     count(trust["checkpoint"]["size"]));
+    }
+    std::println("attestations:  {} cosignatures, {} network cosignatures, {} time stamps in all",
+                 count(trust["cosignatures"]), count(trust["network_cosignatures"]),
+                 count(trust["timestamps"]));
+    if (server.is_null()) {
+        const auto& peers = trust["peers"];
+        std::println("configured:    {} peers, {} public witnesses, {} trust nodes",
+                     peers.is_null() ? "unknown" : count(peers["count"]),
+                     count(trust["public_witnesses"]), count(trust["trust_nodes"]));
+    }
 }
 
 /// The status's archives block, in words.
@@ -207,6 +254,7 @@ int cmd_status(const Args& args) {
     std::println("hash:          {}", s["hash"].get<std::string>());
     std::println("entries:       {}", s["entries"].get<std::uint64_t>());
     std::println("root:          {}", s["root"].get<std::string>());
+    print_validation(s);
     if (const auto& checkpoint = session.ledger().latest_checkpoint()) {
         std::println("checkpoint:    size {} at {}{}", checkpoint->checkpoint.tree_size,
                      format_time(checkpoint->checkpoint.timestamp),

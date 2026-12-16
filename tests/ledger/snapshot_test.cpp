@@ -2,6 +2,7 @@
 // Copyright 2026 Cirraya
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -86,6 +87,16 @@ TEST_CASE("a ledger opens from its snapshot as from its log", "[ledger][snapshot
     REQUIRE(reopened);
     CHECK(reopened->opened_from_snapshot()->size == first_size);
     CHECK(reopened->size() == w.ledger().size());
+    std::atomic<std::uint64_t> replayed = 0;
+    std::atomic<bool> stop = true;
+    const auto interrupted = reopened->verify_snapshot(w.fs(), &stop, &replayed);
+    REQUIRE_FALSE(interrupted);
+    CHECK(interrupted.error().code == Errc::unavailable);
+    CHECK(replayed.load() < first_size);
+    stop = false;
+    REQUIRE(reopened->verify_snapshot(w.fs(), &stop, &replayed));
+    CHECK(replayed.load() == first_size);
+    CHECK(replayed.load() < reopened->size());
     check_snapshot(w);
     CHECK(w.ledger().snapshot()->size > first_size);
     CHECK_FALSE(w.fs().contents("snapshot-a").empty());

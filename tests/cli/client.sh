@@ -78,6 +78,9 @@ contains 'not the one expected' out.txt
 run status --cache "$CACHE" --ledger-id "$LEDGER_ID" --json | json 'd["ledger_id"]' | contains -x "$LEDGER_ID"
 # Pinned now: no --ledger-id needed.
 run status --cache "$CACHE" | contains 'Client Org'
+run status --cache "$CACHE" | contains 'server says:.*validation replayed'
+run status --cache "$CACHE" --json | json 'd["server_report"]["validation"]["state"], d["validation"]["state"]' |
+    contains -x 'replayed replayed' || fail "server and mirror replay are separate"
 run status --cache "$CACHE" --json | json 'd["readiness"]["vault"], d["readiness"]["console_keys"]' |
     contains -x 'not-checked not-checked' || fail "a mirror cannot assess the server's storage"
 [ -d "$CACHE/$LEDGER_ID" ] || fail "no mirror in the cache"

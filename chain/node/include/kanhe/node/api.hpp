@@ -178,6 +178,10 @@ struct ApiOptions {
     ledger::Entropy* entropy = nullptr;
 };
 
+/// What this open alone checked. An open from a snapshot needs a separate
+/// replay before it can claim to have validated the full history.
+[[nodiscard]] nlohmann::json validation_status(const ledger::Ledger& ledger, std::uint64_t size);
+
 class LedgerApi final : public Application {
 public:
     /// Opens the ledger in `options.directory`, holding its lock only while
@@ -250,6 +254,10 @@ public:
     /// False on a cluster member that does not lead now (it sends writes to
     /// the leader); true on a single server.
     [[nodiscard]] bool leads() const;
+    /// This node's operational state for its own console. Includes background
+    /// replay progress even after a mismatch has stopped the public API.
+    /// No endpoints, credentials, file names or raw diagnostics.
+    [[nodiscard]] nlohmann::json runtime_status() const;
     [[nodiscard]] const ledger::Ledger& ledger() const noexcept;
 
     struct State;

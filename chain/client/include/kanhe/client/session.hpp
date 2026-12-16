@@ -303,6 +303,11 @@ public:
     void unpublish(std::string_view token);
     /// The server's address in client mode (empty on a ledger directory).
     [[nodiscard]] std::string server_url() const { return remote_ ? remote_->url : std::string(); }
+    /// What the server reported on connection, before syncing the mirror.
+    /// Separate from the mirror's own validation. Null for a local directory.
+    [[nodiscard]] nlohmann::json server_status() const {
+        return remote_ ? remote_->reported : nlohmann::json(nullptr);
+    }
 
     /// Client mode: fetches a record's sealed private data into the mirror,
     /// unless it is there. False if the server holds none.
@@ -351,6 +356,7 @@ private:
         node::Client client;
         std::string url;
         mutable bool vault_key_fetched = false;
+        nlohmann::json reported = nullptr;
     };
 
     std::filesystem::path directory_;

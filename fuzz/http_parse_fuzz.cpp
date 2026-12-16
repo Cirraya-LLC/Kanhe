@@ -17,8 +17,11 @@
 #include <string>
 #include <string_view>
 
+#include <nlohmann/json.hpp>
+
 #include <kanhe/core/protocol/statement.hpp>
 #include <kanhe/node/http.hpp>
+#include <kanhe/node/replica.hpp>
 
 #include "request_query.hpp"
 
@@ -43,6 +46,14 @@ bool is_field(std::string_view name, std::string_view wanted) {
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     const std::string_view text(reinterpret_cast<const char*>(data), size);
+    // A primary can send arbitrary /v1/status data. Even if the status
+    // parses, the fields kept for display must remain bounded.
+    if (size <= 4096) {
+        nlohmann::json reported;
+        if (kanhe::node::parse_primary_status({data, size}, &reported)) {
+            require(reported.dump().size() <= 512);
+        }
+    }
     http::Limits limits;
     limits.max_body = 4096;
     limits.max_header_bytes = 2048;

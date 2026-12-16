@@ -269,6 +269,46 @@ private:
 
 } // namespace
 
+TEST_CASE("server replay reports are bounded hints, separate from the mirror", "[node][api]") {
+    json report;
+    json status{{"ledger_id", "ledger"}, {"size", 10U}, {"version", "1.2.3"}};
+    auto parse = [&] {
+        return node::parse_primary_status(kanhe::as_bytes(status.dump()), &report);
+    };
+    REQUIRE(parse());
+    CHECK(report["version"] == "1.2.3");
+    CHECK(report["validation"].is_null());
+    status["validation"] = {{"state", "checking"},
+                            {"snapshot_size", 8U},
+                            {"replayed_size", 3U},
+                            {"validated_size", 10U}};
+    REQUIRE(parse());
+    CHECK(report["validation"]["replayed_size"] == 3);
+    CHECK(report["validation"]["validated_size"].is_null());
+    status["validation"]["state"] = "verified";
+    REQUIRE(parse());
+    CHECK(report["validation"].is_null());
+    status["validation"]["replayed_size"] = 8U;
+    REQUIRE(parse());
+    CHECK(report["validation"]["validated_size"] == 10);
+    status["version"] = "1.2.3\nextra";
+    status["validation"]["replayed_size"] = 11U;
+    REQUIRE(parse());
+    CHECK(report["version"].is_null());
+    CHECK(report["validation"].is_null());
+    status["validation"] = {{"state", "replayed"},
+                            {"snapshot_size", 12U},
+                            {"replayed_size", 10U},
+                            {"validated_size", 10U}};
+    REQUIRE(parse());
+    CHECK(report["validation"].is_null());
+    status["validation"]["snapshot_size"] = nullptr;
+    REQUIRE(parse());
+    CHECK(report["validation"]["state"] == "replayed");
+    status["checkpoint"] = {{"tree_size", "invalid"}};
+    CHECK_FALSE(parse());
+}
+
 TEST_CASE("the API answers only those it should", "[node][api]") {
     Primary p;
     auto api = p.api();
@@ -295,6 +335,13 @@ TEST_CASE("the API answers only those it should", "[node][api]") {
     REQUIRE(status.status == 200);
     CHECK(parse_json(status)["organization"] == "API Org");
     CHECK(parse_json(status)["role"] == "primary");
+    const auto runtime = api->runtime_status();
+    CHECK(runtime["available"] == true);
+    CHECK(runtime["writable"] == true);
+    CHECK(runtime["cluster_members"].is_null());
+    CHECK(runtime["validation"] == parse_json(status)["validation"]);
+    CHECK(runtime["validation"]["state"] == "replayed");
+    CHECK(runtime["validation"]["validated_size"] == 1);
 
     // Scopes: a reader cannot submit, an app cannot read or checkpoint.
     const Bytes statement = p.register_person("alice");
@@ -312,6 +359,7 @@ TEST_CASE("the API answers only those it should", "[node][api]") {
 
     // A read-only server refuses writes whatever the token.
     auto read_only = p.api(true);
+    CHECK(read_only->runtime_status()["writable"] == false);
     Running second(*read_only);
     CHECK(post(second.client(p.submit_token), "/v1/statements", statement).status == 403);
 

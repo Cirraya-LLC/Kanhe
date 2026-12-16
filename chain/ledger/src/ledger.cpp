@@ -1574,7 +1574,11 @@ void Ledger::set_snapshot_interval(std::uint64_t entries) noexcept {
     impl_->snapshot_interval = entries;
 }
 
-Status Ledger::verify_snapshot(FileSystem& fs, const std::atomic<bool>* stop) const {
+Status Ledger::verify_snapshot(FileSystem& fs, const std::atomic<bool>* stop,
+                               std::atomic<std::uint64_t>* progress) const {
+    if (progress != nullptr) {
+        progress->store(0);
+    }
     if (!impl_->opened_from) {
         return {};
     }
@@ -1583,7 +1587,11 @@ Status Ledger::verify_snapshot(FileSystem& fs, const std::atomic<bool>* stop) co
     if (!fresh) {
         return std::unexpected(fresh.error());
     }
-    constexpr std::uint64_t chunk = 65'536;
+    if (progress != nullptr) {
+        progress->store((*fresh)->tree.size());
+    }
+    // Match replay_log's own batch size so progress follows completed batches.
+    constexpr std::uint64_t chunk = 4096;
     for (std::uint64_t begin = 1; begin < size; begin += chunk) {
         if (stop != nullptr && stop->load()) {
             return fail(Errc::unavailable, "stopped");
@@ -1591,6 +1599,9 @@ Status Ledger::verify_snapshot(FileSystem& fs, const std::atomic<bool>* stop) co
         if (const auto replayed = (*fresh)->replay_log(begin, std::min(size, begin + chunk));
             replayed.error) {
             return fail(Errc::verification_failed, replayed.error->detail);
+        }
+        if (progress != nullptr) {
+            progress->store((*fresh)->tree.size());
         }
     }
     auto fresh_root = (*fresh)->tree.root(size);
@@ -2308,6 +2319,31 @@ Ledger::checkpoints_of_size(std::uint64_t size) const {
 std::uint64_t Ledger::cosignature_count() const {
     const std::shared_lock lock(impl_->log_mutex);
     return impl_->cosignatures.count();
+}
+
+Result<std::uint64_t> Ledger::cosignature_count(const protocol::Checkpoint& checkpoint) const {
+    const std::shared_lock lock(impl_->log_mutex);
+    if (impl_->cosignature_index_error) {
+        return std::unexpected(*impl_->cosignature_index_error);
+    }
+    std::uint64_t count = 0;
+    const auto at = impl_->cosignatures_by_size.find(checkpoint.tree_size);
+    if (at != impl_->cosignatures_by_size.end()) {
+        for (const auto i : at->second) {
+            auto bytes = impl_->cosignatures.read(i);
+            if (!bytes) {
+                return std::unexpected(bytes.error());
+            }
+            auto stored = decode_stored_cosignature(*bytes);
+            if (!stored) {
+                return std::unexpected(stored.error());
+            }
+            if (stored->cosignature.checkpoint == checkpoint) {
+                ++count;
+            }
+        }
+    }
+    return count;
 }
 
 Result<std::vector<StoredCosignature>> Ledger::cosignatures(std::uint64_t start,

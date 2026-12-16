@@ -48,6 +48,12 @@ run init --name "Snapshot Org" --root-key root.key --log-key log.key > /dev/null
 for i in 1 2 3 4 5; do issue "$i"; done
 run ledger snapshot show | contains 'no snapshot: opens replay the whole log'
 [ "$(run ledger snapshot show --json | json 'd["snapshot"]')" = None ] || fail "none yet"
+run status --json | json 'd["validation"]["validated_size"] == d["entries"] and d["server_report"] is None' |
+    contains -x True || fail "local history replayed"
+printf 'not a list\n' > ledger/witnesses.json
+run status --json | json 'd["trust"]["public_witnesses"] is None and d["validation"]["validated_size"] == d["entries"]' |
+    contains -x True || fail "a damaged witness list must not hide replay progress"
+rm ledger/witnesses.json
 
 # Right after a checkpoint only.
 expect_exit 2 ledger snapshot create
@@ -55,6 +61,9 @@ contains 'right after a checkpoint' out.txt
 run checkpoint create --log-key log.key > /dev/null
 SIZE="$(run ledger snapshot create --json | json 'd["size"]')"
 [ "$SIZE" = "$(run status --json | json 'd["entries"]')" ] || fail "at the log's size"
+run status --json | json 'd["validation"]["state"], d["validation"]["snapshot_size"], d["validation"]["validated_size"]' |
+    contains -x "unchecked $SIZE None" || fail "a local open has not checked the snapshot"
+run status | contains 'not replayed on this open'
 [ -s ledger/snapshot-a ] || fail "the first snapshot goes in snapshot-a"
 SHOWN="$(run ledger snapshot show --json)"
 [ "$(echo "$SHOWN" | json 'd["snapshot"]["size"]')" = "$SIZE" ] || fail "show"
@@ -92,6 +101,7 @@ serve() {
     done
     fail "the server did not start"
 }
+run token create reader --scope read --out reader.token > /dev/null
 serve first.json
 issue 8
 for _ in $(seq 1 100); do
@@ -107,12 +117,31 @@ for _ in $(seq 1 100); do
     sleep 0.2
 done
 contains '"event":"snapshot-verified"' second.json.log || { cat second.json.log; fail "checked"; }
+(
+    unset KANHE_LEDGER
+    export KANHE_TOKEN="$(cat reader.token)"
+    run status --server "$(json 'd["url"]' < second.json)" --ledger-id "$(json 'd["ledger_id"]' < second.json)" \
+        --cache "$WORK/cache" --json > report.json
+    python3 - <<'PY'
+import json
+with open("report.json") as report:
+    local = json.load(report)
+server = local["server_report"]
+check = server["validation"]
+assert server["version"] and check["state"] == "verified", server
+assert 0 < check["snapshot_size"] == check["replayed_size"] <= server["size"]
+assert check["validated_size"] == server["size"]
+assert local["validation"]["state"] == "replayed"
+assert local["trust"]["peers"] is None
+PY
+)
 kill "${SERVERS[-1]}"
 wait "${SERVERS[-1]}" 2> /dev/null || true
 
 # Help and completion.
 run ledger snapshot create --help | contains 'snapshot-a, snapshot-b'
 run serve --help | contains -- '--snapshot-interval'
+run status --help | contains 'server_report'
 run completion bash | contains 'snapshot'
 
 echo "snapshots end to end: passed"

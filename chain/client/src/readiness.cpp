@@ -3,15 +3,20 @@
 
 #include <array>
 #include <cstddef>
+#include <exception>
 #include <fstream>
 #include <string>
 #include <string_view>
 #include <system_error>
 
+#include <kanhe/client/errors.hpp>
+#include <kanhe/client/public_witnesses.hpp>
 #include <kanhe/client/readiness.hpp>
 #include <kanhe/client/records.hpp>
 #include <kanhe/core/bytes.hpp>
 #include <kanhe/node/long_term.hpp>
+#include <kanhe/node/peers.hpp>
+#include <kanhe/node/trust.hpp>
 
 namespace kanhe::client {
 
@@ -124,6 +129,70 @@ json post_quantum_readiness(const ledger::Ledger& ledger,
             {"executor_secrets", "X25519"},
             {"transport", "not-checked"},
             {"evidence", "verify-separately"}};
+}
+
+json trust_coverage(const ledger::Ledger& ledger,
+                    const std::optional<std::filesystem::path>& local_directory) {
+    const auto witnesses = ledger.cosignature_witnesses();
+    json out{{"checkpoint", nullptr},
+             {"witness_keys", witnesses ? json(witnesses->size()) : json(nullptr)},
+             {"cosignatures", ledger.cosignature_count()},
+             {"network_cosignatures", ledger.network_cosignature_count()},
+             {"timestamps", ledger.timestamp_count()},
+             {"peers", nullptr},
+             {"public_witnesses", nullptr},
+             {"trust_nodes", nullptr}};
+    if (const auto latest = ledger.latest_checkpoint()) {
+        const auto count = ledger.cosignature_count(latest->checkpoint);
+        out["checkpoint"] = {{"size", latest->checkpoint.tree_size},
+                             {"at", latest->checkpoint.timestamp},
+                             {"cosignatures", count ? json(*count) : json(nullptr)}};
+    }
+    if (!local_directory) {
+        return out;
+    }
+    // A missing list is empty. A damaged, unreadable or unusually large
+    // list is unknown. Never follow a link to another location for status.
+    const auto& dir = *local_directory;
+    const auto inspect = [&](std::string_view name, auto read) -> json {
+        try {
+            const auto file = dir / name;
+            if (file.parent_path() != dir && std::filesystem::is_symlink(file.parent_path())) {
+                return nullptr;
+            }
+            const auto status = std::filesystem::symlink_status(file);
+            if (std::filesystem::exists(status) &&
+                (!std::filesystem::is_regular_file(status) ||
+                 std::filesystem::file_size(file) > 4U * 1024U * 1024U)) {
+                return nullptr;
+            }
+            return read();
+        } catch (const ActionError&) {
+            return nullptr;
+        } catch (const std::exception&) {
+            return nullptr;
+        }
+    };
+    out["peers"] = inspect(node::peers_file, [&]() -> json {
+        const auto peers = node::load_peers(dir);
+        if (!peers) {
+            return nullptr;
+        }
+        std::size_t routed = 0;
+        std::size_t witnesses_us = 0;
+        for (const auto& peer : *peers) {
+            routed += node::reachable(peer) ? 1U : 0U;
+            witnesses_us += peer.witness_key.has_value() ? 1U : 0U;
+        }
+        return {{"count", peers->size()}, {"routed", routed}, {"witnesses", witnesses_us}};
+    });
+    out["public_witnesses"] =
+        inspect(witnesses_file, [&] { return load_used_witnesses(dir).size(); });
+    out["trust_nodes"] = inspect("trust/nodes.json", [&] {
+        const auto nodes = node::load_trust_nodes(dir);
+        return nodes ? json(nodes->size()) : json(nullptr);
+    });
+    return out;
 }
 
 } // namespace kanhe::client

@@ -9,6 +9,8 @@
 #include <optional>
 #include <string>
 
+#include <nlohmann/json_fwd.hpp>
+
 #include <kanhe/core/crypto.hpp>
 #include <kanhe/core/error.hpp>
 #include <kanhe/ledger/ledger.hpp>
@@ -110,6 +112,11 @@ struct PrimaryStatus {
     std::uint64_t size = 0;
     std::optional<std::uint64_t> checkpoint_size;
 };
-[[nodiscard]] Result<PrimaryStatus> primary_status(const Client& primary);
+/// With `reported`, also keep the server's own bounded status for display.
+/// The mirror never relies on it to validate an entry.
+[[nodiscard]] Result<PrimaryStatus> primary_status(const Client& primary,
+                                                   nlohmann::json* reported = nullptr);
+[[nodiscard]] Result<PrimaryStatus> parse_primary_status(ByteView body,
+                                                         nlohmann::json* reported = nullptr);
 
 } // namespace kanhe::node

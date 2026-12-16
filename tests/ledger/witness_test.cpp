@@ -174,6 +174,8 @@ TEST_CASE("the ledger keeps witness cosignatures", "[witness][ledger]") {
     // A cosignature of a checkpoint the ledger never made is refused.
     auto invented = checkpoint->checkpoint;
     invented.timestamp += 1;
+    CHECK(w.ledger().cosignature_count(checkpoint->checkpoint) == 1);
+    CHECK(w.ledger().cosignature_count(invented) == 0);
     CHECK(w.ledger()
               .add_cosignature(protocol::cosign_checkpoint(witness, provider(), invented)->encoded,
                                witness.public_key())

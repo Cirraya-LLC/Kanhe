@@ -272,6 +272,45 @@ Status sync_vault(const Client& primary, const ledger::Ledger& replica,
     return detail::write_file(vault / "synced", as_bytes(marker), false);
 }
 
+/// Only allow a coherent progress report, distinct from verification here.
+/// An older or partially upgraded server might not provide one.
+json reported_validation(const json& document, std::uint64_t size) {
+    const auto v = document.find("validation");
+    if (v == document.end() || !v->is_object() || !v->contains("state")) {
+        return nullptr;
+    }
+    const auto& state = v->at("state");
+    auto number = [&](const char* key) -> std::optional<std::uint64_t> {
+        const auto n = v->find(key);
+        if (n == v->end() || !n->is_number_unsigned() || n->get<std::uint64_t>() > size) {
+            return std::nullopt;
+        }
+        return n->get<std::uint64_t>();
+    };
+    const auto snapshot = number("snapshot_size");
+    const auto replayed = number("replayed_size");
+    const auto validated = number("validated_size");
+    if (state == "replayed" && v->contains("snapshot_size") && v->at("snapshot_size").is_null() &&
+        replayed == size && validated == size) {
+        return {{"state", "replayed"},
+                {"snapshot_size", nullptr},
+                {"replayed_size", size},
+                {"validated_size", size}};
+    }
+    if (!snapshot || *snapshot == 0 || !replayed || *replayed > *snapshot) {
+        return nullptr;
+    }
+    const bool verified = state == "verified";
+    if (verified ? (*replayed != *snapshot || validated != size)
+                 : (state != "checking" && state != "unchecked" && state != "failed")) {
+        return nullptr;
+    }
+    return {{"state", state},
+            {"snapshot_size", *snapshot},
+            {"replayed_size", *replayed},
+            {"validated_size", verified ? json(size) : json(nullptr)}};
+}
+
 } // namespace
 
 Result<std::optional<ReplicaInfo>> read_replica_info(const std::filesystem::path& directory) {
@@ -311,12 +350,16 @@ Status write_replica_info(const std::filesystem::path& directory, const ReplicaI
     return detail::write_file(directory / replica_file, as_bytes(text), false);
 }
 
-Result<PrimaryStatus> primary_status(const Client& primary) {
+Result<PrimaryStatus> primary_status(const Client& primary, json* reported) {
     auto body = fetch(primary, "/v1/status");
     if (!body) {
         return std::unexpected(body.error());
     }
-    const auto document = json::parse(body->begin(), body->end(), nullptr, false);
+    return parse_primary_status(*body, reported);
+}
+
+Result<PrimaryStatus> parse_primary_status(ByteView body, json* reported) {
+    const auto document = json::parse(body.begin(), body.end(), nullptr, false);
     if (document.is_discarded() || !document.is_object() || !document.contains("ledger_id") ||
         !document["ledger_id"].is_string() || !document.contains("size") ||
         !document["size"].is_number_unsigned()) {
@@ -325,7 +368,27 @@ Result<PrimaryStatus> primary_status(const Client& primary) {
     PrimaryStatus status{document["ledger_id"].get<std::string>(),
                          document["size"].get<std::uint64_t>(), std::nullopt};
     if (document.contains("checkpoint") && document["checkpoint"].is_object()) {
-        status.checkpoint_size = document["checkpoint"].value("tree_size", std::uint64_t{0});
+        const auto& checkpoint = document["checkpoint"];
+        if (!checkpoint.contains("tree_size") || !checkpoint["tree_size"].is_number_unsigned()) {
+            return fail(Errc::malformed, "the primary's checkpoint size is malformed");
+        }
+        status.checkpoint_size = checkpoint["tree_size"].get<std::uint64_t>();
+    }
+    if (reported != nullptr) {
+        // The server can be older or untrusted. Only keep the fields we
+        // display, never an arbitrary object or text to print on a terminal.
+        json out{{"size", status.size},
+                 {"version", nullptr},
+                 {"validation", reported_validation(document, status.size)}};
+        if (const auto v = document.find("version"); v != document.end() && v->is_string()) {
+            const auto& version = v->get_ref<const std::string&>();
+            if (!version.empty() && version.size() <= 64 &&
+                version.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz"
+                                          "ABCDEFGHIJKLMNOPQRSTUVWXYZ.+-") == std::string::npos) {
+                out["version"] = version;
+            }
+        }
+        *reported = std::move(out);
     }
     return status;
 }

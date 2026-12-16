@@ -100,13 +100,18 @@ std::vector<CommandSpec> chain_commands() {
          "identified by its root key, which registers the people, AI agents, and devices who\n"
          "act on it. Keep the root key offline and act with keys it delegates to."},
         {{"status"},
-         "Show the ledger's identity, size, latest checkpoint, and long-term status",
+         "Show the ledger's identity, replay, checkpoint, witnesses and long-term status",
          "Ledger",
          "",
          0,
          0,
          with({ledger_option}),
          cmd_status,
+         "Validation describes this local open. After a snapshot start use kanhe audit to\n"
+         "replay its history. With --server, server_report shows the node's own background\n"
+         "replay separately from the mirror. Older nodes may report no validation status.\n"
+         "Trust counts are stored attestations and configured routes. Run kanhe verify\n"
+         "with your own trust settings for the evidence you received.\n\n"
          "The long-term status (spec v0.21) says whether the root key and the log key are\n"
          "post-quantum (ML-DSA), whether the genesis named such keys, when a witness last\n"
          "cosigned with an ML-DSA key, and which time-stamp authority's certificate expires\n"

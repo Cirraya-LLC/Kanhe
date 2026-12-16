@@ -535,6 +535,9 @@ struct LedgerApi::State {
     /// The check of the snapshot the ledger opened from, on its own thread.
     std::thread snapshot_thread;
     std::atomic<bool> snapshot_stop{false};
+    enum class Replay { checking, verified, unchecked, failed };
+    std::atomic<Replay> replay{Replay::checking};
+    std::atomic<std::uint64_t> replayed{0};
     std::atomic<std::uint64_t> timestamps_kept{0};
     std::atomic<std::uint64_t> timestamp_failures{0};
     /// The asker of open-network witnesses (ApiOptions::network_witnesses),
@@ -603,16 +606,19 @@ struct LedgerApi::State {
     void check_snapshot() {
         auto files = ledger::PosixFileSystem::open_directory(options.directory);
         if (!files) {
+            replay = Replay::unchecked;
             event("snapshot-unchecked", files.error().detail);
             return;
         }
         const std::uint64_t size = ledger->opened_from_snapshot()->size;
-        const auto verified = ledger->verify_snapshot(*files, &snapshot_stop);
+        const auto verified = ledger->verify_snapshot(*files, &snapshot_stop, &replayed);
         if (verified) {
+            replay = Replay::verified;
             event("snapshot-verified", std::format("log size {}", size));
             return;
         }
         if (verified.error().code == Errc::unavailable) {
+            replay = Replay::unchecked;
             return; // stopping
         }
         // Removed first, while the writer still takes jobs: once failed is
@@ -626,6 +632,7 @@ struct LedgerApi::State {
             }
         }
         failed.store(true, std::memory_order_release);
+        replay = Replay::failed;
         event("snapshot-failed", verified.error().detail);
     }
 
@@ -1457,15 +1464,40 @@ struct LedgerApi::State {
 
     // ---- routes --------------------------------------------------------
 
+    json validation(std::uint64_t size) const {
+        json out = validation_status(*ledger, size);
+        if (!ledger->opened_from_snapshot()) {
+            return out;
+        }
+        switch (replay.load()) {
+        case Replay::checking:
+            out["state"] = "checking";
+            break;
+        case Replay::verified:
+            out["state"] = "verified";
+            out["validated_size"] = size;
+            break;
+        case Replay::unchecked:
+            break;
+        case Replay::failed:
+            out["state"] = "failed";
+            break;
+        }
+        out["replayed_size"] = replayed.load();
+        return out;
+    }
+
     http::Response status() const {
         const auto latest = ledger->latest_checkpoint();
+        const auto size = ledger->size();
         std::string organization;
         ledger->read_state(
             [&](const protocol::LedgerState& s) { organization = s.organization(); });
         json body{{"ledger_id", hex(ledger->id())},
                   {"organization", organization},
                   {"hash", crypto::name(ledger->hash())},
-                  {"size", ledger->size()},
+                  {"size", size},
+                  {"validation", validation(size)},
                   {"checkpoint", latest ? checkpoint_json(latest->checkpoint) : json(nullptr)},
                   {"role", replica ? "replica" : "primary"},
                   {"writable", !replica && !options.read_only},
@@ -5688,6 +5720,35 @@ bool LedgerApi::is_replica() const noexcept {
 
 bool LedgerApi::leads() const {
     return !state_->cluster || state_->cluster->leads();
+}
+
+json validation_status(const ledger::Ledger& ledger, std::uint64_t size) {
+    const auto snapshot = ledger.opened_from_snapshot();
+    return {{"state", snapshot ? "unchecked" : "replayed"},
+            {"snapshot_size", snapshot ? json(snapshot->size) : json(nullptr)},
+            {"replayed_size", snapshot ? json(nullptr) : json(size)},
+            {"validated_size", snapshot ? json(nullptr) : json(size)}};
+}
+
+json LedgerApi::runtime_status() const {
+    const auto size = state_->ledger->size();
+    std::string_view role = is_replica() ? "replica" : "primary";
+    json members = nullptr;
+    if (state_->cluster) {
+        const auto cluster = state_->cluster->status();
+        role = cluster.leads ? "leader" : "follower";
+        members = cluster.members.size();
+    }
+    const auto validation = state_->validation(size);
+    const bool available = !state_->failed.load();
+    return {{"available", available},
+            {"size", size},
+            {"role", role},
+            {"cluster_members", members},
+            {"writable",
+             available && !is_replica() && !state_->options.read_only && role != "follower"},
+            {"version", state_->options.version},
+            {"validation", validation}};
 }
 
 const ledger::Ledger& LedgerApi::ledger() const noexcept {

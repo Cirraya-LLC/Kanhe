@@ -161,9 +161,10 @@ public:
     /// size, and requires the same state and root. Nothing to do for a
     /// ledger opened without one. Takes as long as an open without it, with
     /// a second state in memory; safe beside the writer. Once `stop` turns
-    /// true it gives up (Errc::unavailable).
-    [[nodiscard]] Status verify_snapshot(FileSystem& fs,
-                                         const std::atomic<bool>* stop = nullptr) const;
+    /// true it gives up (Errc::unavailable). Optional progress counts entries
+    /// replayed, not a successful comparison of the snapshot with that replay.
+    [[nodiscard]] Status verify_snapshot(FileSystem& fs, const std::atomic<bool>* stop = nullptr,
+                                         std::atomic<std::uint64_t>* progress = nullptr) const;
     /// After each checkpoint, a snapshot is written once the log has grown
     /// this many entries since the last (0: never).
     void set_snapshot_interval(std::uint64_t entries) noexcept;
@@ -388,6 +389,10 @@ public:
     /// Every stored cosignature, oldest first.
     [[nodiscard]] Result<std::vector<StoredCosignature>> cosignatures() const;
     [[nodiscard]] std::uint64_t cosignature_count() const;
+    /// Stored cosignatures for this exact checkpoint, regardless of which
+    /// witnesses the recipient trusts. Checkpoints can share a tree size.
+    [[nodiscard]] Result<std::uint64_t>
+    cosignature_count(const protocol::Checkpoint& checkpoint) const;
     /// Cosignatures [start, start + count), at most 1000.
     [[nodiscard]] Result<std::vector<StoredCosignature>> cosignatures(std::uint64_t start,
                                                                       std::uint64_t count) const;

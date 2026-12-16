@@ -24,4 +24,10 @@ namespace kanhe::client {
 post_quantum_readiness(const ledger::Ledger& ledger,
                        const std::optional<std::filesystem::path>& local_directory);
 
+/// Counts in the local ledger. Omit local_directory for a mirror or a user
+/// without access to settings. No outbound requests or policy decisions.
+[[nodiscard]] nlohmann::json
+trust_coverage(const ledger::Ledger& ledger,
+               const std::optional<std::filesystem::path>& local_directory);
+
 } // namespace kanhe::client

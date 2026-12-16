@@ -150,7 +150,8 @@ void Session::open_remote(const ServerLocation& server) {
     remote_.emplace(Remote{client_for(server.url, server.token, ca), {}, false});
     const node::Client& client = remote_->client;
     remote_->url = client.base().to_string();
-    const auto status = unwrap(node::primary_status(client), "reaching " + remote_->url);
+    const auto status =
+        unwrap(node::primary_status(client, &remote_->reported), "reaching " + remote_->url);
     const protocol::Id served = parse_ledger_id(status.ledger_id, "the server's ledger id");
     std::optional<protocol::Id> expected;
     if (const auto& text = server.ledger_id) {
