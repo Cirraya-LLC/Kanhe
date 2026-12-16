@@ -18,12 +18,12 @@
 #include <stdexcept>
 #include <sys/resource.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
 #include <kanhe/core/protocol/statement.hpp>
 #include <kanhe/crypto/openssl.hpp>
 #include <kanhe/ledger/ledger.hpp>
+#include <kanhe/ledger/parallel.hpp>
 #include <kanhe/node/api.hpp>
 #include <kanhe/node/server.hpp>
 #include <kanhe/node/tokens.hpp>
@@ -181,7 +181,7 @@ int http_bench(const Options& options) {
         throw std::invalid_argument("--mode is read, submit, health, create, or call");
     }
     const std::uint64_t connections = std::max<std::uint64_t>(1, options.number("connections", 64));
-    const std::uint64_t hardware = std::max(1U, std::thread::hardware_concurrency());
+    const std::uint64_t hardware = ledger::available_cpus();
     const std::uint64_t server_threads =
         options.number("server-threads", std::max<std::uint64_t>(1, hardware / 2));
     const std::uint64_t client_threads =
@@ -197,10 +197,8 @@ int http_bench(const Options& options) {
     if (contracts) {
         workload = make_workload(options.text("contract", "small"), options);
     }
-    const std::filesystem::path dir =
-        options.text("dir", (std::filesystem::temp_directory_path() /
-                             std::format("kanhe-bench-http-{}", ::getpid()))
-                                .string());
+    const RunDirectory run(options.text("dir", ""), options.flag("keep"));
+    const auto& dir = run.path();
     Results results;
     raise_descriptor_limit(connections * 2 + 256);
 
@@ -210,7 +208,6 @@ int http_bench(const Options& options) {
     auto log = must(crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519), "key");
     ledger::SystemClock clock;
     ledger::SystemEntropy entropy;
-    std::filesystem::remove_all(dir);
     std::vector<protocol::Id> ids;
     protocol::Id ledger_id;
     protocol::Id contract;
@@ -487,9 +484,6 @@ int http_bench(const Options& options) {
     results.add("ledger entries", static_cast<double>(api->ledger().size()), "");
     results.print(options.flag("json"));
     api.reset();
-    if (!options.flag("keep")) {
-        std::filesystem::remove_all(dir);
-    }
     return errors == 0 ? 0 : 1;
 }
 

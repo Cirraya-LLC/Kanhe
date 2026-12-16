@@ -37,7 +37,6 @@ Home::Home(const std::string& name, const std::filesystem::path& directory,
     if (directory.empty()) {
         memory_ = std::make_unique<ledger::MemoryFileSystem>();
     } else {
-        std::filesystem::remove_all(directory);
         posix_.emplace(must(ledger::PosixFileSystem::open_directory(directory), "directory"));
     }
     protocol::Statement genesis;

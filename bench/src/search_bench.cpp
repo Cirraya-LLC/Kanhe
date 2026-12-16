@@ -8,7 +8,6 @@
 #include <filesystem>
 #include <format>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
 #include <kanhe/core/protocol/log.hpp>
@@ -79,14 +78,8 @@ int search_bench(const Options& options) {
         clock.advance(86'400'000 * batch * 100 / std::max<std::uint64_t>(n, 1));
     }
 
-    const std::filesystem::path file = std::filesystem::temp_directory_path() /
-                                       std::format("kanhe-search-bench-{}.sqlite", ::getpid());
-    auto remove = [&] {
-        for (const char* suffix : {"", "-wal", "-shm"}) {
-            std::filesystem::remove(file.string() + suffix);
-        }
-    };
-    remove();
+    const RunDirectory storage;
+    const auto file = storage.path() / "index.sqlite";
     {
         // What reading the log alone costs: each entry read and parsed.
         auto t = Clock::now();
@@ -165,7 +158,6 @@ int search_bench(const Options& options) {
         results.add("searches, 1 at a time", searches(1, each), "searches/s");
         results.add("searches, 8 at once", searches(8, each), "searches/s");
     }
-    remove();
     results.print(options.flag("json"));
     return 0;
 }

@@ -500,5 +500,8 @@ set_tests_properties(bench_search PROPERTIES LABELS "bench;apps")
 if(Python3_Interpreter_FOUND)
     add_test(NAME bench_comparison
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/bench/test_compare.py)
-    set_tests_properties(bench_comparison PROPERTIES LABELS bench)
+    add_test(NAME bench_directories
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/bench/test_directories.py
+                $<TARGET_FILE:kanhe-bench> $<$<TARGET_EXISTS:kanhe_bo>:--bo>)
+    set_tests_properties(bench_comparison bench_directories PROPERTIES LABELS bench)
 endif()

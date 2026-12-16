@@ -2,16 +2,46 @@
 // Copyright 2026 Cirraya
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <format>
 #include <numeric>
 #include <print>
 #include <stdexcept>
 #include <sys/resource.h>
+#include <system_error>
+#include <utility>
 
 #include "bench.hpp"
 
 namespace kanhe::bench {
+
+RunDirectory::RunDirectory(std::filesystem::path parent, bool keep) : keep_(keep) {
+    if (parent.empty()) {
+        parent = std::filesystem::temp_directory_path();
+    } else {
+        std::filesystem::create_directories(parent);
+    }
+    auto pattern = (parent / "kanhe-bench-XXXXXX").string();
+    if (::mkdtemp(pattern.data()) == nullptr) {
+        throw std::system_error(errno, std::generic_category(), "creating benchmark directory");
+    }
+    path_ = std::move(pattern);
+    if (keep_) {
+        std::println(stderr, "Keeping benchmark files in {}", path_.string());
+    }
+}
+
+RunDirectory::~RunDirectory() {
+    if (!keep_) {
+        std::error_code error;
+        std::filesystem::remove_all(path_, error);
+        if (error) {
+            std::fprintf(stderr, "Could not remove benchmark directory %s\n", path_.c_str());
+        }
+    }
+}
 
 void Results::add_process_usage() {
     rusage usage{};
@@ -124,12 +154,16 @@ int main(int argc, char** argv) {
         "                             [--json]\n"
         "       kanhe-bench executor [--requests N] [--concurrency C]\n"
         "                               [--connector command|webhook] [--program PATH]\n"
-        "                               [--state DIR] [--kanhe PATH] [--in-process] [--json]\n"
-        "       kanhe-bench registrar [--instances N] [--calls K] [--json]\n"
+        "                               [--state DIR] [--dir DIR] [--keep] [--kanhe PATH]\n"
+        "                               [--in-process] [--json]\n"
+        "       kanhe-bench registrar [--instances N] [--calls K] [--dir DIR] [--keep] [--json]\n"
         "       kanhe-bench bo [--repeat R] [--examples DIR] [--json]\n"
         "       kanhe-bench search [--records N] [--repeat R] [--json]\n"
+        "--disk, --dir and --state select parents for fresh runs. --disk keeps its files.\n"
+        "--keep retains temporary runs. Retained paths go to standard error.\n"
         "Contracts are Bo builds (examples/lending, a bill, examples/multi-tier-split,\n"
-        "examples/idc-hosting): every scenario but ledger, http, and executor needs\n"
+        "examples/idc-hosting): every scenario but ledger, http (read, submit,\n"
+        "health), executor and search needs\n"
         "the Bo compiler (a GCC 16 build).\n";
     if (argc < 2) {
         std::print(stderr, "{}", usage);

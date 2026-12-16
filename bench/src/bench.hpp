@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -33,6 +34,22 @@ inline void must(Status status, const char* what) {
         throw std::runtime_error(std::string(what) + ": " + std::string(status.error().detail));
     }
 }
+
+/// Own exactly one fresh child of a selected volume. Never clean up the
+/// caller's directory, even if two runs use it at the same time.
+class RunDirectory {
+public:
+    explicit RunDirectory(std::filesystem::path parent = {}, bool keep = false);
+    RunDirectory(const RunDirectory&) = delete;
+    RunDirectory& operator=(const RunDirectory&) = delete;
+    ~RunDirectory();
+
+    [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
+
+private:
+    std::filesystem::path path_;
+    bool keep_;
+};
 
 /// Named results, printed as a table or as JSON.
 class Results {

@@ -22,7 +22,6 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -49,16 +48,6 @@ namespace {
 using json = nlohmann::json;
 using namespace std::chrono_literals;
 constexpr protocol::Timestamp hour = 3'600'000;
-
-std::filesystem::path scratch(const Options& options, const std::string& name) {
-    const std::filesystem::path dir =
-        options.text("dir", (std::filesystem::temp_directory_path() /
-                             std::format("kanhe-bench-{}-{}", name, ::getpid()))
-                                .string());
-    std::filesystem::remove_all(dir);
-    std::filesystem::create_directories(dir);
-    return dir;
-}
 
 class Serving {
 public:
@@ -121,14 +110,12 @@ public:
 
 int executor_bench(const Options& options) {
     const std::uint64_t n = options.number("requests", 200);
-    const std::filesystem::path dir = scratch(options, "executor");
+    const RunDirectory run(options.text("dir", ""), options.flag("keep"));
+    const auto& dir = run.path();
     const std::filesystem::path ledger_dir = dir / "ledger";
     // The executor's state: beside the ledger, or elsewhere (--state: another
     // volume, as when the executor runs on a machine of its own).
-    const std::filesystem::path state_dir =
-        options.text("state", (dir / "state").string()) + "/executor-bench-state";
-    std::filesystem::remove_all(state_dir);
-    std::filesystem::create_directories(state_dir);
+    const RunDirectory state(options.text("state", dir.string()), options.flag("keep"));
     const std::string type = options.text("connector", "command");
     if (type != "command" && type != "webhook") {
         throw std::runtime_error("--connector is command or webhook");
@@ -212,7 +199,7 @@ int executor_bench(const Options& options) {
     const bool in_process = options.flag("in-process") || !std::filesystem::exists(cli);
     o.server = serving->url();
     o.client.bearer_token = token;
-    o.state = state_dir;
+    o.state = state.path();
     o.channels = in_process ? node::executor::local_channels(type == "command"
                                                                  ? node::connector::make_command
                                                                  : node::connector::make_webhook)
@@ -315,10 +302,6 @@ int executor_bench(const Options& options) {
     hooks.reset();
     api.reset();
     results.print(options.flag("json"));
-    if (!options.flag("keep")) {
-        std::filesystem::remove_all(state_dir);
-        std::filesystem::remove_all(dir);
-    }
     return total.size() == n ? 0 : 1;
 }
 
@@ -328,7 +311,8 @@ int registrar_bench(const Options& options) {
     const std::uint64_t n = options.number("instances", 200);
     const std::uint64_t k = options.number("calls", 2);
     const std::uint64_t threads = std::max<std::uint64_t>(1, options.number("client-threads", 8));
-    const std::filesystem::path dir = scratch(options, "registrar");
+    const RunDirectory run(options.text("dir", ""), options.flag("keep"));
+    const auto& dir = run.path();
     Results results;
 
     // The home lends n things; the party (another organization's ledger)
@@ -509,9 +493,6 @@ int registrar_bench(const Options& options) {
     serving.reset();
     api.reset();
     results.print(options.flag("json"));
-    if (!options.flag("keep")) {
-        std::filesystem::remove_all(dir);
-    }
     return 0;
 }
 

@@ -2009,7 +2009,7 @@ std::vector<CommandSpec> chain_commands() {
                {"public-read", "",
                 "Serve read routes without a token (a public verification portal; the vault, "
                 "metrics, requests, and what is due still need one)"},
-               {"threads", "N", "I/O threads (default: one per core)"},
+               {"threads", "N", "I/O threads (default: one per available CPU)"},
                {"max-connections", "N", "Concurrent connections (default: 1024)"},
                {"max-connections-per-ip", "N",
                 "From one client address (default: no limit; behind a proxy, leave it)"},
@@ -3172,7 +3172,7 @@ std::vector<CommandSpec> chain_commands() {
                {"lease-ttl", "S",
                 "How long its lease outlives its last poll (5 to 300; default: 60)"},
                {"concurrency", "N",
-                "How many requests it works at once (1 to 256; default: the number of cores)"}}),
+                "How many requests it works at once (1 to 256, default one per available CPU)"}}),
          cmd_executor_run,
          "Polls the home's server (GET /v1/requests, long polls) for open requests of the kinds\n"
          "its connectors serve. The list is a hint: before acting, it fetches the instance's\n"

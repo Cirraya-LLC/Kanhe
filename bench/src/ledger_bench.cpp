@@ -4,7 +4,6 @@
 // The ledger in-process: signing, submitting, checkpointing, reopening
 // (full replay), exporting, and verifying evidence, at a chosen scale.
 
-#include <filesystem>
 #include <optional>
 #include <print>
 #include <stdexcept>
@@ -68,10 +67,11 @@ int ledger_bench(const Options& options) {
     ledger::ManualClock clock(1'791'244'800'000);
     ledger::SeededEntropy entropy(1);
     ledger::MemoryFileSystem memory;
+    std::optional<RunDirectory> storage;
     std::optional<ledger::PosixFileSystem> posix;
     if (!disk.empty()) {
-        std::filesystem::remove_all(disk);
-        posix.emplace(must(ledger::PosixFileSystem::open_directory(disk), "directory"));
+        storage.emplace(disk, true);
+        posix.emplace(must(ledger::PosixFileSystem::open_directory(storage->path()), "directory"));
     }
     ledger::FileSystem& fs =
         posix ? static_cast<ledger::FileSystem&>(*posix) : static_cast<ledger::FileSystem&>(memory);

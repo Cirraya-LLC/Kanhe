@@ -13,11 +13,11 @@
 #include <filesystem>
 #include <format>
 #include <memory>
+#include <optional>
 #include <print>
 #include <ranges>
 #include <stdexcept>
 #include <string>
-#include <unistd.h>
 #include <vector>
 
 #include <kanhe/core/protocol/contract_evidence.hpp>
@@ -144,8 +144,11 @@ void contracts_of(const std::string& name, const Options& options, Results& resu
     const std::string disk = options.text("disk", "");
     const Workload w = make_workload(name, options);
     const std::string p = name + " ";
-    Home home("contracts " + name,
-              disk.empty() ? std::filesystem::path() : std::filesystem::path(disk) / name);
+    std::optional<RunDirectory> storage;
+    if (!disk.empty()) {
+        storage.emplace(disk, true);
+    }
+    Home home("contracts " + name, storage ? storage->path() : std::filesystem::path());
     results.add(p + "bo build", w.build_ms, "ms");
     results.add(p + "code", static_cast<double>(w.deploy.code.size()), "bytes");
     const protocol::Id contract = home.submit(w.deploy).statement_id;
@@ -438,15 +441,15 @@ int keeper_bench(const Options& options) {
     const protocol::ContractDeployBody deploy = bo_deploy(hosting, &build_ms);
     const bool recording = options.flag("record");
     bool short_of_due = false;
-    const std::filesystem::path scratch =
-        options.text("dir", (std::filesystem::temp_directory_path() /
-                             std::format("kanhe-bench-keeper-{}", ::getpid()))
-                                .string());
     for (const auto part : std::views::split(options.text("instances", "1000,10000,100000"), ',')) {
         const std::uint64_t n = std::stoull(std::string(part.begin(), part.end()));
         // On disk when the server's keeper is to record (it opens the
         // directory), else in memory.
-        Home home("keeper", recording ? scratch / std::to_string(n) : std::filesystem::path());
+        std::optional<RunDirectory> storage;
+        if (recording) {
+            storage.emplace(options.text("dir", ""), options.flag("keep"));
+        }
+        Home home("keeper", storage ? storage->path() : std::filesystem::path());
         const protocol::Id contract = home.submit(deploy).statement_id;
         if (recording) {
             // A keeper device: contract calls on the contract, its time
@@ -511,13 +514,7 @@ int keeper_bench(const Options& options) {
                         r.ms > 0 ? static_cast<double>(r.calls) * 1000 / r.ms : 0, "calls/s");
             std::println(stderr, "{}server's keeper: log root {}", p, r.root);
             short_of_due = short_of_due || r.calls != due_now.rules + due_now.expiries;
-            if (!options.flag("keep")) {
-                std::filesystem::remove_all(home.directory());
-            }
         }
-    }
-    if (recording && !options.flag("keep")) {
-        std::filesystem::remove_all(scratch);
     }
     results.add("hosting bo build", build_ms, "ms");
     results.print(options.flag("json"));

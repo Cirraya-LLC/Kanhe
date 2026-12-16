@@ -163,8 +163,8 @@ finish order as evidence order.
   verifier checks every path to the checkpoint root. Several receipts can
   share one protected header and signature. It retains each distinct seal for
   verification after replay has identified the log key. The path cache and
-  duplicate proofs die before the report grows. Each receipt still contributes
-  to signature algorithm coverage.
+  duplicate proofs die before the report grows. When a policy sets a date to
+  stop trusting an algorithm, coverage still accounts for every receipt.
 - A report reads statements through views of the replayed history. The CLI
   streams the formatted JSON. The result itself still grows with the number of
   events and disclosed fields. Reduce worker counts when peak memory matters,
@@ -217,8 +217,29 @@ The evidence workload requires a build with the Bo compiler. It creates a
 small contract, a longer history and a four-level split. Every parallel or
 cached report must equal the serial one. The ledger scenario checks an open
 with full replay and an open from a snapshot. Both scenarios use disposable
-data in memory. **Never point `--disk` at an existing ledger or another
-directory you want to keep.** The disk benchmark removes its target first.
+data in memory.
+
+### Use a specific disk
+
+Choose a separate parent directory on the volume to measure. This version
+creates a fresh `kanhe-bench-XXXXXX` child for each run. Earlier versions
+could remove the supplied directory, so always use a disposable parent
+when comparing versions.
+
+| Option | Scenario | What remains after normal exit |
+| --- | --- | --- |
+| `--disk DIR` | `ledger`, `contracts` | One child per ledger or contract workload |
+| `--dir DIR` | `http`, `executor`, `registrar`, `keeper --record` | Only runs with `--keep` |
+| `--state DIR` | `executor` state on a separate volume | Only runs with `--keep` |
+
+Retained paths appear on standard error. The results stay on standard
+output. An interrupted run can leave files behind. Inspect the path and
+remove only the disposable child you created. Keep this data outside a
+live ledger and out of backups.
+
+By default the HTTP benchmark divides the available CPU budget between
+client and server, with at least one thread on each side. Set
+`--client-threads` and `--server-threads` explicitly when comparing hosts.
 
 ## Roll out and roll back
 
