@@ -93,6 +93,26 @@ run key generate --out root.key > /dev/null
 run key generate --out log.key > /dev/null
 run init --org "Console Org" --root-key root.key --log-key log.key > /dev/null
 
+# A failed startup announcement must not leave a running marker, for
+# either a first run or a console opened beside a ledger's API.
+if [ -c /dev/full ] && [ -w /dev/full ]; then
+    python3 - "$(dirname "$KANHE")/kanhe-console" "$WORK" "$KANHE_LEDGER" <<'PY'
+from pathlib import Path
+import subprocess
+import sys
+
+program, work, ledger = sys.argv[1:]
+with open("/dev/full", "wb") as output:
+    for directory in [Path(work) / "first-run", Path(ledger)]:
+        result = subprocess.run([program, "run", "--ledger", directory, "--no-browser",
+                                 "--listen", "127.0.0.1:0", "--json"],
+                                stdout=output, stderr=subprocess.PIPE, timeout=45)
+        assert result.returncode == 2, (result.returncode, result.stderr)
+        assert b"cannot write JSON" in result.stderr, result.stderr
+        assert not (directory / "console/pid").exists()
+PY
+fi
+
 # --- Options ---------------------------------------------------------------
 # The chain's server knows nothing of the console.
 expect_exit 1 serve --public-url https://ledger.example.com

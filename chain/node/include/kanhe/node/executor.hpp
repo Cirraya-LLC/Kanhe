@@ -46,7 +46,7 @@ namespace kanhe::node::executor {
 /// The most requests worked at once, and the most copies of a connector.
 inline constexpr std::size_t max_concurrency = 256;
 
-/// The default number of requests worked at once: the number of cores.
+/// The default is one concurrent request per available CPU, up to max_concurrency.
 [[nodiscard]] std::size_t default_concurrency() noexcept;
 
 /// A connector in an executor's config: which requests it serves (kinds,

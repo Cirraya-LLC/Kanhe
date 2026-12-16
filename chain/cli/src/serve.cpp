@@ -368,9 +368,9 @@ int serve(const Args& args, const ServeDefaults& defaults) {
     if (defaults.after_open) {
         defaults.after_open(*api);
     }
-    // After the API, so gone before it: however serve ends, the
-    // application's threads stop first (and, once serving, while the server
-    // they may still answer through is here: `now` below).
+    // The application may still owe answers. Stop its threads before
+    // destroying the server and the API, including on a failed startup.
+    std::optional<node::Server> listening;
     struct Closing {
         const std::function<void()>& close;
         bool closed = false;
@@ -423,7 +423,6 @@ int serve(const Args& args, const ServeDefaults& defaults) {
     const bool tls = server_options.tls_certificate.has_value();
 
     // With a fallback, the next ports are tried when this one is taken.
-    std::optional<node::Server> listening;
     for (unsigned tried = 0;; ++tried) {
         listening.emplace(*api, server_options);
         auto status = listening->listen();
@@ -444,62 +443,67 @@ int serve(const Args& args, const ServeDefaults& defaults) {
     const auto served_too =
         defaults.on_address ? std::optional(defaults.on_address(server.port())) : std::nullopt;
     const std::string role = api->is_replica() ? "replica" : "primary";
-    if (args.json()) {
-        Json started{{"url", url},
-                     {"port", server.port()},
-                     {"ledger_id", id_json(api->ledger().id())},
-                     {"role", role},
-                     {"read_only", options.read_only || api->is_replica()},
-                     {"log_key", !options.log_keys.empty()},
-                     {"checkpoint_interval", interval},
-                     {"timestamp_authority", options.timestamp_authority.empty()
-                                                 ? Json(nullptr)
-                                                 : Json(options.timestamp_authority)},
-                     {"keeper", options.keeper != nullptr},
-                     {"credentials",
-                      options.credentials ? Json(options.credentials->base()->did) : Json(nullptr)},
-                     {"network_witnesses",
-                      options.note_key ? Json(options.network_witnesses.size()) : Json(nullptr)},
-                     {"archives", archives ? node::archived_ledgers(dir).size() : 0},
-                     {"clock_offset_ms", ledger::SystemClock::offset()}};
-        if (served_too) {
-            started[served_too->first] = served_too->second;
+    const auto announce = [&] {
+        if (defaults.on_listening) {
+            defaults.on_listening(server.port());
         }
-        print_json(started);
-    } else {
-        std::println("serving ledger {} ({}) at {}", hex_id(api->ledger().id()), role, url);
-        if (served_too) {
-            std::println("{}: {}", served_too->first, served_too->second);
+        if (args.json()) {
+            Json started{
+                {"url", url},
+                {"port", server.port()},
+                {"ledger_id", id_json(api->ledger().id())},
+                {"role", role},
+                {"read_only", options.read_only || api->is_replica()},
+                {"log_key", !options.log_keys.empty()},
+                {"checkpoint_interval", interval},
+                {"timestamp_authority", options.timestamp_authority.empty()
+                                            ? Json(nullptr)
+                                            : Json(options.timestamp_authority)},
+                {"keeper", options.keeper != nullptr},
+                {"credentials",
+                 options.credentials ? Json(options.credentials->base()->did) : Json(nullptr)},
+                {"network_witnesses",
+                 options.note_key ? Json(options.network_witnesses.size()) : Json(nullptr)},
+                {"archives", archives ? node::archived_ledgers(dir).size() : 0},
+                {"clock_offset_ms", ledger::SystemClock::offset()}};
+            if (served_too) {
+                started[served_too->first] = served_too->second;
+            }
+            print_json(started);
+        } else {
+            std::println("serving ledger {} ({}) at {}", hex_id(api->ledger().id()), role, url);
+            if (served_too) {
+                std::println("{}: {}", served_too->first, served_too->second);
+            }
+            if (options.log_keys.empty()) {
+                std::println("no --log-key: receipts, evidence, and checkpoints are not served");
+            }
+            if (options.credentials) {
+                const auto issuer = options.credentials->base();
+                std::println("credentials: issuer {}, its DID document at {}", issuer->did,
+                             issuer->did_document_url);
+            }
+            if (const std::size_t kept = archives ? node::archived_ledgers(dir).size() : 0;
+                kept > 0) {
+                std::println("archives: {} ledgers kept, answered at /a/LEDGER_ID", kept);
+            }
+            if (options.keeper) {
+                std::println(
+                    "keeper: every {} s, expiring requests {} s after their deadline",
+                    options.keeper_interval.count(),
+                    std::chrono::duration_cast<std::chrono::seconds>(options.expiry_grace).count());
+            }
         }
-        if (options.log_keys.empty()) {
-            std::println("no --log-key: receipts, evidence, and checkpoints are not served");
+        if (const protocol::Timestamp offset = ledger::SystemClock::offset(); offset != 0) {
+            std::println(stderr,
+                         "warning: the ledger's clock runs {} s ahead of this computer's "
+                         "($KANHE_CLOCK_OFFSET): for demonstrations and tests only; what it "
+                         "records keeps the later times",
+                         offset / 1000);
         }
-        if (options.credentials) {
-            const auto issuer = options.credentials->base();
-            std::println("credentials: issuer {}, its DID document at {}", issuer->did,
-                         issuer->did_document_url);
-        }
-        if (const std::size_t kept = archives ? node::archived_ledgers(dir).size() : 0; kept > 0) {
-            std::println("archives: {} ledgers kept, answered at /a/LEDGER_ID", kept);
-        }
-        if (options.keeper) {
-            std::println(
-                "keeper: every {} s, expiring requests {} s after their deadline",
-                options.keeper_interval.count(),
-                std::chrono::duration_cast<std::chrono::seconds>(options.expiry_grace).count());
-        }
-    }
-    if (const protocol::Timestamp offset = ledger::SystemClock::offset(); offset != 0) {
-        std::println(stderr,
-                     "warning: the ledger's clock runs {} s ahead of this computer's "
-                     "($KANHE_CLOCK_OFFSET): for demonstrations and tests only; what it "
-                     "records keeps the later times",
-                     offset / 1000);
-    }
-    std::fflush(stdout);
-    if (defaults.on_listening) {
-        defaults.on_listening(server.port());
-    }
+        std::fflush(stdout);
+    };
+
     // Reached through a relay (relay use): the requests that wait there for
     // this ledger, answered with its own API.
     std::jthread relaying;
@@ -553,7 +557,7 @@ int serve(const Args& args, const ServeDefaults& defaults) {
     if (archives) {
         archiving = std::jthread([archives](const std::stop_token& stop) { archives->run(stop); });
     }
-    server.run();
+    server.run(announce);
     closing.now();
     return exit_ok;
 }

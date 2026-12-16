@@ -24,6 +24,7 @@
 #include <kanhe/core/protocol/log.hpp>
 #include <kanhe/core/protocol/state.hpp>
 #include <kanhe/core/protocol/statement.hpp>
+#include <kanhe/ledger/parallel.hpp>
 #include <kanhe/search/index.hpp>
 
 #include "sqlite.hpp"
@@ -744,7 +745,7 @@ Result<std::uint64_t> Index::Impl::step(std::uint64_t end) {
     };
     const std::uint64_t entries = end - indexed;
     const std::uint64_t threads =
-        entries < 4096 ? 1 : std::clamp<std::uint64_t>(std::thread::hardware_concurrency(), 1, 8);
+        entries < 4096 ? 1 : std::min<std::uint64_t>(ledger::available_cpus(), 8);
     std::vector<Part> parts(static_cast<std::size_t>(threads));
     {
         const std::uint64_t chunk = (entries + threads - 1) / threads;

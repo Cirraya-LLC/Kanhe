@@ -52,7 +52,7 @@ protected:
 };
 
 struct ServerOptions {
-    /// I/O threads; 0 uses one per hardware thread.
+    /// I/O threads. Zero uses one per available CPU.
     std::size_t threads = 0;
     /// An IP address; "0.0.0.0" or "::" for every interface.
     std::string host = "127.0.0.1";
@@ -103,7 +103,10 @@ public:
 
     /// Serves until SIGINT, SIGTERM, or stop(); then stops accepting, lets
     /// requests in progress finish (for up to request_timeout), and returns.
-    void run();
+    /// The optional callback runs once on the caller after all workers
+    /// have started, before accepting requests. If it throws, the worker
+    /// threads are joined and the exception reaches the caller.
+    void run(const std::function<void()>& ready = {});
 
     /// Asks run() to return; safe from any thread.
     void stop();

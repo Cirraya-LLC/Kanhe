@@ -24,6 +24,7 @@
 #include <kanhe/core/protocol/statement.hpp>
 #include <kanhe/crypto/openssl.hpp>
 #include <kanhe/ledger/environment.hpp>
+#include <kanhe/ledger/parallel.hpp>
 #include <kanhe/ledger/verify.hpp>
 #include <kanhe/node/client.hpp>
 #include <kanhe/node/executor.hpp>
@@ -856,7 +857,7 @@ open_connector(const ConnectorConfig& config, const ChannelFactory& channels,
 // ---- the runtime ------------------------------------------------------------
 
 std::size_t default_concurrency() noexcept {
-    return std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, max_concurrency);
+    return std::min<std::size_t>(ledger::available_cpus(), max_concurrency);
 }
 
 namespace {
@@ -2186,11 +2187,12 @@ std::expected<void, std::string> Runtime::run() {
            {"resumed", slots_.size()}});
 
     std::vector<std::thread> workers;
-    workers.reserve(concurrency_);
-    for (std::size_t i = 0; i < concurrency_; ++i) {
-        workers.emplace_back([this] { worker(); });
-    }
     try {
+        // A partial start needs the same shutdown and joins as a failed poll.
+        workers.reserve(concurrency_);
+        for (std::size_t i = 0; i < concurrency_; ++i) {
+            workers.emplace_back([this] { worker(); });
+        }
         dispatch(reconcile);
     } catch (const std::exception& error) {
         const std::lock_guard guard(mutex_);

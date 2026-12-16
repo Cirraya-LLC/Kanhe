@@ -19,6 +19,7 @@
 
 #include <openssl/ssl.h>
 
+#include <kanhe/ledger/parallel.hpp>
 #include <kanhe/node/server.hpp>
 
 namespace kanhe::node {
@@ -231,9 +232,8 @@ struct Server::Impl {
     Impl(Application& app_, ServerOptions options_)
         : app(app_), options(std::move(options_)), acceptor(control),
           signals(control, SIGINT, SIGTERM), ticker(control) {
-        const std::size_t threads = options.threads > 0
-                                        ? options.threads
-                                        : std::max(1U, std::thread::hardware_concurrency());
+        const std::size_t threads =
+            options.threads > 0 ? options.threads : ledger::available_cpus();
         for (std::size_t i = 0; i < threads; ++i) {
             workers.push_back(std::make_unique<asio::io_context>(1));
             guards.push_back(asio::make_work_guard(*workers.back()));
@@ -601,6 +601,10 @@ struct Server::Impl {
             timer.expires_after(std::chrono::milliseconds(50));
             co_await timer.async_wait(use_tuple);
         }
+        stop_loops();
+    }
+
+    void stop_loops() {
         guards.clear();
         for (const auto& worker : workers) {
             worker->stop();
@@ -665,7 +669,7 @@ std::uint16_t Server::port() const {
     return impl_->bound_port;
 }
 
-void Server::run() {
+void Server::run(const std::function<void()>& ready) {
     Impl& s = *impl_;
     asio::co_spawn(s.control, s.accept_loop(), asio::detached);
     asio::co_spawn(s.control, s.tick_loop(), asio::detached);
@@ -674,12 +678,23 @@ void Server::run() {
             s.begin_stop();
         }
     });
+    std::exception_ptr failure;
     std::vector<std::thread> pool;
-    pool.reserve(s.workers.size());
-    for (const auto& worker : s.workers) {
-        pool.emplace_back([&w = *worker] { w.run(); });
+    try {
+        pool.reserve(s.workers.size());
+        for (const auto& worker : s.workers) {
+            pool.emplace_back([&w = *worker] { w.run(); });
+        }
+        if (ready) {
+            ready();
+        }
+        s.control.run();
+    } catch (...) {
+        // A thread limit can interrupt startup before control runs the
+        // normal drain. Release the work guards before joining any worker.
+        failure = std::current_exception();
+        s.stop_loops();
     }
-    s.control.run();
     for (std::thread& t : pool) {
         t.join();
     }
@@ -687,6 +702,9 @@ void Server::run() {
     // they would be posted to still exist.
     s.app.stop();
     s.flush_log();
+    if (failure) {
+        std::rethrow_exception(failure);
+    }
 }
 
 void Server::stop() {

@@ -16,6 +16,7 @@
 #include <netinet/in.h>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <sys/socket.h>
 #include <thread>
@@ -584,6 +585,27 @@ public:
 private:
     int fd_;
 };
+
+TEST_CASE("a failed startup notification still stops the application once", "[node][server]") {
+    struct Application final : node::Application {
+        int stops = 0;
+        void handle(node::http::Request, std::string, Respond respond) override { respond({}); }
+        void stop() override { ++stops; }
+    } app;
+    node::ServerOptions options;
+    options.threads = 3;
+    options.port = 0;
+    node::Server server(app, options);
+    REQUIRE(server.listen());
+    int announced = 0;
+    const auto announce = [&] {
+        ++announced;
+        throw std::runtime_error("cannot publish the address");
+    };
+    CHECK_THROWS_AS(server.run(announce), std::runtime_error);
+    CHECK(announced == 1);
+    CHECK(app.stops == 1);
+}
 
 TEST_CASE("the server closes stalled and idle connections, never busy ones", "[node][server]") {
     Primary p;

@@ -659,10 +659,12 @@ struct Ledger::Impl {
     void pre_verify(std::span<const protocol::SignedStatement* const> statements,
                     std::span<std::optional<protocol::SignatureCheck>> checks) const {
         std::map<protocol::IdKey, crypto::PublicKey> introduced;
+        std::size_t signatures = 0;
         for (const protocol::SignedStatement* s : statements) {
             if (s == nullptr) {
                 continue;
             }
+            ++signatures;
             const crypto::PublicKey* key = nullptr;
             if (const auto* b = std::get_if<protocol::ActorRegisterBody>(&s->statement.body)) {
                 key = &b->key;
@@ -676,7 +678,7 @@ struct Ledger::Impl {
                 }
             }
         }
-        parallel_for(statements.size(), [&](std::size_t begin, std::size_t end) {
+        const auto verify_range = [&](std::size_t begin, std::size_t end) {
             for (std::size_t i = begin; i < end; ++i) {
                 const protocol::SignedStatement* s = statements[i];
                 if (s == nullptr) {
@@ -694,7 +696,16 @@ struct Ledger::Impl {
                         *key, protocol::verify_statement(*provider, *s, *key)};
                 }
             }
-        });
+        };
+        // State commitments have no statement signature to check here.
+        if (signatures == 1) {
+            verify_range(0, statements.size());
+        } else if (signatures > 1) {
+            // Budget roughly one thread per signature, without building a
+            // second index for batches containing many empty slots.
+            const auto slots_per_signature = statements.size() / signatures;
+            parallel_for(statements.size(), verify_range, 1 + slots_per_signature);
+        }
     }
 
     /// Decodes log entries and pre-verifies their signatures, in parallel.

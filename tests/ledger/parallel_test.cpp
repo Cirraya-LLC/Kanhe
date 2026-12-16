@@ -9,9 +9,11 @@
 // and the log opened again, and replayed by core alone, gives the same.
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -31,6 +33,7 @@
 #include <kanhe/core/protocol/state.hpp>
 #include <kanhe/ledger/parallel.hpp>
 
+#include "cpu_limits.hpp"
 #include "support/ledger_world.hpp"
 #include "support/vectors.hpp"
 
@@ -549,6 +552,27 @@ TEST_CASE("ledger: pipelined groups give what one at a time gives, each answered
     CHECK(seen.load() > 0);
 }
 
+TEST_CASE("ledger: sparse signature batches retain their original slots", "[ledger][parallel]") {
+    World w;
+    const auto c = build_cast(w);
+    const auto before = w.ledger().size();
+    const auto valid = w.sign(c.agent, agent_record(w, c, document_type));
+    auto forged = w.sign(c.agent, agent_record(w, c, document_type));
+    forged.back() ^= 1;
+
+    const Bytes malformed{0xff};
+    std::vector<ByteView> batch(65, malformed);
+    batch[3] = forged;
+    batch[63] = valid;
+    const auto results = w.ledger().submit_batch(batch);
+    REQUIRE(results.size() == batch.size());
+    REQUIRE_FALSE(results[3]);
+    CHECK(results[3].error().code == kanhe::Errc::verification_failed);
+    REQUIRE(results[63]);
+    CHECK(results[63]->index == before);
+    CHECK(w.ledger().size() == before + 1);
+}
+
 TEST_CASE("parallel_for: a range that throws is thrown once every range has ended",
           "[ledger][parallel]") {
     constexpr std::size_t count = 100'000;
@@ -559,18 +583,151 @@ TEST_CASE("parallel_for: a range that throws is thrown once every range has ende
         CHECK_THROWS_AS(kanhe::ledger::parallel_for(
                             count,
                             [&](std::size_t begin, std::size_t end) {
-                                if (begin >= count / 2) {
+                                if (end > count / 2) {
                                     throw std::runtime_error("from the second half");
                                 }
                                 ran += end - begin;
                             },
                             2),
                         std::runtime_error);
-        CHECK(ran.load() <= count / 2 + count / 8);
+        CHECK(ran.load() <= count / 2);
     }
     // The pool goes on.
     std::atomic<std::size_t> sum{0};
     kanhe::ledger::parallel_for(
         count, [&](std::size_t begin, std::size_t end) { sum += end - begin; }, 2);
     CHECK(sum.load() == count);
+}
+
+TEST_CASE("parallel_for: nested ranges stay on their caller, including a serial outer call",
+          "[ledger][parallel]") {
+    std::atomic<bool> stayed{true};
+    const auto outer = [&](std::size_t, std::size_t) {
+        const auto caller = std::this_thread::get_id();
+        std::atomic<unsigned> calls{0};
+        kanhe::ledger::parallel_for(48, [&](std::size_t begin, std::size_t end) {
+            if (begin != 0 || end != 48 || std::this_thread::get_id() != caller) {
+                stayed = false;
+            }
+            ++calls;
+        });
+        if (calls != 1) {
+            stayed = false;
+        }
+    };
+    kanhe::ledger::parallel_for(1, outer);
+    kanhe::ledger::parallel_for(256, outer);
+    CHECK(stayed);
+}
+
+TEST_CASE("parallel_for: automatic CPU budgets respect available resources", "[ledger][parallel]") {
+    using kanhe::ledger::detail::affinity_limit;
+    using kanhe::ledger::detail::quota_limit;
+    CHECK(kanhe::ledger::available_cpus() >= 1);
+    CHECK(affinity_limit(0, 0) == 1);
+    CHECK(affinity_limit(0, 4) == 4);
+    CHECK(affinity_limit(64, 0) == 64);
+    CHECK(affinity_limit(64, 2) == 2);
+    CHECK(affinity_limit(8, 16) == 8);
+    CHECK(quota_limit(64, "200000 100000") == 2);
+    CHECK(quota_limit(64, "200001 100000") == 3);
+    CHECK(quota_limit(64, "1 100000") == 1);
+    CHECK(quota_limit(2, "600000 100000") == 2);
+    CHECK(quota_limit(8, "18446744073709551615 2") == 8);
+    for (const auto* line : {"", "max 100000", "-1 100000", "1 0", "0 1", "10 -5", "wat 2", "1 1x",
+                             "1 1 2", "1 ", "18446744073709551616 1"}) {
+        CHECK(quota_limit(8, line) == 8);
+    }
+}
+
+#if defined(__linux__) && defined(CPU_ALLOC) && defined(CPU_COUNT_S)
+TEST_CASE("parallel_for: affinity masks grow only when too small", "[ledger][parallel]") {
+    using kanhe::ledger::detail::affinity_count;
+    unsigned calls = 0;
+    const auto sparse = [&](int, std::size_t bytes, cpu_set_t* mask) {
+        ++calls;
+        if (bytes < 4 * sizeof(cpu_set_t)) {
+            errno = EINVAL;
+            return -1;
+        }
+        CPU_ZERO_S(bytes, mask);
+        CPU_SET_S(1, bytes, mask);
+        CPU_SET_S(3 * CPU_SETSIZE, bytes, mask);
+        return 0;
+    };
+    CHECK(affinity_count(sparse) == 2);
+    CHECK(calls == 3);
+
+    calls = 0;
+    const auto denied = [&](int, std::size_t, cpu_set_t*) {
+        ++calls;
+        errno = EPERM;
+        return -1;
+    };
+    CHECK(affinity_count(denied) == 0);
+    CHECK(calls == 1);
+}
+#endif
+
+TEST_CASE("parallel_for: the last range can end at the largest size", "[ledger][parallel]") {
+    constexpr auto count = std::numeric_limits<std::size_t>::max();
+    std::mutex mutex;
+    std::vector<std::pair<std::size_t, std::size_t>> ranges;
+    kanhe::ledger::parallel_for(count, [&](std::size_t begin, std::size_t end) {
+        const std::lock_guard lock(mutex);
+        ranges.emplace_back(begin, end);
+    });
+    std::ranges::sort(ranges);
+    std::size_t next = 0;
+    for (const auto& [begin, end] : ranges) {
+        REQUIRE(begin == next);
+        REQUIRE(end > begin);
+        next = end;
+    }
+    CHECK(next == count);
+}
+
+TEST_CASE("parallel_for: simultaneous callers release their own work before returning",
+          "[ledger][parallel][concurrency]") {
+    std::atomic<bool> passed{true};
+    std::vector<std::jthread> callers;
+    for (std::size_t i = 0; i < 6; ++i) {
+        callers.emplace_back([&, i] {
+            for (std::size_t turn = 0; turn < 80; ++turn) {
+                // Vary job sizes and interleave exceptions with normal runs.
+                // A helper must never touch this turn's slots once it ends.
+                std::array<std::atomic<unsigned>, 127> seen{};
+                const auto count = (i + turn * 17) % seen.size() + 1;
+                const bool fail = (turn + i) % 7 == 0;
+                try {
+                    kanhe::ledger::parallel_for(
+                        count,
+                        [&](std::size_t begin, std::size_t end) {
+                            if (begin == 0 && fail) {
+                                throw std::runtime_error("cancel");
+                            }
+                            std::this_thread::yield();
+                            for (auto j = begin; j < end; ++j) {
+                                ++seen.at(j);
+                            }
+                        },
+                        2);
+                    if (fail) {
+                        passed = false;
+                    }
+                    for (std::size_t j = 0; j < count; ++j) {
+                        if (seen[j] != 1) {
+                            passed = false;
+                        }
+                    }
+                } catch (const std::runtime_error&) {
+                    if (!fail) {
+                        passed = false;
+                    }
+                }
+            }
+        });
+    }
+    callers.clear(); // Join before reading the result.
+    CHECK(passed);
 }

@@ -440,6 +440,31 @@ std::optional<std::string> state_line(const std::filesystem::path& file) {
     return line;
 }
 
+/// Publish only after worker startup. Remove the marker on normal exit
+/// and when a later startup step, such as writing the response, fails.
+class ConsolePid {
+public:
+    explicit ConsolePid(const std::filesystem::path& state) : file_(state / "pid") {}
+    ConsolePid(const ConsolePid&) = delete;
+    ConsolePid& operator=(const ConsolePid&) = delete;
+
+    void publish() {
+        client::write_file(file_, as_bytes(std::to_string(::getpid()) + "\n"), true);
+        published_ = true;
+    }
+
+    ~ConsolePid() {
+        if (published_) {
+            std::error_code ignored;
+            std::filesystem::remove(file_, ignored);
+        }
+    }
+
+private:
+    std::filesystem::path file_;
+    bool published_ = false;
+};
+
 /// The running console's process, if its pid file names a live one.
 std::optional<pid_t> running_console(const std::filesystem::path& state) {
     const auto line = state_line(state / "pid");
@@ -514,7 +539,7 @@ void serve_credentials(node::ApiOptions& options, const console::KeyStore& keys,
 /// run has made the ledger or the console is unlocked (DeferredApi).
 int run_person_console(const Args& args, const std::filesystem::path& dir,
                        const std::filesystem::path& state, std::uint16_t port, bool first_run,
-                       console::KeyStore& keys) {
+                       console::KeyStore& keys, ConsolePid& running) {
     if (const auto file = args.get("unlock-file")) {
         if (!keys.unlock({console::SlotKind::passphrase, {}}, unlock_secret(*file))) {
             throw UsageError{"--unlock-file does not unlock the console's keys"};
@@ -597,8 +622,9 @@ int run_person_console(const Args& args, const std::filesystem::path& dir,
     }
     // The parties' registrars, asked for calls waiting on this ledger.
     web->start_polling();
-    // After `deferred`, which holds the API, so gone before it: the
-    // console's threads stop first, however this ends.
+    // A delivery may still owe an answer. Stop the console threads
+    // before destroying the server and the API, even on a failed start.
+    std::optional<node::Server> listening;
     struct StopThreads {
         console::Console& web;
         ~StopThreads() { web.stop_threads(); }
@@ -628,7 +654,6 @@ int run_person_console(const Args& args, const std::filesystem::path& dir,
     server_options.limits.max_body = node::max_record_file + 64 * 1024;
     server_options.access_log = args.has("quiet") ? nullptr : &std::cerr;
     keep_keys_out_of_dumps();
-    std::optional<node::Server> listening;
     for (unsigned tried = 0;; ++tried) {
         listening.emplace(*deferred, server_options);
         auto status = listening->listen();
@@ -651,59 +676,58 @@ int run_person_console(const Args& args, const std::filesystem::path& dir,
     }
     const std::string url = public_origin ? public_origin->text() + "/console/"
                                           : std::format("http://localhost:{}/console/", got);
-    std::filesystem::create_directories(state);
-    client::write_file(state / "port", as_bytes(std::to_string(got) + "\n"), true);
-    client::write_file(state / "url", as_bytes(url + "\n"), true);
+    server.run([&] {
+        std::filesystem::create_directories(state);
+        client::write_file(state / "port", as_bytes(std::to_string(got) + "\n"), true);
+        client::write_file(state / "url", as_bytes(url + "\n"), true);
 
-    // The first run: a setup link for whoever sets it up, in a private file
-    // and a page that opens it, never on the command line or in a log.
-    std::optional<std::filesystem::path> opener;
-    if (first_run) {
-        auto [code, invitation] =
-            console::make_invitation(shared_provider(), entropy, "", console::Role::owner,
-                                     clock.now(), console::setup_link_lifetime);
-        change_people(state, [&](console::People& people) {
-            std::erase_if(people.invitations,
-                          [](const console::Invitation& i) { return i.user.empty(); });
-            people.invitations.push_back(invitation);
-        });
-        const std::string link = url + "#/enroll/" + code;
-        client::write_file(state / "setup-link", as_bytes(link + "\n"), true);
-        const std::string page =
-            "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" "
-            "content=\"0; url=" +
-            link + "\"><title>Kanhe</title>\n";
-        client::write_file(state / "setup.html", as_bytes(page), true);
-        opener = state / "setup.html";
-    }
-    // Running, as `console status` says, once everything above is written.
-    client::write_file(state / "pid", as_bytes(std::to_string(::getpid()) + "\n"), true);
-    const bool no_browser = args.has("no-browser") || std::getenv("KANHE_NO_BROWSER") != nullptr;
-    if (args.json()) {
-        print_json(
-            {{"url", url},
-             {"port", got},
-             {"setup", first_run},
-             {"setup_page", opener ? Json(opener->string()) : Json()},
-             {"keys", keys.initialized() ? (keys.unlocked() ? "unlocked" : "locked") : "none"}});
-    } else if (first_run) {
-        std::println("console: {} (setting up: {})", url,
-                     !no_browser && open_in_browser(opener->string())
-                         ? "your browser opened the setup page"
-                         : "open " + opener->string() + " in your browser, within an hour");
-    } else {
-        std::println("console: {}{}", url,
-                     keys.unlocked() ? "" : " (locked: sign in with your passkey to unlock it)");
-    }
-    if (first_run && args.json() && !no_browser) {
-        open_in_browser(opener->string());
-    }
-    std::fflush(stdout);
-    server.run();
-    // While the server is here: a delivery ending now answers through it.
-    web->stop_threads();
-    std::error_code ignored;
-    std::filesystem::remove(state / "pid", ignored);
+        // The first run: a setup link for whoever sets it up, in a private file
+        // and a page that opens it, never on the command line or in a log.
+        std::optional<std::filesystem::path> opener;
+        if (first_run) {
+            auto [code, invitation] =
+                console::make_invitation(shared_provider(), entropy, "", console::Role::owner,
+                                         clock.now(), console::setup_link_lifetime);
+            change_people(state, [&](console::People& people) {
+                std::erase_if(people.invitations,
+                              [](const console::Invitation& i) { return i.user.empty(); });
+                people.invitations.push_back(invitation);
+            });
+            const std::string link = url + "#/enroll/" + code;
+            client::write_file(state / "setup-link", as_bytes(link + "\n"), true);
+            const std::string page =
+                "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" "
+                "content=\"0; url=" +
+                link + "\"><title>Kanhe</title>\n";
+            client::write_file(state / "setup.html", as_bytes(page), true);
+            opener = state / "setup.html";
+        }
+        // Running, as `console status` says, once everything above is written.
+        running.publish();
+        const bool no_browser =
+            args.has("no-browser") || std::getenv("KANHE_NO_BROWSER") != nullptr;
+        if (args.json()) {
+            print_json({{"url", url},
+                        {"port", got},
+                        {"setup", first_run},
+                        {"setup_page", opener ? Json(opener->string()) : Json()},
+                        {"keys",
+                         keys.initialized() ? (keys.unlocked() ? "unlocked" : "locked") : "none"}});
+        } else if (first_run) {
+            std::println("console: {} (setting up: {})", url,
+                         !no_browser && open_in_browser(opener->string())
+                             ? "your browser opened the setup page"
+                             : "open " + opener->string() + " in your browser, within an hour");
+        } else {
+            std::println("console: {}{}", url,
+                         keys.unlocked() ? ""
+                                         : " (locked: sign in with your passkey to unlock it)");
+        }
+        if (first_run && args.json() && !no_browser) {
+            open_in_browser(opener->string());
+        }
+        std::fflush(stdout);
+    });
     return exit_ok;
 }
 
@@ -859,9 +883,10 @@ int cmd_console_run(const Args& args) {
     const bool sealed_log =
         keys.initialized() &&
         std::ranges::any_of(keys.keys(), [](const auto& k) { return k.name == "log"; });
+    ConsolePid running(state);
     if (first_run || sealed_log) {
         return run_person_console(args, dir, state, static_cast<std::uint16_t>(port), first_run,
-                                  keys);
+                                  keys, running);
     }
     // A ledger whose keys are files (as the README's quick start makes it):
     // the ledger's API, with the console beside it.
@@ -870,15 +895,12 @@ int cmd_console_run(const Args& args) {
     // The next free port if this one is taken, unless one was asked for.
     defaults.port_fallback = args.has("port") ? 1 : 20;
     serve_console_too(args, dir, defaults);
-    defaults.on_listening = [state](std::uint16_t got) {
+    defaults.on_listening = [&state, &running](std::uint16_t got) {
         std::filesystem::create_directories(state);
         client::write_file(state / "port", as_bytes(std::to_string(got) + "\n"), true);
-        client::write_file(state / "pid", as_bytes(std::to_string(::getpid()) + "\n"), true);
+        running.publish();
     };
-    const int code = serve(args, defaults);
-    std::error_code ignored;
-    std::filesystem::remove(state / "pid", ignored);
-    return code;
+    return serve(args, defaults);
 }
 
 int cmd_console_status(const Args& args) {

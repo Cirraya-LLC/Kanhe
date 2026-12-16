@@ -26,6 +26,7 @@ struct ServeDefaults {
     std::optional<std::string> listen;
     /// How many ports to try, from the one asked for (0 or 1: only it).
     unsigned port_fallback = 0;
+    /// Called after all I/O workers start, immediately before reporting readiness.
     std::function<void(std::uint16_t port)> on_listening;
     /// The application adds its parts to the API's options before it opens
     /// (the console, extensions), and wires itself to it once it is open.
