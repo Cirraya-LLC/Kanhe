@@ -786,7 +786,7 @@ void serve_console_too(const Args& args, const std::filesystem::path& dir,
     };
     defaults.after_open = [parts](node::LedgerApi& api) {
         console::Console& web = *parts->web;
-        web.set_ledger(&api.ledger());
+        web.set_ledger(&api.ledger(), [api = &api] { return api->runtime_status(); });
         web.set_search(parts->served->index());
         web.set_evidence([api = &api](const protocol::Id& record, auto done) {
             api->record_evidence(record, std::move(done));

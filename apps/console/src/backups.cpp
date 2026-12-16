@@ -581,7 +581,10 @@ void Console::maybe_back_up() const {
 }
 
 nlohmann::json Console::backup_view() const {
-    const BackupStatus status = load_backup_status(services_.directory);
+    return backup_view(load_backup_status(services_.directory));
+}
+
+nlohmann::json Console::backup_view(const BackupStatus& status) const {
     bool folder = false;
     try {
         folder = load_settings(services_.directory).backup_folder.has_value();

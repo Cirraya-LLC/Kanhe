@@ -600,7 +600,8 @@ http::Response Console::route(const http::Request& request) const {
         return ready() ? search_route(request)
                        : error(503, "unavailable", "this console keeps no users or sessions");
     }
-    if (request.path == "/console/api/home" || request.path == "/console/api/things") {
+    if (request.path == "/console/api/home" || request.path == "/console/api/things" ||
+        request.path == "/console/api/node") {
         if (request.method != "GET") {
             http::Response refused = error(405, "unsupported", "method not allowed");
             refused.headers.emplace_back("Allow", "GET");
@@ -613,7 +614,8 @@ http::Response Console::route(const http::Request& request) const {
         if (auto* refused = std::get_if<http::Response>(&who)) {
             return std::move(*refused);
         }
-        return home_route(std::get<Signed>(who));
+        return request.path == "/console/api/node" ? node_route(std::get<Signed>(who))
+                                                   : home_route(std::get<Signed>(who));
     }
     using Route = http::Response (Console::*)(const http::Request&) const;
     static constexpr std::array<std::pair<std::string_view, Route>, 12> posts{{

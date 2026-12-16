@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <exception>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -15,6 +16,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <kanhe/client/errors.hpp>
+#include <kanhe/client/readiness.hpp>
 #include <kanhe/client/views.hpp>
 #include <kanhe/console/console.hpp>
 #include <kanhe/core/protocol/state.hpp>
@@ -50,6 +53,61 @@ http::Response no_ledger(const KeyStore* keys) {
 }
 
 } // namespace
+
+http::Response Console::node_route(const Signed& who) const {
+    const ledger::Ledger* served = nullptr;
+    RuntimeStatus runtime;
+    {
+        const std::lock_guard lock(api_mutex_);
+        served = ledger_;
+        runtime = runtime_;
+    }
+    if (served == nullptr) {
+        return no_ledger(services_.keys);
+    }
+    using Json = nlohmann::json;
+    Json out{{"node", runtime ? runtime() : Json(nullptr)},
+             {"ledger_id", client::id_json(served->id())},
+             {"entries", served->size()},
+             {"observed_at", services_.clock->now()},
+             {"backup", nullptr},
+             {"last_restore_drill", nullptr},
+             {"build_provenance", "not-checked"}};
+    // Even when history no longer validates, the operator needs to see
+    // what happened. Do not summarize an unusable ledger as trusted.
+    if (out["node"].is_object() && !out["node"]["available"].get<bool>()) {
+        return json(200, out);
+    }
+    const bool manages = may_hold_keys(who.role);
+    const auto dir = services_.directory.parent_path();
+    served->read_state(
+        [&](const protocol::LedgerState& state) { out["organization"] = state.organization(); });
+    out["manages"] = manages;
+    out["trust"] = client::trust_coverage(*served, manages ? std::optional(dir) : std::nullopt);
+    out["long_term"] = long_term_status();
+    out["readiness"] = manages ? client::post_quantum_readiness(*served, dir) : Json(nullptr);
+    // Show the outcome of the last backup without names, paths or diagnostics.
+    // A recorded success alone cannot attest to the file on disk today.
+    try {
+        const BackupStatus status = load_backup_status(services_.directory);
+        const auto backup = backup_view(status);
+        out["backup"] = {{"folder", backup.at("folder")},
+                         {"at", backup.at("at")},
+                         {"size", backup.at("size")},
+                         {"overdue", backup.at("overdue")},
+                         {"problem", !backup.at("problem").is_null()}};
+        if (const auto& d = status.drill;
+            d && d->ledger_id == out["ledger_id"].get_ref<const std::string&>()) {
+            out["last_restore_drill"] = {
+                {"at", d->at}, {"created", d->created}, {"entries", d->entries}};
+        }
+    } catch (const client::ActionError&) {
+        // No access to the backup status.
+    } catch (const std::exception&) {
+        // A damaged status file must not hide the node's validation report.
+    }
+    return json(200, out);
+}
 
 http::Response Console::home_route(const Signed& who) const {
     const ledger::Ledger* const served = ledger();

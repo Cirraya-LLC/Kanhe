@@ -666,6 +666,48 @@ TEST_CASE("the console's home and things views read the node's ledger", "[consol
     CHECK(w.web.handle(request("GET", "/console/api/home", "localhost:7470")).status == 401);
 }
 
+TEST_CASE("node status separates unavailable and restricted data", "[console][views]") {
+    using Json = nlohmann::json;
+    ConsoleWorld w;
+    kanhe::test::World ledger;
+    const auto viewer = w.session_for("Vera", console::Role::viewer);
+    const auto admin = w.session_for("Lee", console::Role::admin);
+    const std::string path = "/console/api/node";
+    CHECK(w.web.handle(request("GET", path, "localhost:7470")).status == 401);
+    CHECK(w.post_as(path, Json::object(), admin).status == 405);
+    CHECK(w.get(path, viewer).status == 503);
+    w.web.set_ledger(&ledger.ledger());
+    const auto limited = Json::parse(body(w.get(path, viewer)));
+    CHECK(limited.at("node").is_null());
+    CHECK(limited.at("readiness").is_null());
+    CHECK(limited.at("trust").at("peers").is_null());
+    CHECK(limited.at("trust").at("cosignatures") == 0);
+    CHECK(limited.at("trust").at("checkpoint").is_null());
+    CHECK(limited.at("last_restore_drill").is_null());
+    CHECK(limited.at("build_provenance") == "not-checked");
+    console::BackupStatus status{w.clock.now(), "secret/file", 1, w.clock.now(), "path"};
+    status.drill = console::RestoreDrill{"other", 501, 401, 3};
+    console::save_backup_status(w.state, status);
+    CHECK(Json::parse(body(w.get(path, admin))).at("last_restore_drill").is_null());
+    status.drill->ledger_id = limited.at("ledger_id").get<std::string>();
+    console::save_backup_status(w.state, status);
+    const auto full = Json::parse(body(w.get(path, admin)));
+    CHECK(full.at("readiness").is_object());
+    CHECK(full.at("trust").at("peers").at("count") == 0);
+    CHECK(full.at("trust").at("public_witnesses") == 0);
+    CHECK(full.at("trust").at("trust_nodes") == 0);
+    CHECK(full.at("backup").at("problem") == true);
+    CHECK_FALSE(full.at("backup").contains("file"));
+    CHECK(full.at("last_restore_drill") == Json{{"at", 501}, {"created", 401}, {"entries", 3}});
+    w.web.set_ledger(&ledger.ledger(), [] {
+        return Json{{"available", false}, {"validation", {{"state", "failed"}}}};
+    });
+    const auto failed = Json::parse(body(w.get(path, admin)));
+    CHECK(failed.at("node").at("validation").at("state") == "failed");
+    CHECK_FALSE(failed.contains("trust"));
+    CHECK_FALSE(failed.contains("readiness"));
+}
+
 TEST_CASE("a document's page and the list show its versions", "[console][views]") {
     kanhe::test::World ledger;
     const kanhe::Bytes root(32, 7);

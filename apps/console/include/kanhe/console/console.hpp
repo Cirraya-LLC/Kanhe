@@ -312,9 +312,11 @@ public:
 
     /// The ledger the node serves, which the console's views read (under its
     /// readers' lock). Until it is set, they answer 503.
-    void set_ledger(const ledger::Ledger* ledger) {
+    using RuntimeStatus = std::function<nlohmann::json()>;
+    void set_ledger(const ledger::Ledger* ledger, RuntimeStatus runtime = {}) {
         const std::lock_guard lock(api_mutex_);
         ledger_ = ledger;
+        runtime_ = std::move(runtime);
     }
     /// The search index served beside the node's ledger (search::Served),
     /// for searches and reports: none answers them 503.
@@ -503,6 +505,7 @@ private:
     authenticate(const http::Request& request) const;
     [[nodiscard]] http::Response session_route(const http::Request& request) const;
     [[nodiscard]] http::Response home_route(const Signed& who) const;
+    [[nodiscard]] http::Response node_route(const Signed& who) const;
     [[nodiscard]] http::Response things_route(const http::Request& request) const;
     /// GET /console/api/search/records|instances and
     /// /console/api/reports/records|instances: the node API's query
@@ -675,6 +678,7 @@ private:
     BackupStatus back_up_now(const std::string& by) const;
     void maybe_back_up() const;
     [[nodiscard]] nlohmann::json backup_view() const;
+    [[nodiscard]] nlohmann::json backup_view(const BackupStatus& status) const;
     [[nodiscard]] http::Response backup_route(const http::Request& request) const;
     /// Automation (automation.cpp): machines, requests, and what is due
     /// (GET /console/api/automation); a machine's key handed out once with
@@ -1046,6 +1050,7 @@ private:
 
     mutable std::mutex api_mutex_;
     const ledger::Ledger* ledger_ = nullptr;
+    RuntimeStatus runtime_;
     search::Index* search_ = nullptr;
     Submit submit_;
     NodeApi node_api_;
