@@ -337,6 +337,7 @@ int evidence_bench(const Options& options) {
     add(results, "long history: ", verify_instance(home, long_one, repeat), history + 1);
     add(results, std::format("part at depth {}: ", depth), verify_instance(home, part, repeat),
         depth + 1);
+    results.add_process_usage();
     results.print(options.flag("json"));
     return 0;
 }

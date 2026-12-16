@@ -31,7 +31,7 @@ case "$ARCH" in
 esac
 
 cmake -S "$ROOT" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++ \
-    -DKANHE_BUILD_TESTS=OFF -DKANHE_BO=ON \
+    -DKANHE_BUILD_TESTS=OFF -DKANHE_BO=ON -DKANHE_CPU=portable \
     -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" \
     ${WASM_DIR:+-DKANHE_CONSOLE_WASM_DIR="$WASM_DIR"} > /dev/null
 CHAIN=(kanhe kanhe-index)

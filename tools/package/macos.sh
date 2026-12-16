@@ -27,7 +27,7 @@ ARCH="$(uname -m)"
 OPENSSL="$(brew --prefix openssl@3)"
 
 cmake -S "$ROOT" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-16 \
-    -DKANHE_BUILD_TESTS=OFF -DKANHE_BO=ON \
+    -DKANHE_BUILD_TESTS=OFF -DKANHE_BO=ON -DKANHE_CPU=portable \
     -DOPENSSL_ROOT_DIR="$OPENSSL" -DOPENSSL_USE_STATIC_LIBS=TRUE \
     -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc -liconv" \
     ${WASM_DIR:+-DKANHE_CONSOLE_WASM_DIR="$WASM_DIR"} > /dev/null

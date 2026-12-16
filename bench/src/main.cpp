@@ -7,10 +7,28 @@
 #include <numeric>
 #include <print>
 #include <stdexcept>
+#include <sys/resource.h>
 
 #include "bench.hpp"
 
 namespace kanhe::bench {
+
+void Results::add_process_usage() {
+    rusage usage{};
+    if (getrusage(RUSAGE_SELF, &usage) != 0) {
+        throw std::runtime_error("cannot read process resource usage");
+    }
+#ifdef __APPLE__
+    constexpr double units_per_mib = 1024.0 * 1024.0; // bytes
+#else
+    constexpr double units_per_mib = 1024.0; // KiB on Linux
+#endif
+    const auto ms = [](timeval t) {
+        return static_cast<double>(t.tv_sec) * 1000 + static_cast<double>(t.tv_usec) / 1000;
+    };
+    add("peak memory", static_cast<double>(usage.ru_maxrss) / units_per_mib, "MiB");
+    add("process CPU", ms(usage.ru_utime) + ms(usage.ru_stime), "ms");
+}
 
 void Results::print(bool json) const {
     if (json) {

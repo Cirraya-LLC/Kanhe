@@ -40,6 +40,8 @@ public:
     void add(std::string name, double value, std::string unit) {
         rows_.push_back({std::move(name), value, std::move(unit)});
     }
+    /// Totals for this process, including setup and all worker threads.
+    void add_process_usage();
     void print(bool json) const;
 
 private:

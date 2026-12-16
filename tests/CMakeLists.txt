@@ -497,3 +497,8 @@ foreach(arguments IN LISTS bench_smoke)
     set_tests_properties(bench_${name}${mode} PROPERTIES LABELS bench)
 endforeach()
 set_tests_properties(bench_search PROPERTIES LABELS "bench;apps")
+if(Python3_Interpreter_FOUND)
+    add_test(NAME bench_comparison
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/bench/test_compare.py)
+    set_tests_properties(bench_comparison PROPERTIES LABELS bench)
+endif()

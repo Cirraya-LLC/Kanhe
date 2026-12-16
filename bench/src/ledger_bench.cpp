@@ -8,7 +8,6 @@
 #include <optional>
 #include <print>
 #include <stdexcept>
-#include <sys/resource.h>
 #include <vector>
 #ifdef __APPLE__
 #include <mach/mach.h>
@@ -30,19 +29,9 @@ namespace kanhe::bench {
 
 namespace {
 
-double peak_rss_mb() {
-    rusage usage{};
-    getrusage(RUSAGE_SELF, &usage);
-#ifdef __APPLE__
-    return static_cast<double>(usage.ru_maxrss) / (1024.0 * 1024.0);
-#else
-    return static_cast<double>(usage.ru_maxrss) / 1024.0;
-#endif
-}
-
 /// Private memory now: what the process itself holds, not counting file
 /// pages it maps (the log is read through mappings; those pages are the
-/// page cache's, shared and droppable). peak_rss_mb() never goes down.
+/// page cache's, shared and droppable). Peak RSS never goes down.
 double private_memory_mb() {
 #ifdef __APPLE__
     task_vm_info_data_t info{};
@@ -225,7 +214,7 @@ int ledger_bench(const Options& options) {
         static_cast<void>(proof);
     }
     results.add("entries", static_cast<double>(reopened.size()), "");
-    results.add("peak memory", peak_rss_mb(), "MB");
+    results.add_process_usage();
     results.print(options.flag("json"));
     return 0;
 }

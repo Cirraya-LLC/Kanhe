@@ -27,8 +27,13 @@ if(KANHE_BUILD_FUZZERS)
     add_compile_options(-fsanitize=fuzzer-no-link)
 endif()
 
-# Applies the project's warning policy to a first-party target.
+# Applies the project's CPU and warning options to a first-party target.
 function(kanhe_target_defaults target)
+    # The range engine must match Longfellow's own PCLMUL/PMULL probe.
+    # A second -march could disable the instructions selected there.
+    if(KANHE_CPU_FLAG AND NOT target STREQUAL "kanhe_crypto_longfellow")
+        target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${KANHE_CPU_FLAG}>")
+    endif()
     set(warnings
         -Wall
         -Wextra

@@ -67,6 +67,10 @@ jobs:
       - name: Install tools
         run: .github/scripts/install-linux-tools.sh
 
+      - name: Check portable and targeted CPU settings
+        if: needs.changes.outputs.chain == 'true'
+        run: python3 -B tools/compat/cpu.py
+
       - name: GCC 16
         env:
           TESTS: ${{ needs.changes.outputs.tests }}
