@@ -354,6 +354,18 @@ nlohmann::json review_json(Session& session, const ApprovalReview& review, bool 
     out["lapsed"] = review.lapsed;
     out["summary"] = statement_summary(session, s);
     out["checked_at"] = review.now;
+    out["ledger_id"] = hex_id(session.state().ledger_id());
+    out["signer_key_id"] = hex_id(s.kid);
+    out["attribution"] = review.refused           ? "unverified"
+                         : review.signer_verified ? "human"
+                                                  : "machine";
+    out["responsible"] = nullptr;
+    if (s.statement.actor_id) {
+        const auto* actor = session.state().actor(*s.statement.actor_id);
+        if (actor != nullptr && actor->responsible) {
+            out["responsible"] = actor_ref(session, *actor->responsible);
+        }
+    }
     nlohmann::json problems = nlohmann::json::array();
     for (std::size_t i = 0; i < review.file.approvals.size(); ++i) {
         if (review.problems[i]) {
@@ -369,9 +381,14 @@ nlohmann::json review_json(Session& session, const ApprovalReview& review, bool 
                                      ? nlohmann::json(*review.unverified_provable)
                                      : nlohmann::json(nullptr);
     if (show_fields) {
+        // Include the signed action itself for independent review. The note
+        // and other approvers' decisions are outside the statement.
+        out["statement"] = statement_json(s.statement);
         nlohmann::json fields = nlohmann::json::array();
         for (const protocol::RecordField& f : review.file.fields) {
-            fields.push_back({{"name", f.name}, {"value", verifier::display_value(f.value)}});
+            fields.push_back({{"name", f.name},
+                              {"value", verifier::display_value(f.value)},
+                              {"text", f.value.as_text() != nullptr}});
         }
         out["fields"] = std::move(fields);
     }

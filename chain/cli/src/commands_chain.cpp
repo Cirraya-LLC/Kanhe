@@ -545,14 +545,23 @@ std::vector<CommandSpec> chain_commands() {
          "ID|FILE",
          1,
          1,
-         with({ledger_option}),
+         with({ledger_option,
+               vault_key_option,
+               passphrase_file_option,
+               {"compare-previous", "",
+                "Compare a replacement's shown fields and public metadata with its signed "
+                "predecessor, opening that record's vault"}}),
          cmd_approval_show,
          "Shows a statement held at the server or in the ledger directory (by its id, or 8 or\n"
          "more of its first hex digits), or carried in an approval file: what it does, its\n"
          "signer, the rules that apply, each approval and whether it counts, what is missing,\n"
          "and the time left; a record's fields if its preparer showed them, checked against\n"
          "its field root. Everything is checked here against the ledger itself (its directory,\n"
-         "or a mirror this machine verified), never taken from the server or the file."},
+         "or a mirror this machine verified). The note is outside the signature. With\n"
+         "--compare-previous, the proposal must show all its fields. The previous values come\n"
+         "from the vault, checked against the record this statement replaces. The comparison\n"
+         "includes private values. Keep the full statement id for approval give --reviewed.\n\n"
+         "  kanhe approval show draft.kanheapproval --compare-previous --vault-key vault.key"},
         {{"approval", "give"},
          "Approve a statement, in person",
          "Approvals",
@@ -568,6 +577,8 @@ std::vector<CommandSpec> chain_commands() {
                {"out", "FILE",
                 "Write the approval into this approval file instead: a held statement's file "
                 "with it, or a copy of FILE"},
+               {"reviewed", "ID",
+                "Require the exact statement reviewed on your device (all 64 hex digits)"},
                {"yes", "", "Approve without asking to confirm"}}),
          cmd_approval_give,
          "Checks the statement against the ledger as the ledger will (a rule names you, you\n"
@@ -576,7 +587,9 @@ std::vector<CommandSpec> chain_commands() {
          "proof of presence: --presence (a passkey with PIN or biometric) or --presence-key (a\n"
          "hardware key). A held statement's approval goes to the server (or the ledger\n"
          "directory), which registers the statement once every rule is met; a file's goes\n"
-         "into the file (or --out FILE), to pass on or submit.\n\n"
+         "into the file (or --out FILE), to pass on or submit. Use --reviewed with the full\n"
+         "statement id you verified earlier to detect a different statement under the same\n"
+         "filename. Notes and the list of approvals are outside this id.\n\n"
          "  kanhe approval give 7c41a0e2 --as chan.key --presence --server URL\n"
          "  kanhe approval give draft.kanheapproval --as lee.key --presence-key 'pkcs11:...'"},
         {{"approval", "submit"},
@@ -3525,6 +3538,9 @@ std::vector<CommandSpec> chain_commands() {
                {"files", "DIR",
                 "The directory the agent's files are in (default: the current directory): the "
                 "tools read and write no file outside it"},
+               {"show-approval-fields", "",
+                "Include all fields in clear with held kanhe_issue_record requests. Anyone "
+                "who can read the held request can see them (default off)"},
                passphrase_file_option}),
          cmd_mcp,
          "Serves one AI agent over stdio (Model Context Protocol, revision 2026-07-28, and\n"
@@ -3551,7 +3567,10 @@ std::vector<CommandSpec> chain_commands() {
          "                                   a range openings file\n\n"
          "A write whose approval rules need people's approvals is held for approval (at the\n"
          "server, or in the ledger directory), not recorded, and the tool says so: the agent\n"
-         "prepares, people approve (kanhe approval give). No tool gives an approval.\n\n"
+         "prepares, people approve (kanhe approval give). No tool gives an approval.\n"
+         "Only the operator can enable --show-approval-fields at startup. It also includes\n"
+         "the openings of any provable values in the held request. Approval tools omit\n"
+         "the private fields and openings from their replies.\n\n"
          "File paths the agent gives (attachments, evidence to verify, a consent's 'out') are\n"
          "taken from the files directory (--files, by default the current one); one outside it,\n"
          "or a link that leads out of it, is refused.\n\n"

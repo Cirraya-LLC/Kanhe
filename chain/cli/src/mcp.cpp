@@ -463,13 +463,15 @@ private:
     /// A session whose writes that need approvals (spec v0.20) are held
     /// for approval, at the server or in the ledger directory: the tool's
     /// result says so. An agent prepares; people approve.
-    void prepare(Session& session) const {
+    void prepare(Session& session, bool show_fields = false) const {
         client::ApprovalMode mode;
         mode.send = true;
+        mode.show_fields = show_fields;
         mode.preparer = "mcp";
         mode.sent = [&session](const client::SentForApproval& sent) {
             json result = {{"recorded", false},
                            {"held_for_approval", true},
+                           {"fields_shown", sent.fields_shown},
                            {"statement_id", hex_id(sent.statement)},
                            {"rules", plain(tally_json(session, sent.tally))},
                            {"note",
@@ -813,7 +815,8 @@ private:
             json::array({"record_type", "fields"}), writes,
             [this](const Tool& tool, const json& arguments) {
                 Session session(args_);
-                prepare(session);
+                // Only the operator can opt in. Never take this flag from tool arguments.
+                prepare(session, args_.has("show-approval-fields"));
                 IssueRequest request;
                 request.record_type = text_arg(arguments, "record_type");
                 request.fields = string_map(arguments, "fields");

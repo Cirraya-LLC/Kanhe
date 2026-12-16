@@ -172,6 +172,71 @@ run record show "$FIRST" --ledger "$L" > /dev/null
 [ ! -f "$L/approvals/held/$FIRST.cbor" ] || fail "held no more"
 [ "$(run approval list --ledger "$L" --all --json | json 'd["approvals"][0]["state"]')" = registered ]
 
+# --- An agent drafts a replacement, a person reviews it off the agent's machine ------------
+run key generate --out agent.key > /dev/null
+AGENT="$(run actor add --ledger "$L" --as root.key --kind agent --name "File drafter" \
+    --key agent.key --responsible "$CLERK" --model example --json | json 'd["actor"]["id"]')"
+run delegation grant --ledger "$L" --as root.key --to "$AGENT" --allow record-register \
+    --approvals 1 --approver "$CHAN" > /dev/null
+PRIOR="$(run record issue --ledger "$L" --as root.key --type example.org.form/1 \
+    --field amount=1200 --field account=001 --field currency=HKD --field older=true \
+    --meta ref=Draft --json | json 'd["record"]["id"]')"
+draft() {
+    run record issue --ledger "$L" --as agent.key --type example.org.form/1 --supersedes "$PRIOR" \
+        --field amount=1400 --field account="$1" --field currency=HKD --field newer=true \
+        --meta ref=Revised --for-approval "$2" --approval-note $'note\nstatus: signed' \
+        --json "${@:3}" | json 'd["statement_id"]'
+}
+draft 002 hidden.kanheapproval > /dev/null
+expect_exit 2 approval show hidden.kanheapproval --ledger "$L" --compare-previous
+contains "all its fields shown" out.txt || fail "no comparison over hidden fields"
+REVIEWED="$(draft 002 offer.kanheapproval --show-fields)"
+run approval show offer.kanheapproval --ledger "$L" > out.txt
+contains 'outside the signed statement' out.txt || fail "unsigned note"
+contains '^status: signed' out.txt && fail "note printed as a status line"
+contains 'machine (no verified presence)' out.txt || fail "agent attribution"
+contains "$CLERK" out.txt || fail "responsible party"
+if contains 'private account:' out.txt; then fail "opened vault by default"; fi
+expect_exit 2 approval show offer.kanheapproval --ledger "$L" --compare-previous --vault-key absent.key
+contains "no vault key" out.txt || fail "missing vault key"
+run approval show offer.kanheapproval --ledger "$L" --compare-previous > out.txt
+contains 'private account: "001" -> "002"' out.txt || fail "account change"
+contains 'private amount: "1200" -> "1400"' out.txt || fail "amount change"
+contains 'public ref: "Draft" -> "Revised"' out.txt || fail "metadata change"
+run approval show offer.kanheapproval --ledger "$L" --compare-previous --json > review.json
+python3 - "$LEDGER_ID" "$AGENT" "$CLERK" "$PRIOR" "$REVIEWED" << 'PY'
+import json, sys
+ledger, signer, responsible, prior, reviewed = sys.argv[1:]
+with open("review.json") as f:
+    d = json.load(f)
+assert d["id"] == reviewed and d["ledger_id"] == ledger
+assert d["signer"]["id"] == signer and d["signer"]["kind"] == "agent"
+assert d["attribution"] == "machine" and d["responsible"]["id"] == responsible
+assert d["statement"]["body"]["supersedes"] == prior
+assert d["field_comparison"]["previous"] == prior
+changes = {f["name"]: f for f in d["field_comparison"]["changes"]}
+assert sorted(changes) == ["account", "amount", "newer", "older", "ref"]
+assert changes["account"]["before"] == {"text": True, "value": "001"}
+assert changes["account"]["after"] == {"text": True, "value": "002"}
+assert changes["older"]["after"] is None and changes["newer"]["before"] is None
+assert changes["ref"]["scope"] == "public"
+PY
+# A different signed draft at the same path must be refused before opening
+# the approver's key, even when the caller suppresses interactive prompts.
+mv offer.kanheapproval reviewed.kanheapproval
+draft 003 offer.kanheapproval --show-fields > /dev/null
+expect_exit 1 approval give offer.kanheapproval --ledger "$L" --as missing.key \
+    --reviewed "${REVIEWED:0:12}" --yes
+contains '64 hex digits' out.txt || fail "no prefix for reviewed id"
+expect_exit 2 approval give offer.kanheapproval --ledger "$L" --as missing.key --reviewed "$REVIEWED" --yes
+contains 'differs from the one you reviewed' out.txt || fail "substituted request"
+run approval give reviewed.kanheapproval --ledger "$L" --as chan.key --reviewed "$REVIEWED" \
+    --presence-key "$(ukey chan)" --yes --json | json 'd["complete"]' | contains -x True
+expect_exit 2 approval submit reviewed.kanheapproval offer.kanheapproval --ledger "$L"
+contains 'different statements' out.txt || fail "the approval follows only its own statement"
+run approval submit reviewed.kanheapproval --ledger "$L" > /dev/null
+run record show "$REVIEWED" --ledger "$L" > /dev/null
+
 # --- Held at a server, approved from two other machines -------------------------------------
 run token create --ledger "$L" ops --scope read,submit,admin --out ops.token > /dev/null
 run token create --ledger "$L" desk --scope read,submit --out desk.token > /dev/null
@@ -225,7 +290,7 @@ at chan-machine approval show third.kanheapproval --json | json 'd["fields"][0][
     contains -x 990
 cp third.kanheapproval lee-copy.kanheapproval
 G="$(at chan-machine approval give third.kanheapproval --as chan.key \
-    --presence-key "$(ukey chan)" --yes --json)"
+    --presence-key "$(ukey chan)" --reviewed "$THIRD" --yes --json)"
 [ "$(echo "$G" | json 'd["complete"]')" = False ] || fail "one of two: $G"
 expect_exit 2 at clerk-machine approval submit third.kanheapproval
 contains "not every rule is met yet" out.txt || fail "one is not enough"
@@ -303,10 +368,14 @@ expect_exit 2 at chan-machine approval give "$FOURTH" --as lee.key --presence-ke
 run record issue --help | contains -- "--for-approval \[FILE\]"
 run actor revoke --help | contains -- "--show-fields"
 run approval give --help | contains -- "--presence-key"
+run approval show --help | contains -- "--compare-previous"
+run approval give --help | contains -- "--reviewed ID"
 run approval decline --help | contains -- "--as KEY"
 run approval list --help | contains -- "--mine"
 run approval submit --help | contains "approval files"
 run delegation grant --help | contains -- "--approvals-without-presence"
 run completion bash | contains "approval"
+run completion bash | contains -- "--compare-previous"
+run completion zsh | contains -- "--reviewed"
 run completion bash | contains -- "--for-approval"
 echo "approvals: passed"

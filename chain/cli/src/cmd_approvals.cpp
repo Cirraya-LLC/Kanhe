@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <format>
+#include <map>
 #include <print>
 
 #include <kanhe/client/approvals.hpp>
@@ -15,6 +16,7 @@
 
 #include "commands.hpp"
 #include "output.hpp"
+#include "records.hpp"
 
 namespace kanhe::cli {
 
@@ -60,27 +62,150 @@ std::string presence_text(const std::optional<protocol::PresenceCheck>& presence
                                    : "present (passkey, user not verified)";
 }
 
+/// Values and notes can come from another machine. Keep each on one line,
+/// with any terminal control bytes visible as escapes.
+std::string one_line(const std::string& value) {
+    const std::string quoted = Json(value).dump();
+    return quoted.substr(1, quoted.size() - 2);
+}
+
+/// Compare only with the predecessor named in the signed statement, using
+/// this machine's ledger and an explicitly requested, checked vault. The
+/// salts change even when the values do not. Keep public and private fields
+/// separate, including when they have the same name.
+Json compare_previous(const Session& session, const client::ApprovalReview& review,
+                      const Args& args) {
+    const auto* current =
+        std::get_if<protocol::RecordRegisterBody>(&review.file.statement.statement.body);
+    if (current == nullptr || !current->supersedes) {
+        throw UsageError{"--compare-previous needs a registration that replaces another record"};
+    }
+    if (review.refused || review.unverified_provable || review.file.fields.empty()) {
+        throw CommandError{"comparison needs a valid registration with all its fields shown and "
+                           "checked"};
+    }
+    const protocol::Id& id = *current->supersedes;
+    const auto* record = session.state().record(id);
+    if (record == nullptr) {
+        throw CommandError{"the record it replaces is missing from this ledger"};
+    }
+    const auto statement = session.statement(record->registered_at_index);
+    const auto* previous = std::get_if<protocol::RecordRegisterBody>(&statement.statement.body);
+    if (previous == nullptr || statement.id != id) {
+        throw CommandError{"the earlier registration does not match the record it replaces"};
+    }
+    const auto vault = read_vault(session, id, args);
+    using Values = std::map<std::string, std::pair<const cbor::Value*, const cbor::Value*>>;
+    Values fields;
+    for (const auto& f : vault.fields) {
+        fields[f.name].first = &f.value;
+    }
+    for (const auto& f : review.file.fields) {
+        fields[f.name].second = &f.value;
+    }
+    Values metadata;
+    if (previous->metadata) {
+        for (const auto& item : *previous->metadata->as_map()) {
+            metadata[*item.key.as_text()].first = &item.value;
+        }
+    }
+    if (current->metadata) {
+        for (const auto& item : *current->metadata->as_map()) {
+            metadata[*item.key.as_text()].second = &item.value;
+        }
+    }
+    Json changes = Json::array();
+    auto value = [](const cbor::Value* v) {
+        return v == nullptr ? Json(nullptr)
+                            : Json{{"value", verifier::display_value(*v)},
+                                   {"text", v->as_text() != nullptr}};
+    };
+    auto compare = [&](std::string_view scope, const Values& values) {
+        for (const auto& [name, pair] : values) {
+            const auto& [before, after] = pair;
+            if (before != nullptr && after != nullptr && *before == *after) {
+                continue;
+            }
+            changes.push_back({{"scope", scope},
+                               {"name", name},
+                               {"change", before == nullptr  ? "added"
+                                          : after == nullptr ? "removed"
+                                                             : "changed"},
+                               {"before", value(before)},
+                               {"after", value(after)}});
+        }
+    };
+    compare("private", fields);
+    compare("public", metadata);
+    return {{"previous", hex_id(id)},
+            {"previous_type", previous->record_type},
+            {"changes", std::move(changes)}};
+}
+
+void print_comparison(const Json& comparison) {
+    std::println("field changes from {} ({})", comparison["previous"].get<std::string>(),
+                 one_line(comparison["previous_type"].get<std::string>()));
+    if (comparison["changes"].empty()) {
+        std::println("  No changes to field values or public metadata.");
+    }
+    auto value = [](const Json& v) {
+        if (v.is_null()) {
+            return std::string("(absent)");
+        }
+        return v["text"].get<bool>() ? v["value"].dump() : v["value"].get<std::string>();
+    };
+    for (const auto& change : comparison["changes"]) {
+        std::println("  {} {}: {} -> {}", change["scope"].get<std::string>(),
+                     one_line(change["name"].get<std::string>()), value(change["before"]),
+                     value(change["after"]));
+    }
+}
+
 void print_review(const Session& session, const client::ApprovalReview& review,
                   const std::string& source) {
     const protocol::SignedStatement& s = review.file.statement;
     const protocol::Statement& st = s.statement;
     std::println("statement:     {}", hex_id(s.id));
-    std::println("from:          {} (checked here against the ledger)", source);
-    std::println("what:          {}", statement_summary(session, s));
+    std::println("ledger:        {}", hex_id(session.state().ledger_id()));
+    std::println("from:          {} (checked here against the ledger)", one_line(source));
+    std::println("what:          {}", one_line(statement_summary(session, s)));
     if (st.actor_id) {
         const protocol::ActorState* signer = session.state().actor(*st.actor_id);
-        std::println("signer:        {} ({}){}", session.actor_name(*st.actor_id),
+        std::println("signer:        {} ({}){}", one_line(session.actor_name(*st.actor_id)),
                      signer != nullptr ? kind_text(signer->kind) : std::string("unknown"),
-                     review.signer_verified ? ", in person"
-                     : st.presence          ? ", present but not verified"
-                                            : "");
+                     review.refused           ? ", unverified"
+                     : review.signer_verified ? ", in person"
+                                              : ", machine (no verified presence)");
+        std::println("actor id:      {}", hex_id(*st.actor_id));
+        std::println("signing key:   {}", hex_id(s.kid));
+        if (signer != nullptr && signer->responsible) {
+            std::println("responsible:   {} ({})",
+                         one_line(session.actor_name(*signer->responsible)),
+                         hex_id(*signer->responsible));
+        }
     }
     std::println("delegation:    {}",
-                 st.delegation_id ? short_id(*st.delegation_id) : std::string("none"));
+                 st.delegation_id ? hex_id(*st.delegation_id) : std::string("none"));
     std::println("issued:        {} (as its signer claims){}", format_time(st.issued_at),
                  review.future ? "  AHEAD OF THIS MACHINE'S CLOCK" : "");
     if (review.file.note) {
-        std::println("note:          {}", *review.file.note);
+        std::println("note:          {} (outside the signed statement)",
+                     one_line(*review.file.note));
+    }
+    if (const auto* reg = std::get_if<protocol::RecordRegisterBody>(&st.body)) {
+        if (reg->supersedes) {
+            std::println("replaces:      {}", hex_id(*reg->supersedes));
+        }
+        std::println("field root:    {} ({} fields)", to_hex(reg->field_root), reg->field_count);
+        if (reg->metadata) {
+            std::println("public:        {}", cbor::diagnostic(*reg->metadata));
+        }
+        for (const auto& f : reg->attachments) {
+            std::println("file:          {} ({} bytes, commitment {}, content not checked)",
+                         one_line(f.name), f.size, to_hex(f.commitment));
+        }
+    } else {
+        std::println("action:        {}", body_json(st.body).dump());
     }
     if (!review.file.fields.empty()) {
         if (review.unverified_provable) {
@@ -95,7 +220,7 @@ void print_review(const Session& session, const client::ApprovalReview& review,
                          "root");
         }
         for (const protocol::RecordField& f : review.file.fields) {
-            std::println("  {}: {}", f.name, verifier::display_value(f.value));
+            std::println("  {}: {}", one_line(f.name), one_line(verifier::display_value(f.value)));
         }
     } else if (std::holds_alternative<protocol::RecordRegisterBody>(st.body)) {
         std::println("fields:        not shown (only their commitment is in the statement)");
@@ -272,11 +397,25 @@ int cmd_approval_show(const Args& args) {
     Session session(args);
     const std::string what = args.positional().front();
     const client::ApprovalReview review = load_review(session, what);
+    if (args.has("vault-key") && !args.has("compare-previous")) {
+        throw UsageError{"--vault-key goes with --compare-previous"};
+    }
+    Json comparison;
+    if (args.has("compare-previous")) {
+        comparison = compare_previous(session, review, args);
+    }
     if (args.json()) {
-        print_json(ordered(client::review_json(session, review)));
+        Json out = ordered(client::review_json(session, review));
+        if (!comparison.is_null()) {
+            out["field_comparison"] = std::move(comparison);
+        }
+        print_json(out);
         return exit_ok;
     }
     print_review(session, review, source_text(session, review, what));
+    if (!comparison.is_null()) {
+        print_comparison(comparison);
+    }
     return exit_ok;
 }
 
@@ -286,6 +425,15 @@ int cmd_approval_give(const Args& args) {
     const bool from_file = names_file(what);
     const client::ApprovalReview review = load_review(session, what);
     const protocol::Id id = review.file.statement.id;
+    if (const auto expected = args.get("reviewed")) {
+        const auto bytes = from_hex(*expected);
+        if (expected->size() != 64 || !bytes) {
+            throw UsageError{"--reviewed needs the statement's full id (64 hex digits)"};
+        }
+        if (!std::ranges::equal(*bytes, id.bytes())) {
+            throw CommandError{"the statement differs from the one you reviewed. Review it again"};
+        }
+    }
     if (!args.json()) {
         print_review(session, review, source_text(session, review, what));
     }

@@ -487,6 +487,7 @@ run delegation grant --ledger ledger --as root.key --to "$DRAFTER" --allow recor
 run mcp --ledger ledger --as drafter.key < approval-requests.jsonl > responses.txt 2> /dev/null
 line 1 | contains '"isError":false' || fail "held, not an error"
 [ "$(result 1 "['held_for_approval']")" = True ] || fail "held for approval"
+[ "$(result 1 "['fields_shown']")" = False ] || fail "private by default"
 [ "$(result 1 "['recorded']")" = False ] || fail "not recorded"
 HELD="$(result 1 "['statement_id']")"
 [ "$(result 1 "['rules'][0]['missing']")" = 1 ] || fail "what it waits for"
@@ -497,7 +498,28 @@ call 1 kanhe_show_approval "{\"statement\":\"${HELD:0:12}\"}" |
     run mcp --ledger ledger --as drafter.key > responses.txt 2> /dev/null
 [ "$(result 1 "['missing']")" = "[1]" ] || fail "shown, checked here"
 [ "$(result 1 "['summary']")" != "" ] || fail "what it does"
+[ "$(result 1 "['responsible']['id']")" = "$ALICE" ] || fail "agent's accountable person"
+[ "$(result 1 "['attribution']")" = machine ] || fail "no presence"
 [ "$(result 1 ".get('fields')")" = None ] || fail "no fields returned to MCP"
+# Only an operator can choose to include private fields in a held request.
+call 1 kanhe_issue_record '{"record_type":"example.form/1","fields":{"secret":"held-private"},"show_approval_fields":true}' |
+    run mcp --ledger ledger --as drafter.key > responses.txt 2> /dev/null
+if line 1 | contains '"isError":false'; then
+    [ "$(result 1 "['fields_shown']")" = False ] || fail "agent opted in"
+    run approval withdraw "$(result 1 "['statement_id']")" --ledger ledger > /dev/null
+fi
+call 1 kanhe_issue_record '{"record_type":"example.form/1","fields":{"secret":"held-private"}}' |
+    run mcp --ledger ledger --as drafter.key --show-approval-fields > responses.txt 2> /dev/null
+[ "$(result 1 "['fields_shown']")" = True ] || fail "operator opted in"
+FOR_REVIEW="$(result 1 "['statement_id']")"
+if contains 'held-private' responses.txt; then fail "private field echoed in write reply"; fi
+run approval show "$FOR_REVIEW" --ledger ledger --json | json 'd["fields"][0]["value"]' |
+    contains -x held-private || fail "shown to approver"
+call 1 kanhe_show_approval "{\"statement\":\"$FOR_REVIEW\"}" |
+    run mcp --ledger ledger --as drafter.key --show-approval-fields > responses.txt 2> /dev/null
+[ "$(result 1 "['fields_shown']")" = True ] || fail "shown in held request"
+if contains 'held-private' responses.txt; then fail "private field echoed in review reply"; fi
+run approval withdraw "$FOR_REVIEW" --ledger ledger > /dev/null
 # Even when a held statement keeps --show-fields for human approvers, MCP omits them.
 SHOWN="$(run record issue --ledger ledger --as drafter.key --type example.form/1 \
     --field secret=confidential-draft --for-approval --show-fields --json | json 'd["statement_id"]')"
@@ -514,6 +536,8 @@ run record show "$HELD" --ledger ledger > /dev/null
 
 run mcp --help | contains 'kanhe_consent_contract_call'
 run mcp --help | contains 'kanhe_answer_request'
+run mcp --help | contains -- '--show-approval-fields'
+run completion bash | contains -- '--show-approval-fields'
 run completion bash | contains 'log-key'
 for l in ledger bank; do run audit --ledger "$l" | contains 'audit passed'; done
 echo "mcp end-to-end: ok"
