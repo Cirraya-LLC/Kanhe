@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 485" role="img" aria-labelledby="title desc">
+  <title id="title">What a recovery drill covers</title>
+  <desc id="desc">At entry six an operator saved a sealed copy. At entry seven the live ledger has moved on. A successful check of the saved copy validates the first six entries and its files. Rehearse sign-in separately after restoring into a new directory.</desc>
+  <style>
+    text { fill:#192238; font:20px Arial,sans-serif }
+    .bar { font:bold 17px monospace; fill:#fff; letter-spacing:1px }
+    .tag { font:bold 17px monospace; fill:#425671 }
+    .h { font-size:23px; font-weight:bold }
+    .n { font:bold 20px monospace; text-anchor:middle }
+    .outline { stroke:#8190a6; fill:none; stroke-width:1.5 }
+    .checked { fill:#e2f0e9; stroke:#608776; stroke-width:1.5 }
+  </style>
+  <path fill="#fafbf9" stroke="#8490a2" d="M.5.5h1079v484H.5z"/>
+  <path fill="#1c3564" d="M0 0h1080v50H0z"/>
+  <text class="bar" x="26" y="32">KANHE   /   RECOVERY COVERAGE</text>
+  <text class="bar" x="1052" y="32" text-anchor="end">03</text>
+  <text class="tag" x="28" y="96">EXAMPLE ARCHIVE</text>
+  <path class="outline" d="M269 145H997M269 241H873"/>
+  <text class="h" x="28" y="141">Live ledger</text><text x="28" y="170">7 entries</text>
+  <text class="h" x="28" y="237">Sealed copy</text><text x="28" y="266">6 entries</text>
+  <g id="six">
+    <path class="checked" d="M246 118h76v54h-76zM361 118h76v54h-76zM476 118h76v54h-76zM591 118h76v54h-76zM706 118h76v54h-76zM821 118h76v54h-76z"/>
+    <text class="n" x="284" y="152">1</text><text class="n" x="399" y="152">2</text>
+    <text class="n" x="514" y="152">3</text><text class="n" x="629" y="152">4</text>
+    <text class="n" x="744" y="152">5</text><text class="n" x="859" y="152">6</text>
+  </g>
+  <use href="#six" y="96"/>
+  <path fill="#f6eadd" stroke="#a36a32" stroke-width="1.5" d="M936 118h76v54h-76z"/>
+  <text class="n" x="974" y="152">7</text>
+  <path d="M917 88V287" stroke="#a36a32" stroke-width="2" stroke-dasharray="5 5" />
+  <path class="outline" d="M936 214h76v54h-76z" stroke-dasharray="4 4"/>
+  <text class="n" x="974" y="248">—</text>
+  <text class="tag" x="246" y="98">SAME CHECKED PREFIX</text>
+  <text class="tag" x="932" y="98">LATER</text>
+  <path class="outline" d="M28 311h1024M535 333v127"/>
+  <text class="h" x="28" y="363">What passed</text>
+  <text x="28" y="400">The operator opened the archive, replayed</text>
+  <text x="28" y="428">six entries and checked the saved files.</text>
+  <text class="h" x="564" y="363">What remains</text>
+  <text x="564" y="400">Back up entry 7. Restore into an isolated</text>
+  <text x="564" y="428">directory and test a real sign-in.</text>
+</svg>

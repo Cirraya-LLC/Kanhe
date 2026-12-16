@@ -6,7 +6,16 @@ happen to a thing and who must agree; and anyone can verify what happened, offli
 examples show what that looks like for particular uses. They are examples, not features:
 copy one, change its words and its rules, or write your own.
 
-Each example is a directory with:
+Two exercises use the chain directly.
+
+- [Receiving evidence and running a node](trust-workflow/README.md) includes a
+  local policy, an agent's proposed replacement, independent approval and a
+  recovery drill. Watch the [animation](trust-workflow/media/tour.gif) or open
+  [the interactive tour](trust-workflow/tour.html) from a checkout.
+- [Verifying a build](verify-build/README.md) checks two signed build reports
+  against an independently obtained verifier page and source revision.
+
+Each contract example is a directory with
 
 - its contract in Bo, with the tests the contract carries (`bo test` runs them);
 - a script that runs the whole story on one computer, narrated step by step, each party

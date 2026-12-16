@@ -1,0 +1,64 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright 2026 Cirraya -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>Kanhe · Operator’s guide</title>
+<link rel="stylesheet" href="tour.css">
+<script src="tour.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <strong>Kanhe</strong><span>Operator’s guide</span>
+    <span class="edition">Offline demonstration</span>
+  </header>
+  <nav aria-label="Choose an exercise">
+    <button data-chapter="receive"><span>01</span> Receive evidence</button>
+    <button data-chapter="review"><span>02</span> Review a change</button>
+    <button data-chapter="recover"><span>03</span> Check the node</button>
+  </nav>
+  <div class="lesson">
+    <div class="stage">
+      <img id="screen" alt="" hidden>
+      <div id="terminal" hidden>
+        <div>Kanhe &nbsp;—&nbsp; Shell <span>Selected output</span></div>
+        <pre><b>$ </b><span id="command"></span><i></i></pre>
+        <pre id="output"></pre>
+      </div>
+      <svg id="pointer" viewBox="0 0 40 48" aria-hidden="true" hidden>
+        <path d="M3 3v37l9-9 6 14 7-3-6-14h13Z" stroke="#111" stroke-width="2" fill="white"/>
+      </svg>
+      <i id="ring" hidden></i>
+    </div>
+    <article id="details">
+      <div class="step"><span id="step"></span><span id="role"></span></div>
+      <h1 id="title"></h1>
+      <p id="action"></p>
+      <p id="why"></p>
+      <a id="original" hidden target="_blank" rel="noopener">Full-size screen ↗</a>
+    </article>
+  </div>
+  <div class="controls" role="group" aria-label="Playback controls">
+    <button id="play" aria-keyshortcuts="Space">Play</button>
+    <button id="prev" aria-label="Previous step" aria-keyshortcuts="ArrowLeft">◀</button>
+    <button id="next" aria-label="Next step" aria-keyshortcuts="ArrowRight">▶</button>
+    <input id="time" type="range" aria-label="Time in the demonstration" min="0" step="0.01" value="0">
+    <output id="clock" for="time" aria-live="off"></output>
+    <select id="rate" aria-label="Playback speed">
+      <option value="0.5">0.5×</option><option selected value="1">1×</option>
+      <option value="1.5">1.5×</option><option value="2">2×</option>
+    </select>
+  </div>
+  <footer>
+    <span>Recorded screens · Synthetic data · No live actions</span>
+    <span>Space to pause · ← → to step · Home to replay</span>
+  </footer>
+  <noscript>Open README.md for the illustrated walkthrough without JavaScript.</noscript>
+</main>
+</body>
+</html>

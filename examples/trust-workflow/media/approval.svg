@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 492" role="img" aria-labelledby="title desc">
+  <title id="title">The approved statement stays the same across two reviews</title>
+  <desc id="desc">An agent prepares an amendment with a different account and amount. The browser checks the binding of the details to the statement. Both reviewers independently sign the same statement ID before the ledger registers it. If the statement changes, both reviewers must sign again.</desc>
+  <style>
+    text { fill:#192238; font:20px Arial,sans-serif }
+    .bar { font:bold 17px monospace; fill:#fff; letter-spacing:1px }
+    .key { font:bold 17px monospace; fill:#485874 }
+    .h { font-weight:bold; font-size:23px }
+    .line { fill:none; stroke:#8490a2 }
+    .flow { fill:none; stroke:#1c3564; stroke-width:2.5; marker-end:url(#tip) }
+  </style>
+  <defs><marker id="tip" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path fill="#1c3564" d="m0 0 12 6L0 12z"/>
+  </marker></defs>
+  <path fill="#fafbf9" stroke="#8490a2" d="M.5.5h1079v491H.5z"/>
+  <path fill="#1c3564" d="M0 0h1080v50H0z"/>
+  <text class="bar" x="26" y="32">KANHE   /   A TWO-PERSON REVIEW</text><text class="bar" x="1052" y="32" text-anchor="end">02</text>
+  <text class="key" x="28" y="94">AGENT / PROPOSED REVISION</text>
+  <text class="key" x="535" y="94">TWO DISTINCT PEOPLE</text>
+  <text class="key" x="869" y="94">LEDGER</text>
+  <rect x="28" y="119" width="425" height="264" fill="#fff" stroke="#8490a2"/>
+  <path fill="#e6ebf2" d="M29 120h423v49H29z"/>
+  <path class="line" d="M28 169h425M28 220h425M28 271h425M28 322h425"/>
+  <text x="45" y="151">Field</text><text x="182" y="151">Previous</text><text x="320" y="151">Proposed</text>
+  <text x="45" y="202">Account</text><text x="182" y="202">001</text><text x="320" y="202">002</text>
+  <text x="45" y="253">Amount</text><text x="182" y="253">1,200 HKD</text><text x="320" y="253">1,400 HKD</text>
+  <text x="45" y="304">Reference</text><text x="182" y="304">Order 7</text><text x="320" y="304">Order 8</text>
+  <text class="h" x="45" y="361">One statement ID</text>
+  <path class="flow" d="M454 250h39V174h35"/><path class="flow" d="M493 250v78h35"/>
+  <path class="flow" d="M775 174h42v77h45"/><path class="flow" d="M775 328h42v-77h45"/>
+  <rect x="535" y="119" width="240" height="110" fill="white" stroke="#8490a2"/>
+  <rect x="535" y="273" width="240" height="110" fill="white" stroke="#8490a2"/>
+  <text class="h" x="553" y="154">Reviewer A</text>
+  <text x="553" y="184">Compare both sets</text><text x="553" y="210">of private values.</text>
+  <text class="h" x="553" y="308">Reviewer B</text>
+  <text x="553" y="338">Resolve gaps via a</text><text x="553" y="364">trusted source.</text>
+  <rect x="869" y="174" width="183" height="154" fill="#e4f1eb" stroke="#689384"/>
+  <text class="key" x="888" y="211">2 OF 2</text>
+  <text class="h" x="888" y="250">Register</text>
+  <text x="888" y="281">the approved</text><text x="888" y="306">revision.</text>
+  <path class="line" d="M0 417h1080"/>
+  <text x="28" y="460">Change a signed value and the statement ID changes. Obtain both approvals again.</text>
+</svg>

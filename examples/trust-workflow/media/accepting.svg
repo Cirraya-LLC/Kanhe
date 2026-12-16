@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 530" role="img" aria-labelledby="title desc">
+  <title id="title">Three decisions when receiving a record</title>
+  <desc id="desc">A local verifier checks the signed record and file. A buyer checks the pinned issuer and two witnesses. The operator must separately check permission to act. A changed file fails before the policy is evaluated.</desc>
+  <style>
+    text { fill:#192238; font:20px Arial,sans-serif }
+    .bar { font:bold 17px monospace; fill:#fff; letter-spacing:1px }
+    .title { font:bold 25px Arial,sans-serif }
+    .key { font:bold 17px monospace; fill:#455672 }
+    .good { fill:#166149 } .wait { fill:#8c4a0c } .bad { fill:#982d2d }
+    .rule { stroke:#b3bdcb; fill:none }
+    .icon { stroke:#1c3564; stroke-width:3; fill:white; stroke-linejoin:round; stroke-linecap:round }
+  </style>
+  <path fill="#fafbf9" stroke="#8490a2" d="M.5.5h1079v529H.5z"/>
+  <path fill="#1c3564" d="M0 0h1080v50H0z"/>
+  <text class="bar" x="26" y="32">KANHE   /   RECEIVING A RECORD</text>
+  <text class="bar" x="1052" y="32" text-anchor="end">01</text>
+  <path class="rule" d="M360 74v157M720 74v157"/>
+  <g transform="translate(28 79)">
+    <g class="icon"><path d="M4 0h25l13 13v33H4zM29 0v13h13M13 23h20M13 32h11"/><path d="m27 38 6 6 15-19" stroke="#166149" stroke-width="4"/></g>
+    <text class="key" x="67" y="29">01 / EVIDENCE</text>
+    <text class="title" y="86">Is the proof intact?</text>
+    <text y="121">Check signatures, history,</text><text y="148">receipts and supplied bytes.</text>
+  </g>
+  <g transform="translate(387 79)">
+    <g class="icon"><rect x="1" y="2" width="48" height="41"/><path d="M23 15h18M23 30h18M7 14l4 4 7-8M7 29l4 4 7-8"/></g>
+    <text class="key" x="67" y="29">02 / LOCAL POLICY</text>
+    <text class="title" y="86">Does it meet our rule?</text>
+    <text y="121">Match the issuer, require the</text><text y="148">report and count two witnesses.</text>
+  </g>
+  <g transform="translate(747 79)">
+    <g class="icon"><circle cx="19" cy="12" r="10"/><path d="M2 43v-7q17-17 34 0v7zM36 18l6 6L55 8"/></g>
+    <text class="key" x="67" y="29">03 / AUTHORIZATION</text>
+    <text class="title" y="86">May we act now?</text>
+    <text y="121">Check the live state, authority</text><text y="148">and approvals before acting.</text>
+  </g>
+  <path fill="#e6ebf2" d="M1 261h1078v48H1z"/>
+  <path class="rule" d="M0 261h1080M0 309h1080M28 363h1024M28 417h1024M0 471h1080"/>
+  <text class="key" x="28" y="291">INPUT</text><text class="key" x="355" y="291">EVIDENCE</text>
+  <text class="key" x="558" y="291">POLICY</text><text class="key" x="790" y="291">NEXT STEP</text>
+  <text x="28" y="343">a.cbor + report.txt</text><text x="355" y="343" class="good">Verified</text>
+  <text x="558" y="343" class="wait">Unmet · 1 of 2</text><text x="790" y="343">Ask for witness B</text>
+  <text x="28" y="397">b.cbor + report.txt</text><text x="355" y="397" class="good">Verified</text>
+  <text x="558" y="397" class="good">Met · 2 of 2</text><text x="790" y="397">Check authority</text>
+  <text x="28" y="451">b.cbor + altered file</text><text x="355" y="451" class="bad">Failed</text>
+  <text x="558" y="451">Not evaluated</text><text x="790" y="451">Get the original</text>
+  <text x="28" y="508" font-weight="bold">Verification is read-only. None of these results grants permission to act.</text>
+</svg>

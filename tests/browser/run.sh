@@ -23,6 +23,7 @@ trap 'rm -rf "$WORK"' EXIT
 "$HERE/make_evidence.sh" "$KANHE" "$WORK"
 node "$HERE/verifier_node.js" "$BUILD/kanhe-verifier.js" "$ROOT/chain/verifier/wasm/verifier-api.js" "$WORK"
 if [ -d "$HERE/node_modules/playwright" ]; then
+    (cd "$HERE" && node guide_test.js "$ROOT/examples/trust-workflow/tour.html")
     (cd "$HERE" && node page_test.js "$BUILD/kanhe-verify.html" "$WORK" "$KANHE")
     (cd "$HERE" && node presence_test.js "$KANHE" "$BUILD/kanhe-verify.html")
     (cd "$HERE" && node console_test.js "$KANHE")

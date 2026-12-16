@@ -29,6 +29,21 @@ organization's guardians. Not yet: Windows.
 | `wasm/` | Its checks in the browser, built to WebAssembly (`tools/wasm/build.sh`) and embedded when `KANHE_CONSOLE_WASM_DIR` names them |
 | `cli/` | The `kanhe-console` program |
 
+## Three operator tasks
+
+- [Verify a proof](../../examples/trust-workflow/README.md#1-receive-a-report)
+  with a recipient's local policy and original attachments. Inspect the counts
+  and save the private decision report.
+- [Review an amendment](../../examples/trust-workflow/README.md#2-review-a-replacement)
+  on a second device. Compare the signed values, identify any unavailable
+  fields and confirm the exact statement before touching a passkey.
+- [Read Node and trust](../../examples/trust-workflow/README.md#3-check-the-node)
+  to distinguish availability, history validation and recovery coverage. Run
+  `kanhe-console backup check` locally during a maintenance window.
+
+[Open the animated walkthrough](../../examples/trust-workflow/media/tour.gif)
+or use the [offline player](../../examples/trust-workflow/tour.html) in a checkout.
+
 ## On the desktop
 
 Open **Kanhe** in Applications on macOS or in the application menu on Linux. Both

@@ -1,6 +1,6 @@
 # Kanhe
 
-**Certificates and records anyone can verify, trusting no one.**
+**Certificates and records anyone can verify independently.**
 
 Kanhe was called CexChain until November 2026; the repository's old addresses lead here.
 
@@ -29,6 +29,18 @@ built.
 > [Security](#security) for how to report a vulnerability and the known open items.
 >
 > The specification: [the protocol in prose](spec/README.md), [`spec/kanhe.cddl`](spec/kanhe.cddl); the contract language: [`spec/bo.md`](spec/bo.md). What is not built yet: [Known limits](#known-limits).
+
+[**Illustrated operator’s guide**](examples/trust-workflow/README.md) ·
+[**Watch the two-minute demonstration**](examples/trust-workflow/media/tour.gif) ·
+[**Try it offline**](examples/trust-workflow/tour.html)
+
+Follow a report from one witness to two, review an AI agent’s proposed change of
+account, and check which entries a backup would recover. The guide includes a
+disposable practice ledger, real application screens and the commands to repeat
+each check. For interactive playback, open `examples/trust-workflow/tour.html`
+from a local checkout.
+
+![Three decisions for a recipient. An intact proof can lack a second witness. Even with both witnesses, someone must still check authority to act.](examples/trust-workflow/media/accepting.svg)
 
 ## What is here
 
@@ -156,6 +168,11 @@ Every program comes with its shell completion. Removing a package keeps every le
 console, and backup. Get newer packages through the platform's package manager or the
 releases page. To build from source, see [Building](#building).
 
+For builds from this checkout, the release workflow compares four browser files
+from two separate jobs before packaging. See [how to rebuild and compare](tools/wasm/README.md),
+[how to verify signed builder reports](examples/verify-build/README.md) and
+[what the previous-release test exercises](tools/compat/README.md).
+
 `SHA256SUMS` in each release lists every file's SHA-256. From 0.0.3 on, each file also carries
 signed build provenance: `gh attestation verify FILE --repo Cirraya-LLC/Kanhe` checks that the
 Release workflow built it from the tagged commit.
@@ -256,12 +273,12 @@ oldest first, and the old record's evidence tells whoever verifies it that a new
 it, when, and by whom, so nobody keeps working from an outdated copy. A record is superseded once,
 and a delegation must cover the old record's type as well as the new one's.
 
-The report also proves that it shows everything. Before each checkpoint, the ledger appends to its
+**History through a checkpoint.** Before each checkpoint, the ledger appends to its
 own log a signed commitment (a sparse Merkle root) to the complete history of every actor,
 delegation, and record. A bundle proves the history of the record and of everyone involved against
-that commitment. So nobody can hand over evidence that quietly leaves out a later revocation, of the
-record or of the person who signed it. Because the commitment lives in the witnessed, append-only
-log, a false one could never be withdrawn, and replaying the log exposes it.
+that commitment. A complete proof cannot omit a revocation covered by that
+commitment. Replaying the log checks the commitment itself. A saved bundle
+cannot show later changes beyond its checkpoint. Confirm freshness separately.
 
 ### A first contract
 
@@ -439,6 +456,13 @@ kanhe approval give <statement-id> --as chan.key --presence --server URL
 kanhe approval give <statement-id> --as lee.key --presence-key 'pkcs11:...' --server URL   # registered
 ```
 
+For a replacement, `kanhe approval show FILE --compare-previous --vault-key KEY`
+checks the previous fields against their commitment when the reviewer has the
+required local data. Inspect the exact proposal, keep its full statement ID and
+supply `--reviewed ID` to `kanhe approval give`. An ID mismatch stops signing.
+The [two-reviewer exercise](examples/trust-workflow/README.md#2-review-a-replacement)
+shows how to handle missing private values and a changed account.
+
 Without a shared server, `--for-approval FILE` writes an approval file to pass along and
 `approval submit` registers it. **Guardians** guard the organization itself: with
 `kanhe ledger guardians set 2 --guardian <chan-id> --guardian <lee-id> --guardian <ho-id>`, every
@@ -470,6 +494,34 @@ kanhe ledger rotate-root-key --as root.key --new-key root2.key
 # A server can hold both log keys across the switch.
 kanhe serve --log-key log.key --log-key log2.key
 ```
+
+## Recipient policies
+
+A recipient can require a particular issuer, witnesses, time stamps, verified
+membership, current status through the checkpoint and the original attachments.
+The policy lives with the recipient. No ledger change or account is required.
+
+```sh
+kanhe trust policy create --name "Receiving" --ledger-id "$ISSUER_ID" \
+    --witness north.pub --witness south.pub --min-witnesses 2 \
+    --require-current --require-attachments --out receiving.kanhepolicy
+kanhe trust policy show receiving.kanhepolicy --json
+kanhe verify report.cbor --policy receiving.kanhepolicy --policy-sha256 "$PIN" \
+    --attachment report.pdf=report.pdf --json
+```
+
+Confirm `PIN` with the policy owner. Use `kanhe trust policy list DIR` to
+inspect the local inventory and `kanhe trust policy revoke FILE` to retire
+one local file. Independent copies remain usable until their holders replace
+them. For a one-off check, add `--preflight` to `kanhe verify` with direct
+options instead of a policy file.
+
+Read `preflight.evidence.status` and `preflight.policy.status` separately.
+An intact report with one trusted signature can leave a two-witness policy
+`unmet`. A changed attachment fails verification and leaves policy
+`not_evaluated`. Both return exit 3. A passing check never grants permission
+to act. See the [decision table and runnable inputs](examples/trust-workflow/README.md#1-receive-a-report)
+for the CLI, browser, desktop, Python verifier and MCP.
 
 ## Witnesses
 
@@ -889,7 +941,11 @@ kanhe verify diploma.cbor --trust-node "<trust-node-ledger-id>=HK Trust"
 
 A membership is suspended, resumed, ended, or revoked by the trust node (`trust member
 suspend|resume|end|revoke`). A proof shows the membership as of its checkpoint; fetch a fresh one
-from `/m/<ledger-id>` to see it now.
+from `/m/<ledger-id>` to check more recent standing. The local
+`--require-membership` option requires a verified membership from a trusted
+node with active standing at registration and a proof whose checkpoint reaches
+at least that time. An older proof may describe an earlier active membership
+without satisfying this requirement.
 
 ## An independent verifier
 
@@ -905,6 +961,13 @@ PYTHONPATH=verifiers/python python3 -m kanhe_verify contract deal.cbor --ledger-
 ```
 
 ## Running a ledger as a service
+
+**Node and trust** shows availability, role, current and validated heights,
+snapshot replay progress, the checkpoint and recovery coverage. In client mode,
+`kanhe status --json` separates local mirror checks from `server_report`.
+Use `kanhe audit` to check local history. The
+[operating procedure](examples/trust-workflow/README.md#3-check-the-node)
+covers interrupted replay, a sealed backup check and an isolated restore.
 
 `kanhe serve` exposes a ledger over HTTP (API v1, described by `kanhe serve --help`). Signed
 statements are the authorization: the server only checks API tokens, which gate access because
@@ -1261,6 +1324,13 @@ its own challenge of the range proofs in evidence it verifies (`range_context` o
 `kanhe_verify_evidence`), and prove a value's bounds from a range openings file put in that
 directory (`kanhe_prove_range`).
 
+An operator can start MCP with `--policy FILE --policy-sha256 HEX`. The
+verification tool checks that file on every call and refuses an override.
+An agent's record can be held for human approval before registration.
+Private fields stay out of the request by default. Opting in at process
+startup with `--show-approval-fields` shares those values with every reader
+of the pending request. See [the example and disclosure boundaries](examples/trust-workflow/README.md#2-review-a-replacement).
+
 Agents take part in contracts too. On their own organization's ledger they create and call
 instances (`kanhe_call_contract`): the contract runs first, and the result says what it decided,
 whether it accepted the call, whose consents it still needs, or why it refuses. With another
@@ -1366,6 +1436,12 @@ Open items from the security review of this version:
   record's evidence.
 
 ## Building
+
+Portable code is the default for distribution. For a known deployment,
+[CPU profiles and performance measurement](bench/README.md) covers AMD EPYC
+7002 through 9005, Intel Xeon generations and 64-bit Arm. It also explains
+CPU affinity, container quotas and the difference between `KANHE_THREADS`
+and the server's `--threads`.
 
 Requirements:
 

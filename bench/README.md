@@ -169,6 +169,20 @@ finish order as evidence order.
   streams the formatted JSON. The result itself still grows with the number of
   events and disclosed fields. Reduce worker counts when peak memory matters,
   and measure the largest delivery you actually expect.
+- The [console’s sealed backup](../apps/console/src/backups.cpp) releases the
+  source files after writing the archive, moves the ciphertext into its
+  envelope and checks the saved file in 16 KiB blocks before pruning older
+  copies. For a rehearsal or restore, C++23 span streams let the archive
+  reader borrow the decrypted bytes. A library without span streams uses
+  an extra owning buffer. Decryption and replay still need working memory.
+  The 256 MiB input limit for a rehearsal is **not** a process memory limit.
+
+Measure backup creation, [rehearsal and restore](../examples/trust-workflow/README.md#rehearse-recovery)
+as separate processes on disposable copies. Compare the restored ledger ID,
+entries and attachment bytes. Reuse the same input at each round and restore
+to a fresh destination. Record the child process’s maximum resident set size
+with `/usr/bin/time -v` on Linux or `/usr/bin/time -l` on macOS. Do not put
+recovery codes, vault contents or production paths in a benchmark report.
 
 ## Compare two builds
 
