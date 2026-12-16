@@ -11,12 +11,13 @@ VERSION=3.5.9
 SHA256=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
 
 PREFIX="${1:?usage: build-openssl.sh PREFIX}"
-# The build is cached under a stamp that changes with this script.
-if command -v sha256sum > /dev/null; then
-    STAMP="$(sha256sum "$0" | cut -c1-16)"
-else
-    STAMP="$(shasum -a 256 "$0" | cut -c1-16)"
+# A cache survives only the same script, SDK and build clock.
+checksum=(sha256sum)
+if ! command -v sha256sum > /dev/null; then
+    checksum=(shasum -a 256)
 fi
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
+STAMP="$({ cat "$0"; emcc --version; echo "$SOURCE_DATE_EPOCH"; } | "${checksum[@]}" | cut -c1-16)"
 if [ -f "$PREFIX/lib/libcrypto.a" ] && [ -f "$PREFIX/.built-$STAMP" ]; then
     echo "OpenSSL $VERSION for WebAssembly is already built in $PREFIX"
     exit 0
@@ -25,13 +26,9 @@ command -v emconfigure > /dev/null || { echo "Emscripten (emconfigure) is not on
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-curl -fsSL -o "$WORK/openssl.tar.gz" \
+curl --retry 3 -fsSL -o "$WORK/openssl.tar.gz" \
     "https://github.com/openssl/openssl/releases/download/openssl-$VERSION/openssl-$VERSION.tar.gz"
-if command -v sha256sum > /dev/null; then
-    echo "$SHA256  $WORK/openssl.tar.gz" | sha256sum -c -
-else
-    echo "$SHA256  $WORK/openssl.tar.gz" | shasum -a 256 -c -
-fi
+echo "$SHA256  $WORK/openssl.tar.gz" | "${checksum[@]}" -c -
 tar xzf "$WORK/openssl.tar.gz" -C "$WORK"
 cd "$WORK/openssl-$VERSION"
 

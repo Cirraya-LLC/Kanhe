@@ -36,7 +36,7 @@ apps=false
 front=false
 while IFS= read -r file; do
     case "$file" in
-    spec/README.md) chain=true ;;
+    spec/README.md | examples/trust-workflow/* | examples/verify-build/*) chain=true ;;
     *.md | LICENSE) ;;
     bo/src/front/* | bo/include/* | bo/packs/* | bo/vocab/* | bo/stdlib/* | bo/CMakeLists.txt)
         bo=true

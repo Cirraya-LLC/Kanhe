@@ -10,6 +10,9 @@
 # needs a Node.js that reads zstd: 22.15 or later, as Emscripten's own is.
 set -euo pipefail
 
+# Do not let the wall clock or the host locale enter the standalone page.
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}" LC_ALL=C TZ=UTC
+
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BUILD="${1:-$ROOT/build/wasm}"
 # CMake resolves relative paths against the source tree, so use absolute ones.

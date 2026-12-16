@@ -15,6 +15,10 @@ endif()
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
 if(EMSCRIPTEN)
+    # Keep paths embedded by source locations (including OpenSSL's error
+    # macros) independent of where a builder checked out this revision.
+    add_compile_options("-ffile-prefix-map=${PROJECT_SOURCE_DIR}=."
+                        "-ffile-prefix-map=${PROJECT_BINARY_DIR}=./build")
     set(default_tests OFF)
 else()
     set(default_tests ${PROJECT_IS_TOP_LEVEL})

@@ -23,16 +23,26 @@ permissions:
   contents: read
 
 jobs:
-  wasm:
-    name: WebAssembly (the verifier page and the console's checks)
+  build-wasm:
+    name: WebAssembly (${{ matrix.builder }})
+    strategy:
+      matrix:
+        builder: [first, second]
     runs-on: ubuntu-latest
     container: gcc:16-trixie
     timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: The tag is the project's version
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -46,11 +56,49 @@ jobs:
         run: |
           .github/scripts/install-linux-tools.sh
           .github/scripts/install-emscripten.sh
-          (. /opt/emsdk/emsdk_env.sh && tools/wasm/build.sh build/wasm)
+          (. /opt/emsdk/emsdk_env.sh && tools/wasm/build.sh "build/${{ matrix.builder }}")
+      - name: Collect distributable files
+        run: |
+          mkdir -p build/output
+          cp build/${{ matrix.builder }}/{kanhe-verify.html,kanhe-verifier.js,kanhe-console.mjs,kanhe-console.wasm} build/output/
+      # Each tag builder vouches only for its own outputs. A later job
+      # compares both sets before anything may enter the draft release.
+      - name: Attest this builder's outputs
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: "build/output/*"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: wasm
-          path: build/wasm
+          name: wasm-${{ matrix.builder }}
+          path: build/output
+          if-no-files-found: error
+
+  # Build on different runners with separate SDK and dependency caches.
+  # No package or release can proceed if even one byte differs.
+  wasm:
+    name: Compare independent WebAssembly builds
+    needs: build-wasm
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: wasm-*
+          path: build
+      - name: Compare the page, verifier module and console checks
+        run: |
+          mkdir -p build/proof
+          python3 tools/wasm/compare.py build/wasm-first build/wasm-second \
+              --commit "$GITHUB_SHA" > build/proof/verifier-builds.json
+          cp build/wasm-first/kanhe-verify.html build/proof/
+          cat build/proof/verifier-builds.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verifier-packages
+          path: build/proof
+          if-no-files-found: error
 
   linux:
     name: Linux packages
@@ -62,13 +110,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: wasm
+          name: wasm-first
           path: build/wasm
       - name: Package
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends cmake ninja-build libssl-dev libp11-kit-dev rpm
+          apt-get install -y --no-install-recommends cmake ninja-build libssl-dev libp11-kit-dev rpm ca-certificates python3-venv
           WASM_DIR="$PWD/build/wasm" tools/package/linux.sh build/packages
+      - name: Verify old evidence, upgrade and recover after interrupted writes
+        timeout-minutes: 8
+        run: |
+          python3 -m venv /opt/python-verifier
+          /opt/python-verifier/bin/pip install --disable-pip-version-check --no-cache-dir -r verifiers/python/requirements.txt
+          /opt/python-verifier/bin/python -B tools/compat/release.py build/package-release/bin
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-packages
@@ -83,7 +137,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: wasm
+          name: wasm-first
           path: build/wasm
       - name: Package
         run: |

@@ -358,6 +358,11 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME procurement_rules
         COMMAND ${Python3_EXECUTABLE} -B -m unittest discover
             -s ${PROJECT_SOURCE_DIR}/examples/procure-to-pay)
+    add_test(NAME compare_wasm_builds
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/wasm/test_compare.py)
+    add_test(NAME demo_verify_build
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/examples/verify-build/demo.py
+            $<TARGET_FILE:kanhe>)
     add_test(NAME verifier_conformance
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/verifiers/conformance.py
             $<TARGET_FILE:kanhe> ${PROJECT_SOURCE_DIR}/testvectors/evidence-v1.json)
