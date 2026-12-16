@@ -135,6 +135,8 @@ run export "$R1" --log-key log.key --disclose title,result --with-attachments --
 compare "agent's record, four endorsers, disclosures, attachments" a-r1.cbor verified \
     --ledger-id "$LEDGER_A" --attachment report.pdf=report.pdf
 compare "the same, without the expected ledger id" a-r1.cbor verified
+compare "two unmet recipient rules" a-r1.cbor failed --require-membership --require-attachments
+compare "complete and current through the checkpoint" a-r1.cbor verified --require-current
 compare "the same, for another ledger id" a-r1.cbor failed --ledger-id "$(printf '0%.0s' {1..64})"
 compare "a wrong attachment content" a-r1.cbor failed --ledger-id "$LEDGER_A" \
     --attachment report.pdf=photo.jpg --attachment photo.jpg=photo.jpg
@@ -313,6 +315,25 @@ token one.cnf "$(printf 'ab%.0s' {1..32})" sha256 other.tst
 mutate c-c1.cbor c-other.cbor add-anchor other.tst
 compare "a token over another checkpoint" c-other.cbor failed
 
+# Check the same eighteen combinations as the CLI, MCP and browser suites.
+bash "$REPO/examples/trust-workflow/prepare.sh" "$KANHE" "$WORK/recipient" > /dev/null
+head -c 7 recipient/a.cbor > recipient/short.cbor
+for trust in ab b; do
+    keys=(--witness recipient/b.pub)
+    if [ "$trust" = ab ]; then keys+=(--witness recipient/a.pub); fi
+    for minimum in 0 1 2; do
+        for proof in a b short; do
+            observed=1
+            if [ "$proof" = b ] && [ "$trust" = ab ]; then observed=2; fi
+            if [ "$proof" = a ] && [ "$trust" = b ]; then observed=0; fi
+            outcome=verified
+            if [ "$proof" = short ] || [ "$minimum" -gt "$observed" ]; then outcome=failed; fi
+            compare "proof $proof with $trust trusted, minimum $minimum" "recipient/$proof.cbor" "$outcome" \
+                --ledger-id "$(cat recipient/issuer.id)" "${keys[@]}" --min-witnesses "$minimum"
+        done
+    done
+done
+
 # --- Open witness networks (spec v0.13, section 10.2) ------------------------------
 # Witnesses written from c2sp.org's texts (c2sp_witness.py, beside this
 # script) cosign a SHA-256 ledger's checkpoint notes, with Ed25519 and with
@@ -365,6 +386,39 @@ compare "the same, four required" n-n1-all.cbor failed --witness nwit.pub --witn
     --witness-vkey "$NV_ML" --min-witnesses 4
 compare "the ledger witness and one network witness trusted" n-n1-all.cbor verified --witness nwit.pub \
     --witness-vkey "$NV_ML" --min-witnesses 2
+# The exact public inputs travel in the recipient's file. The clocks are
+# local observations, so check each timestamp and compare the decisions.
+run trust policy create --name Example --out recipient.kanhepolicy --ledger-id "$N_ID" \
+    --witness nwit.pub --witness-vkey "$NV_ED" --witness-vkey "$NV_ML" --min-witnesses 3 \
+    --tsa-root one-root.pem --min-timestamps 1 > /dev/null
+run verify n-n1-all.cbor --policy recipient.kanhepolicy --json > saved-cpp.json
+pyverify n-n1-all.cbor --policy recipient.kanhepolicy --json > saved-python.json
+"$PYTHON" - <<'PY'
+import hashlib, json
+from pathlib import Path
+first, second = (json.loads(Path(name).read_bytes())["preflight"]
+                 for name in ["saved-cpp.json", "saved-python.json"])
+for decision in [first, second]:
+    assert decision.pop("evaluated_at").endswith("Z")
+    assert decision["policy"]["sha256"] == hashlib.sha256(Path("recipient.kanhepolicy").read_bytes()).hexdigest()
+    assert decision["policy"]["status"] == "met"
+assert first == second
+PY
+# Signed zero is an integer. No rounding or conversion of floats or booleans.
+for item in -0:0 0:0 9007199254740991:3 -1:2 1.0:2 true:2 9007199254740992:2 18446744073709551615:2; do
+    value="${item%:*}" expected="${item#*:}"
+    sed "s/\"min_witnesses\": 3/\"min_witnesses\": $value/" recipient.kanhepolicy > count.kanhepolicy
+    cpp=0
+    py=0
+    run verify n-n1-all.cbor --policy count.kanhepolicy --json > /dev/null 2>&1 || cpp=$?
+    pyverify n-n1-all.cbor --policy count.kanhepolicy --json > /dev/null 2>&1 || py=$?
+    [ "$cpp" = "$expected" ] && [ "$py" = "$expected" ] ||
+        fail "policy threshold $value expected $expected, got C++ $cpp and Python $py"
+done
+run trust policy revoke recipient.kanhepolicy > /dev/null
+if pyverify n-n1-all.cbor --policy recipient.kanhepolicy > /dev/null 2>&1; then
+    fail "the independent verifier accepted a revoked policy"
+fi
 # A later checkpoint: the network's anchor is proven consistent with it; then
 # one witness cosigns that one too (exports carry each witness's latest).
 run record endorse "$N1" --as nroot.key --role surveyor > /dev/null

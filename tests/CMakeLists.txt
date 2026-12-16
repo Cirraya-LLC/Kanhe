@@ -290,6 +290,8 @@ add_test(NAME claims_end_to_end
 add_test(NAME sources_end_to_end
     COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/cli/sources.sh $<TARGET_FILE:kanhe>)
 # Trust nodes: memberships, their proofs, and the evidence that carries them.
+add_test(NAME preflight_end_to_end
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/cli/preflight.sh $<TARGET_FILE:kanhe>)
 add_test(NAME trust_end_to_end
     COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/cli/trust.sh $<TARGET_FILE:kanhe>)
 # Records published at a private address (a certificate's QR code).

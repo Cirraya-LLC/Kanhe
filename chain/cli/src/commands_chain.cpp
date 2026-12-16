@@ -9,6 +9,32 @@
 
 namespace kanhe::cli {
 
+namespace {
+
+/// Saved policies and one-off verification take the same trust inputs.
+std::vector<OptionSpec> trust_options(std::vector<OptionSpec> extra) {
+    std::vector<OptionSpec> options{
+        {"ledger-id", "ID", "The issuer's ledger id, learned out of band"},
+        {"witness", "PUBKEY", "Trust this witness's public key file", false, true},
+        {"witness-vkey", "VKEY",
+         "Trust this open-network witness by verifier key (counts toward --min-witnesses)", false,
+         true},
+        {"min-witnesses", "N", "Require N distinct trusted witnesses"},
+        {"tsa-root", "FILE", "Trust time-stamp authorities under a root (PEM or DER)", false, true},
+        {"min-timestamps", "N", "Require N distinct trusted time-stamp authorities"},
+        {"trust-node", "LEDGER=NAME", "Trust this node's memberships, naming it NAME", false, true},
+        {"require-membership", "",
+         "Require verified membership at registration from a trusted node"},
+        {"require-current", "",
+         "Require complete history, a current record and live claim source at checkpoint"},
+        {"require-attachments", "", "Require matching contents for every listed attachment"},
+        distrust_option};
+    options.insert(options.end(), extra.begin(), extra.end());
+    return options;
+}
+
+} // namespace
+
 std::vector<CommandSpec> chain_commands() {
     return {
         // ------------------------------------------------------------------
@@ -1091,6 +1117,45 @@ std::vector<CommandSpec> chain_commands() {
          "was endorsed as this credential by the device whose key signed it, and every claim,\n"
          "the issuer's name, and the date are what the evidence shows. A status list that\n"
          "disagrees with the ledger fails. Exit status 3 when it does not verify."},
+        {{"trust", "policy", "create"},
+         "Save public trust inputs and record requirements for offline reuse",
+         "Trust policies",
+         "",
+         0,
+         0,
+         trust_options({{"name", "NAME", "A local label for this policy", true},
+                        {"out", "FILE", "A new .kanhepolicy file", true}}),
+         cmd_policy_create,
+         "This file contains public keys, certificates, trust nodes and local requirements.\n"
+         "Keep it apart from incoming evidence. Confirm the SHA-256 through a trusted channel.\n"
+         "  kanhe trust policy create --name Vendor --witness auditor.pub --min-witnesses 1\n"
+         "    --require-current --out vendor.kanhepolicy"},
+        {{"trust", "policy", "show"},
+         "Inspect a local policy, its public trust inputs and SHA-256",
+         "Trust policies",
+         "FILE",
+         1,
+         1,
+         {},
+         cmd_policy_show},
+        {{"trust", "policy", "list"},
+         "List .kanhepolicy files in a directory, including revoked ones",
+         "Trust policies",
+         "DIR",
+         1,
+         1,
+         {},
+         cmd_policy_list},
+        {{"trust", "policy", "revoke"},
+         "Disable this local policy file, retaining its settings",
+         "Trust policies",
+         "FILE",
+         1,
+         1,
+         {},
+         cmd_policy_revoke,
+         "Only this file changes. Distribute the change separately to anyone holding a copy.\n"
+         "It has no effect on the ledger, on other copies or on historical approvals."},
         {{"trust", "member", "add"},
          "Register a membership: your word that a ledger belongs to whom you name",
          "Trust nodes",
@@ -1576,29 +1641,25 @@ std::vector<CommandSpec> chain_commands() {
          "BUNDLE",
          1,
          1,
-         with({{"ledger-id", "ID", "The issuer's ledger id, learned out of band"},
-               {"witness", "PUBKEY", "Trust this witness's public key file", false, true},
-               {"witness-vkey", "VKEY",
-                "Trust this open network's witness, by its verifier key (spec v0.13); it counts "
-                "toward --min-witnesses",
-                false, true},
-               {"min-witnesses", "N", "Fail unless at least N trusted witnesses cosigned"},
-               {"tsa-root", "FILE",
-                "Trust time-stamp authorities under this root certificate (PEM or DER)", false,
-                true},
-               {"min-timestamps", "N",
-                "Fail unless at least N trusted time-stamp authorities stamped it"},
-               {"attachment", "NAME=FILE", "Check an attachment's content", false, true},
-               {"trust-node", "LEDGER=NAME",
-                "Believe this trust node's memberships, naming it NAME (spec v0.16)", false, true},
-               distrust_option,
-               {"range-context", "HEX",
-                "Require every range proof to carry this context, a fresh challenge you gave the "
-                "prover (1 to 64 bytes in hex; spec v0.22)"},
-               {"follow", "DIR",
-                "Follow the record's sources through their own evidence, found in DIR, level by "
-                "level"}}),
+         trust_options(
+             {{"preflight", "",
+               "Explain evidence and local policy separately and include evaluation time"},
+              {"policy", "FILE",
+               "Apply one local .kanhepolicy file instead of separate trust settings"},
+              {"policy-sha256", "HEX", "Require this exact policy file (lowercase SHA-256)"},
+              {"attachment", "NAME=FILE", "Check an attachment's content", false, true},
+              {"range-context", "HEX",
+               "Require every range proof to carry this context, a fresh challenge you gave the "
+               "prover (1 to 64 bytes in hex; spec v0.22)"},
+              {"follow", "DIR",
+               "Follow the record's sources through their own evidence, found in DIR, level by "
+               "level"}}),
          cmd_verify,
+         "The JSON preflight distinguishes evidence failure from unmet local requirements.\n"
+         "Exit 3 refuses either. A pass confers no permission to act. --preflight or --policy\n"
+         "adds the local check time. A saved policy can be combined with attachments, a\n"
+         "range challenge and a compatible ledger ID. Its rules apply to this record only.\n"
+         "  kanhe verify proof.cbor --policy vendor.kanhepolicy --json\n\n"
          "With --follow, each source's evidence in DIR (any file there that is complete\n"
          "evidence of it, as its ledger exported it) is verified on its own, and its sources\n"
          "in turn: the report ends with the chain, and warns of any source revoked or\n"
@@ -3532,6 +3593,8 @@ std::vector<CommandSpec> chain_commands() {
          0,
          with({ledger_option,
                {"as", "KEY", "The agent's key file", true},
+               {"policy", "FILE", "Pin a local trust policy for kanhe_verify_evidence at startup"},
+               {"policy-sha256", "HEX", "Require this exact policy file (lowercase SHA-256)"},
                {"log-key", "KEY",
                 "The ledger's log key file: lets the agent's contract consents travel as "
                 "evidence"},

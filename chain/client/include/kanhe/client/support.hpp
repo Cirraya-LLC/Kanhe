@@ -41,9 +41,11 @@ using verifier::kind_label;
 using kanhe::unwrap;
 
 [[nodiscard]] Bytes read_file(const std::filesystem::path& path);
-/// Writes atomically (temporary file, fsync, rename). `private_file` sets
-/// permissions to owner-only.
-void write_file(const std::filesystem::path& path, ByteView data, bool private_file);
+enum class IfExists { replace, fail };
+/// Publishes a fully written file atomically. IfExists::fail also protects
+/// against concurrent creators. Private files grant access only to the owner.
+void write_file(const std::filesystem::path& path, ByteView data, bool private_file,
+                IfExists existing = IfExists::replace);
 /// A pkcs11: URI with any pin-value hidden, for printing.
 [[nodiscard]] std::string redact_pin(std::string_view uri);
 

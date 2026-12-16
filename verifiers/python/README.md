@@ -96,12 +96,24 @@ PYTHONPATH=verifiers/python .venv/bin/python -m kanhe_verify evidence.cbor --led
 PYTHONPATH=verifiers/python .venv/bin/python -m kanhe_verify contract deal.cbor --ledger-id <home-id>
 ```
 
-Its two commands mirror the reference implementation's, with the same options, exit codes, and
-JSON fields:
+The record verifier also reads a recipient’s local `.kanhepolicy` file.
+Supply the SHA-256 pin obtained from the policy owner. Direct checks can use
+`--preflight`, `--require-current`, `--require-membership` and
+`--require-attachments`. A policy file supplies the trust settings and
+requirements as a unit. See the [practice inbox, exit codes and decision
+fields](../../examples/trust-workflow/README.md#1-receive-a-report).
+
+```sh
+PYTHONPATH=verifiers/python .venv/bin/python -m kanhe_verify report.cbor \
+    --policy receiving.kanhepolicy --policy-sha256 "$PIN" \
+    --attachment report.pdf=report.pdf --json
+```
+
+The commands mirror the C++ implementation's options, exit codes and JSON fields.
 
 | This verifier | Mirrors | Options besides `--json` |
 |---|---|---|
-| `python3 -m kanhe_verify BUNDLE` | `kanhe verify` | `--ledger-id`, `--witness`, `--witness-vkey`, `--min-witnesses`, `--tsa-root`, `--min-timestamps`, `--trust-node LEDGER=NAME`, `--distrust ALG@YYYY-MM-DD`, `--attachment NAME=FILE`, `--range-context HEX`, `--range-helper PROGRAM` |
+| `python3 -m kanhe_verify BUNDLE` | `kanhe verify` | `--ledger-id`, `--witness`, `--witness-vkey`, `--min-witnesses`, `--tsa-root`, `--min-timestamps`, `--trust-node LEDGER=NAME`, `--distrust ALG@YYYY-MM-DD`, `--attachment NAME=FILE`, `--range-context HEX`, `--range-helper PROGRAM`, `--preflight`, `--policy FILE`, `--policy-sha256 HEX`, `--require-current`, `--require-attachments`, `--require-membership` |
 | `python3 -m kanhe_verify contract FILE` | `kanhe contract verify` | `--ledger-id`, `--witness`, `--witness-vkey`, `--min-witnesses`, `--tsa-root`, `--min-timestamps`, `--trust-node LEDGER=NAME`, `--distrust ALG@YYYY-MM-DD`, `--require-presence`, `--require-answered`, `--deploy-out FILE` |
 
 Exit codes: 0 verified, 1 a usage error, 2 an input file that cannot be read (or a

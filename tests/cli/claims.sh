@@ -83,6 +83,10 @@ R="$(run verify claim2.cbor --ledger-id "$LEDGER_ID" --json)"
 [ "$(echo "$R" | json 'd["record"]["claim"]["source_status"]')" = revoked ] ||
     fail "the source revoked since"
 run verify claim2.cbor --ledger-id "$LEDGER_ID" | contains "REVOKED since"
+expect_exit 3 verify claim2.cbor --ledger-id "$LEDGER_ID" --require-current --json
+[ "$(json 'd["preflight"]["policy"]["reasons"]' < out.txt)" = "['claim_source_inactive']" ] ||
+    fail "a current claim must have a live source"
+run verify claim.cbor --ledger-id "$LEDGER_ID" --require-current > /dev/null
 [ "$(run claim list --source "$PAYSLIP" --json | json 'd[0]["status"]')" = "source revoked" ]
 # A revoked record is no source.
 expect_exit 2 claim issue "$PAYSLIP" --as root.key --if 'age >= 18'

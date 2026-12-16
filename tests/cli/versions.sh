@@ -95,12 +95,15 @@ run export "$V1" --log-key log.key --out old.cbor > /dev/null
 run verify old.cbor --ledger-id "$LEDGER_ID" > old.txt
 contains "Superseded   by a newer version, id ${V2:0:12}" old.txt
 contains "superseded by a new version (example.school.form/1, id ${V2:0:12})" old.txt
+expect_exit 3 verify old.cbor --ledger-id "$LEDGER_ID" --require-current --json
+[ "$(json 'd["preflight"]["policy"]["reasons"]' < out.txt)" = "['superseded']" ] ||
+    fail "old evidence is authentic but superseded"
 REPORT="$(run verify old.cbor --ledger-id "$LEDGER_ID" --json)"
 [ "$(echo "$REPORT" | json 'd["record"]["superseded_by"]')" = "$V2" ] || fail "report superseded_by"
 [ "$(echo "$REPORT" | json 'd["complete"]')" = True ] || fail "the old version's report is complete"
 [ "$(echo "$REPORT" | json '[e["new_version"] for e in d["events"]][-1]')" = "$V2" ] || fail "event new_version"
 run export "$V4" --log-key log.key --out new.cbor > /dev/null
-REPORT="$(run verify new.cbor --ledger-id "$LEDGER_ID" --json)"
+REPORT="$(run verify new.cbor --ledger-id "$LEDGER_ID" --require-current --json)"
 [ "$(echo "$REPORT" | json 'd["record"]["supersedes"]')" = "$V3" ] || fail "report supersedes"
 [ "$(echo "$REPORT" | json 'd["record"]["superseded_by"]')" = None ] || fail "the latest is not superseded"
 run verify new.cbor --ledger-id "$LEDGER_ID" | contains "Supersedes   the earlier version, id ${V3:0:12}"

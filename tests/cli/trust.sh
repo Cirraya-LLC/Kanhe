@@ -108,6 +108,12 @@ run checkpoint create --ledger school --log-key s-log.key > /dev/null
 run export "$CERT" --ledger school --log-key s-log.key --out cert.cbor > /dev/null
 R="$(run verify cert.cbor --ledger-id "$SCHOOL" --trust-node "$NODE=HK Trust" --json)"
 [ "$(echo "$R" | json 'd["verified"]')" = True ] || fail "verified"
+# The cached proof predates registration. The protocol still reports the last
+# known standing, but the recipient needs a proof through the record's time.
+[ "$(echo "$R" | json 'd["preflight"]["policy"]["verified_member_at_record"]')" = False ] ||
+    fail "an earlier proof cannot establish membership at registration"
+expect_exit 3 verify cert.cbor --ledger-id "$SCHOOL" --trust-node "$NODE=HK Trust" --require-membership
+expect_exit 3 verify cert.cbor --require-membership
 [ "$(echo "$R" | json 'd["memberships"][0]["trusted"]')" = True ] || fail "trusted"
 [ "$(echo "$R" | json 'd["memberships"][0]["trust_node_name"]')" = "HK Trust" ] || fail "named by the list"
 [ "$(echo "$R" | json 'd["memberships"][0]["name"]')" = "Kowloon Example School" ] || fail "whom it names"
@@ -133,6 +139,9 @@ run backup create --ledger node --log-key n-log.key --out node-then.cxb > /dev/n
 run export "$CERT" --ledger school --log-key s-log.key --out cert2.cbor > /dev/null
 R="$(run verify cert2.cbor --ledger-id "$SCHOOL" --trust-node "$NODE=HK Trust" --json)"
 [ "$(echo "$R" | json 'd["memberships"][0]["at_record"]')" = active ] || fail "active when issued"
+# Historical acceptance remains distinct from deciding to start a new relationship.
+run verify cert2.cbor --trust-node "$NODE=HK Trust" --require-membership --json |
+    json 'd["preflight"]["policy"]["status"]' | contains -x met
 [ "$(echo "$R" | json 'd["memberships"][0]["at_checkpoint"]')" = suspended ] || fail "suspended since"
 run trust member resume "$M" --ledger node --as n-root.key | contains "resumed membership"
 run trust member end "$M" --ledger node --as n-root.key | contains "ended membership"

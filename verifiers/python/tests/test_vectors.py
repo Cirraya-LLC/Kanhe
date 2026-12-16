@@ -22,7 +22,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 from kanhe_verify import cbor, claims, cose, crypto, merkle, presence, protocol, rules, statetree  # noqa: E402
-from kanhe_verify import access, cli, memberships, timestamps, evidence, report  # noqa: E402
+from kanhe_verify import access, cli, memberships, timestamps, evidence, preflight, report  # noqa: E402
 from kanhe_verify.errors import VerifyError  # noqa: E402
 
 import vector_bundles  # noqa: E402
@@ -620,6 +620,23 @@ class TrustNodes(unittest.TestCase):
         self.assertEqual(result.memberships, [])
         self.assertEqual(report.to_json(result)["memberships"], [])
 
+    def test_membership_proof_coverage(self):
+        case = self.d["bundles"]["valid"][0]
+        nodes = {hx(t["ledger"]): t["name"] for t in case["trust_nodes"]}
+        result = evidence.verify_bundle(hx(case["bundle"]), trust_nodes=nodes)
+        args = cli._bundle_parser().parse_args(["bundle.cbor", "--require-membership"])
+        preflight.configure(args)
+        m = result.memberships[0]
+        for offset, standing, accepted in [(-1, "active", False), (0, "active", True), (1, "suspended", True)]:
+            with self.subTest(offset=offset):
+                m.checkpoint_time = m.record_time + offset
+                m.at_checkpoint = standing
+                check = preflight.evaluate(args, result)
+                self.assertEqual(check["evidence"]["status"], "verified")
+                self.assertEqual(check["policy"]["verified_member_at_record"], accepted)
+                self.assertEqual(check["policy"]["reasons"], [] if accepted else ["missing_verified_membership"])
+                self.assertEqual(m.at_record, "active")
+
     def _cli(self, argv) -> tuple:
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -653,6 +670,14 @@ class TrustNodes(unittest.TestCase):
                     self.assertEqual(self._cli([str(path), "--trust-node", bad])[0], cli.EXIT_USAGE)
             twice = ["--trust-node", f"{node['ledger']}=A", "--trust-node", f"{node['ledger']}=B"]
             self.assertEqual(self._cli([str(path)] + twice)[0], cli.EXIT_USAGE)
+            for repeated in (["--policy", "first", "--policy", "second"],
+                             ["--policy-sha256", "a" * 64, "--policy-sha256", "b" * 64],
+                             ["--min-witnesses", "2", "--min-witnesses=0"],
+                             ["--min-timestamps", "0", "--min-timestamps", "0"],
+                             ["--ledger-id", "00" * 32, "--ledger-id", case["ledger"]],
+                             ["--require-current", "--require-current"]):
+                with self.subTest(repeated=repeated):
+                    self.assertEqual(self._cli([str(path), *repeated])[0], cli.EXIT_USAGE)
             refused = self.d["bundles"]["refused"][0]
             path.write_bytes(hx(refused["bundle"]))
             self.assertEqual(self._cli([str(path), "--json"])[0], cli.EXIT_NOT_VERIFIED)

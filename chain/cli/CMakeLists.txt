@@ -60,6 +60,7 @@ kanhe_program(kanhe
     src/cmd_contracts.cpp
     src/cmd_credentials.cpp
     src/cmd_evidence.cpp
+    src/cmd_policy.cpp
     src/cmd_executor.cpp
     src/cmd_keeper.cpp
     src/cmd_keys.cpp

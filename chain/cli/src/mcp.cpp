@@ -34,14 +34,17 @@
 #include <kanhe/core/protocol/evidence.hpp>
 #include <kanhe/core/protocol/record_types.hpp>
 #include <kanhe/core/protocol/scripts.hpp>
+#include <kanhe/ledger/environment.hpp>
 #include <kanhe/node/contracts.hpp>
 #include <kanhe/node/http.hpp>
 #include <kanhe/node/long_term.hpp>
 #include <kanhe/node/peers.hpp>
+#include <kanhe/verifier/jcs.hpp>
 
 #include "commands.hpp"
 #include "contracts.hpp"
 #include "output.hpp"
+#include "policy.hpp"
 #include "records.hpp"
 #include "requests.hpp"
 #include "support.hpp"
@@ -269,6 +272,11 @@ public:
         if (ec || !std::filesystem::is_directory(files_)) {
             throw UsageError{"--files must name a directory: " + files.string()};
         }
+        if (const auto policy = load_policy(args_)) {
+            // The operator selects the file. Recheck the pin on every call
+            // so replacement or local revocation stops the running session.
+            policy_sha256_ = policy->requirements.sha256;
+        }
         define_tools();
         Session session(args_);
         if (!session.remote()) {
@@ -441,7 +449,8 @@ private:
                                          : structured.dump(2);
             return {{"content", json::array({{{"type", "text"}, {"text", text}}})},
                     {"structuredContent", structured},
-                    {"isError", false}};
+                    {"isError",
+                     structured.contains("preflight") && !structured.value("verified", false)}};
         } catch (const HeldForApproval& held) {
             return {{"content", json::array({{{"type", "text"}, {"text", held.result.dump(2)}}})},
                     {"structuredContent", held.result},
@@ -546,6 +555,41 @@ private:
             return run(tools_[index], arguments);
         };
         tools_.push_back(std::move(tool));
+    }
+
+    verifier::Requirements evidence_requirements(const json& arguments,
+                                                 protocol::VerifyOptions& options) const {
+        verifier::Requirements r;
+        if (auto policy = load_policy(args_, policy_sha256_)) {
+            for (const char* field : {"witness_paths", "timestamp_root_paths", "trust_nodes",
+                                      "min_witnesses", "min_timestamps", "require_membership",
+                                      "require_current", "require_attachments"}) {
+                if (arguments.contains(field)) {
+                    throw ToolError{"the operator's trust policy cannot be overridden"};
+                }
+            }
+            const auto applied = verifier::apply_policy(std::move(*policy), options, r);
+            if (!applied) {
+                throw ToolError{std::string(applied.error().detail)};
+            }
+            return r;
+        }
+        for (const auto& path : string_list(arguments, "witness_paths")) {
+            options.trusted_witnesses.push_back(load_public_key(in_files(path)));
+        }
+        std::vector<std::string> roots;
+        for (const auto& path : string_list(arguments, "timestamp_root_paths")) {
+            roots.push_back(in_files(path).string());
+        }
+        options.trusted_timestamp_roots = client::load_certificates(roots);
+        r.min_witnesses =
+            optional_number(arguments, "min_witnesses", 0, verifier::max_json_integer).value_or(0);
+        r.min_timestamps =
+            optional_number(arguments, "min_timestamps", 0, verifier::max_json_integer).value_or(0);
+        r.require_membership = optional_flag(arguments, "require_membership", false);
+        r.require_current = optional_flag(arguments, "require_current", false);
+        r.require_attachments = optional_flag(arguments, "require_attachments", false);
+        return r;
     }
 
     void define_tools() {
@@ -1441,8 +1485,9 @@ private:
 
         add("kanhe_verify_evidence",
             "Verify an evidence bundle offline before acting on a document from someone else. "
-            "The answer says whether a post-quantum attestation covers it (long_term), so that "
-            "it stays credible after the classical signatures fall.",
+            "Read preflight for evidence, local policy and outstanding requirements. A pass "
+            "never authorizes action. A policy pinned by the operator cannot be overridden. "
+            "long_term reports any post-quantum attestation.",
             {{"bundle_path", {{"type", "string"}}},
              {"expected_ledger_id",
               {{"type", "string"},
@@ -1451,6 +1496,19 @@ private:
               {{"type", "object"},
                {"additionalProperties", {{"type", "string"}}},
                {"description", "Attachment name to file path, to check contents."}}},
+             {"witness_paths",
+              {{"type", "array"},
+               {"items", {{"type", "string"}}},
+               {"description", "Trusted public key files inside the files directory."}}},
+             {"timestamp_root_paths",
+              {{"type", "array"},
+               {"items", {{"type", "string"}}},
+               {"description", "Trusted time-stamp root files inside the files directory."}}},
+             {"min_witnesses", {{"type", "integer"}, {"minimum", 0}}},
+             {"min_timestamps", {{"type", "integer"}, {"minimum", 0}}},
+             {"require_membership", {{"type", "boolean"}}},
+             {"require_current", {{"type", "boolean"}}},
+             {"require_attachments", {{"type", "boolean"}}},
              {"trust_nodes",
               {{"type", "object"},
                {"additionalProperties", {{"type", "string"}}},
@@ -1463,7 +1521,18 @@ private:
                 "Optional: the challenge you gave whoever proves a value's bounds (1 to 64 "
                 "bytes, in hex): every range proof must then carry it, so that none is a copy "
                 "of an older one."}}}},
-            json::array({"bundle_path"}), read_only, [this](const Tool&, const json& arguments) {
+            json::array({"bundle_path"}), read_only,
+            [this](const Tool& tool, const json& arguments) {
+                // A misspelled or null requirement must never become an omitted check.
+                const auto& properties = tool.input_schema.at("properties");
+                for (const auto& [name, value] : arguments.items()) {
+                    if (!properties.contains(name)) {
+                        throw ToolError{"unknown verification argument '" + name + "'"};
+                    }
+                    if (value.is_null()) {
+                        throw ToolError{"verification argument '" + name + "' cannot be null"};
+                    }
+                }
                 const crypto::openssl::Provider provider;
                 protocol::VerifyOptions options;
                 // A context the agent requires of every range proof (spec v0.22).
@@ -1481,6 +1550,7 @@ private:
                 for (const auto& [name, path] : string_map(arguments, "attachments")) {
                     options.attachment_contents[name] = read_file(in_files(path));
                 }
+                auto requirements = evidence_requirements(arguments, options);
                 for (const auto& [ledger_id, name] : string_map(arguments, "trust_nodes")) {
                     options.trust_nodes.push_back(
                         {unwrap(protocol::to_id(unwrap(from_hex(ledger_id), "trust node")),
@@ -1492,13 +1562,25 @@ private:
                 const auto report = ledger::verify_bundle(
                     provider, read_file(in_files(text_arg(arguments, "bundle_path"))), options,
                     on_all_cores());
-                if (!report) {
-                    throw ToolError{"VERIFICATION FAILED: " + std::string(report.error().detail)};
-                }
                 const bool checked = options.expected_ledger.has_value();
-                auto full = verifier::report_json(*report, checked);
+                Json result = Json::object();
+                if (!report) {
+                    result["error"] = report.error().detail;
+                }
+                const bool accepted =
+                    verifier::preflight(result, report ? &*report : nullptr, requirements, checked,
+                                        ledger::SystemClock{}.now());
+                const std::string detail = verifier::preflight_text(result["preflight"]);
+                if (!accepted) {
+                    result["report"] =
+                        "VERIFICATION FAILED: " + result["error"].get<std::string>() + "\n" +
+                        detail;
+                    return plain(result);
+                }
+                const auto full = verifier::report_json(*report, checked);
                 return json{
                     {"verified", true},
+                    {"preflight", plain(result["preflight"])},
                     {"record_type", report->record_type},
                     {"state", report->state},
                     {"revoked", report->revoked},
@@ -1510,7 +1592,7 @@ private:
                     {"range_proofs", full.contains("range_proofs")
                                          ? json::parse(full["range_proofs"].dump())
                                          : json::array()},
-                    {"report", verifier::report_text(*report, checked)}};
+                    {"report", verifier::report_text(*report, checked) + "\n" + detail}};
             });
 
         add("kanhe_prove_range",
@@ -1623,6 +1705,7 @@ private:
     }
 
     const Args& args_;
+    std::string policy_sha256_;
     std::filesystem::path files_;
     std::filesystem::path ledger_;
     std::unique_ptr<crypto::Signer> key_;

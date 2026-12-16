@@ -15,9 +15,11 @@
 #include <kanhe/core/protocol/log.hpp>
 #include <kanhe/core/protocol/record.hpp>
 #include <kanhe/core/protocol/witness.hpp>
+#include <kanhe/ledger/environment.hpp>
 
 #include "commands.hpp"
 #include "output.hpp"
+#include "policy.hpp"
 #include "records.hpp"
 
 namespace kanhe::cli {
@@ -689,26 +691,35 @@ Json follow(const protocol::EvidenceReport& report, const FollowIndex& index,
 
 int cmd_verify(const Args& args) {
     const crypto::openssl::Provider provider;
-    const protocol::VerifyOptions options = verify_options(args);
+    auto options = verify_options(args);
+    const auto requirements = check_requirements(args, options);
+    const bool checked = options.expected_ledger.has_value();
     const auto report = ledger::verify_bundle(provider, read_file(args.positional().front()),
                                               options, on_all_cores());
+    const bool explain = args.has("preflight") || args.has("policy") ||
+                         requirements.require_membership || requirements.require_current ||
+                         requirements.require_attachments;
+    std::optional<protocol::Timestamp> evaluated;
+    if (args.has("preflight") || args.has("policy")) {
+        evaluated = ledger::SystemClock{}.now();
+    }
+    Json out = report && args.json() ? report_json(*report, checked) : Json::object();
+    if (!report) {
+        out["error"] = report.error().detail;
+    }
+    const bool verified =
+        verifier::preflight(out, report ? &*report : nullptr, requirements, checked, evaluated);
     if (!report) {
         if (args.json()) {
-            print_json({{"verified", false}, {"error", report.error().detail}});
+            print_json(out);
         } else {
             std::println("VERIFICATION FAILED: {}", report.error().detail);
+            if (explain) {
+                std::println("{}", verifier::preflight_text(out["preflight"]));
+            }
         }
         return exit_not_verified;
     }
-    const bool mismatch = verifier::has_attachment_mismatch(*report);
-    const std::uint64_t min_witnesses =
-        args.has("min-witnesses") ? parse_number(*args.get("min-witnesses"), "--min-witnesses") : 0;
-    const bool too_few_witnesses = report->trusted_cosignatures < min_witnesses;
-    const std::uint64_t min_timestamps =
-        args.has("min-timestamps") ? parse_number(*args.get("min-timestamps"), "--min-timestamps")
-                                   : 0;
-    const bool too_few_timestamps = report->trusted_timestamp_authorities < min_timestamps;
-    const bool verified = !mismatch && !too_few_witnesses && !too_few_timestamps;
     // Where it came from (v0.18), followed through the sources' own
     // evidence in a directory: each verified on its own, against its own
     // ledger.
@@ -725,19 +736,8 @@ int cmd_verify(const Args& args) {
         chain = follow(*report, index, seen, 1, warnings, chain_text);
     }
     if (args.json()) {
-        Json out = report_json(*report, options.expected_ledger.has_value());
-        out["verified"] = verified;
         if (!chain.is_null()) {
             out["chain"] = {{"sources", chain}, {"revoked_or_replaced", warnings}};
-        }
-        if (mismatch) {
-            out["error"] = "an attachment does not match its commitment";
-        } else if (too_few_witnesses) {
-            out["error"] = std::format("{} trusted witness cosignatures, {} required",
-                                       report->trusted_cosignatures, min_witnesses);
-        } else if (too_few_timestamps) {
-            out["error"] = std::format("{} trusted time-stamp authorities, {} required",
-                                       report->trusted_timestamp_authorities, min_timestamps);
         }
         print_json(out);
     } else {
@@ -751,16 +751,11 @@ int cmd_verify(const Args& args) {
                              warnings, warnings == 1 ? "" : "s", warnings == 1 ? "was" : "were");
             }
         }
-        if (mismatch) {
-            std::println("\nVERIFICATION FAILED: an attachment does not match its commitment");
+        if (explain) {
+            std::println("\n{}", verifier::preflight_text(out["preflight"]));
         }
-        if (too_few_witnesses) {
-            std::println("\nVERIFICATION FAILED: {} trusted witness cosignatures, {} required",
-                         report->trusted_cosignatures, min_witnesses);
-        }
-        if (too_few_timestamps) {
-            std::println("\nVERIFICATION FAILED: {} trusted time-stamp authorities, {} required",
-                         report->trusted_timestamp_authorities, min_timestamps);
+        if (!verified) {
+            std::println("\nVERIFICATION FAILED: {}", out.at("error").get<std::string>());
         }
     }
     return verified ? exit_ok : exit_not_verified;

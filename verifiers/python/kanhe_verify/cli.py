@@ -16,7 +16,7 @@ import argparse
 import json
 import sys
 
-from . import cbor, contract_report, credentials, crypto, longterm, network, ranges, report, timestamps
+from . import cbor, contract_report, credentials, crypto, longterm, network, preflight, ranges, report, timestamps
 from .contract_evidence import verify_contract_evidence
 from .errors import UsageError, VerifyError
 from .evidence import verify_bundle
@@ -32,19 +32,29 @@ class _Parser(argparse.ArgumentParser):
         sys.exit(EXIT_USAGE)
 
 
+class _Once(argparse.Action):
+    """A repeated option must not replace an earlier trust decision."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not self.default:
+            raise argparse.ArgumentError(self, "given more than once")
+        setattr(namespace, self.dest, True if self.nargs == 0 else values)
+
+
 def _common(p: argparse.ArgumentParser, issuer: str):
-    p.add_argument("--ledger-id", metavar="HEX", help=f"the {issuer}'s ledger id (64 hex digits), learned out of band")
+    p.add_argument("--ledger-id", metavar="HEX", action=_Once,
+                   help=f"the {issuer}'s ledger id (64 hex digits), learned out of band")
     p.add_argument("--witness", metavar="PUBKEY_FILE", action="append", default=[],
                    help="trust this witness's public key file (CBOR [alg, key]) [repeatable]")
     p.add_argument("--witness-vkey", metavar="VKEY", action="append", default=[],
                    help="trust this open network's witness, by its verifier key, <name>+<key ID>+<key> of "
                         "signature type 0x04 (Ed25519) or 0x06 (ML-DSA-44) (spec section 10.2); it counts toward "
                         "--min-witnesses [repeatable]")
-    p.add_argument("--min-witnesses", metavar="N", type=int, default=0,
+    p.add_argument("--min-witnesses", metavar="N", type=int, action=_Once,
                    help="fail unless at least N trusted witnesses cosigned")
     p.add_argument("--tsa-root", metavar="CERT_FILE", action="append", default=[],
                    help="trust time-stamp authorities under this root certificate (PEM or DER) [repeatable]")
-    p.add_argument("--min-timestamps", metavar="N", type=int, default=0,
+    p.add_argument("--min-timestamps", metavar="N", type=int, action=_Once,
                    help="fail unless at least N trusted time-stamp authorities stamped it")
     p.add_argument("--trust-node", metavar="LEDGER=NAME", action="append", default=[],
                    help="believe this trust node's memberships (spec v0.16, section 11): its ledger id (64 hex "
@@ -67,13 +77,23 @@ def _bundle_parser() -> argparse.ArgumentParser:
         epilog=EPILOG)
     p.add_argument("bundle", metavar="BUNDLE", help="the evidence bundle (CBOR)")
     _common(p, "issuer")
+    p.add_argument("--preflight", action=_Once, nargs=0, default=False,
+                   help="explain evidence and local policy with the time checked")
+    p.add_argument("--policy", metavar="FILE", action=_Once, help="use one local .kanhepolicy file")
+    p.add_argument("--policy-sha256", metavar="HEX", action=_Once, help="require this exact policy file")
+    p.add_argument("--require-membership", action=_Once, nargs=0, default=False,
+                   help="require trusted verified membership with proof through registration")
+    p.add_argument("--require-current", action=_Once, nargs=0, default=False,
+                   help="require complete, current history at checkpoint")
+    p.add_argument("--require-attachments", action=_Once, nargs=0, default=False,
+                   help="require all listed attachment contents")
     p.add_argument("--attachment", metavar="NAME=FILE", action="append", default=[],
                    help="check an attachment's content [repeatable]")
-    p.add_argument("--range-helper", metavar="PROGRAM",
+    p.add_argument("--range-helper", metavar="PROGRAM", action=_Once,
                    help="the program that does range proofs' arithmetic for system 1 (spec v0.22, section 11.3), "
                         "such as kanhe-range: PROGRAM verify reads JSON on its standard input; without it, range "
                         "proofs are reported as not checked and relied on for nothing")
-    p.add_argument("--range-context", metavar="HEX",
+    p.add_argument("--range-context", metavar="HEX", action=_Once,
                    help="require every range proof to carry this context, a challenge you gave the prover (1 to "
                         "64 bytes in hex): a proof without it, or with another, fails (spec v0.22, section 11.3)")
     p.add_argument("--json", action="store_true", help="print machine-readable JSON")
@@ -231,10 +251,15 @@ def _ledger_id(text: str | None) -> bytes | None:
 
 
 def _not_verified(args, error: VerifyError) -> int:
+    document = {"verified": False, "error": str(error)}
+    if hasattr(args, "preflight"):
+        document["preflight"] = preflight.decision(args, None)
     if args.json:
-        print(json.dumps({"verified": False, "error": str(error)}, indent=2, ensure_ascii=False))
+        print(json.dumps(document, indent=2, ensure_ascii=False))
     else:
         print(f"VERIFICATION FAILED: {error}")
+        if getattr(args, "preflight", False) or getattr(args, "policy", None):
+            print(preflight.describe(document["preflight"]))
     return EXIT_NOT_VERIFIED
 
 
@@ -256,10 +281,14 @@ def _finish(args, document: dict, text: str, failure: str | None) -> int:
 def _required(result, args, range_context: bytes | None = None) -> str | None:
     """--min-witnesses and --min-timestamps, on a bundle's report; and, with
     --range-context (v0.22), every range proof's context."""
-    if result.witnesses_trusted < args.min_witnesses:
+    if args.min_witnesses is not None and result.witnesses_trusted < args.min_witnesses:
         return f"{result.witnesses_trusted} trusted witness cosignatures, {args.min_witnesses} required"
-    if result.trusted_authorities < args.min_timestamps:
+    if args.min_timestamps is not None and result.trusted_authorities < args.min_timestamps:
         return f"{result.trusted_authorities} trusted time-stamp authorities, {args.min_timestamps} required"
+    return _range_failure(result, range_context)
+
+
+def _range_failure(result, range_context: bytes | None) -> str | None:
     if range_context is not None:
         for r in result.range_proofs:
             if r.context is None:
@@ -293,6 +322,11 @@ def _bundle_main(argv: list[str]) -> int:
             return EXIT_USAGE
         contents[name] = path
     try:
+        policy_witnesses, policy_roots = preflight.configure(args)
+    except UsageError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return EXIT_INPUT
+    try:
         ledger_id = _ledger_id(args.ledger_id)
         vkeys = _witness_vkeys(args.witness_vkey)
         nodes = _trust_nodes(args.trust_node)
@@ -304,8 +338,8 @@ def _bundle_main(argv: list[str]) -> int:
     helper = ranges.Helper(args.range_helper) if args.range_helper else None
     try:
         data = _read(args.bundle)
-        witnesses = [_witness_key(path) for path in args.witness]
-        roots = timestamps.load_roots(args.tsa_root)
+        witnesses = policy_witnesses + [_witness_key(path) for path in args.witness]
+        roots = policy_roots + timestamps.load_roots(args.tsa_root)
         files = {name: _read(path) for name, path in contents.items()}
     except UsageError as e:
         print(f"error: {e}", file=sys.stderr)
@@ -320,10 +354,20 @@ def _bundle_main(argv: list[str]) -> int:
         # The helper failed, which says nothing of the evidence.
         print(f"error: {e}", file=sys.stderr)
         return EXIT_INPUT
-    failure = _required(result, args, range_context)
-    if any(status == "mismatch" for _, _, _, status in result.attachments):
+    # Keep the details of a wrong challenge for diagnostics. Its evidence
+    # cannot satisfy a policy even if enough witnesses signed it.
+    failure = _range_failure(result, range_context)
+    document = report.to_json(result)
+    check = preflight.decision(args, None if failure else result)
+    document["preflight"] = check
+    if not failure and check["evidence"]["status"] == "failed":
         failure = "an attachment does not match its commitment"
-    return _finish(args, report.to_json(result), report.to_text(result), failure)
+    if not failure and check["policy"]["reasons"]:
+        failure = _required(result, args) or "local policy unmet: " + check["policy"]["reasons"][0]
+    text = report.to_text(result)
+    if args.preflight or args.policy or args.require_current or args.require_attachments or args.require_membership:
+        text += "\n" + preflight.describe(check)
+    return _finish(args, document, text, failure)
 
 
 def _contract_main(argv: list[str]) -> int:

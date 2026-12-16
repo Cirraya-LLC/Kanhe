@@ -28,7 +28,8 @@ Bytes read_file(const std::filesystem::path& path) {
     return Bytes(std::istreambuf_iterator<char>(in), {});
 }
 
-void write_file(const std::filesystem::path& path, ByteView data, bool private_file) {
+void write_file(const std::filesystem::path& path, ByteView data, bool private_file,
+                IfExists existing) {
     // A fresh temporary file of our own: never one someone else created (or
     // linked) beforehand in a shared directory, which would receive the
     // data, private keys included, with its own permissions.
@@ -52,7 +53,15 @@ void write_file(const std::filesystem::path& path, ByteView data, bool private_f
     }
     const bool synced = ::fsync(fd) == 0;
     ::close(fd);
-    if (!synced || std::rename(temporary.c_str(), path.c_str()) != 0) {
+    // link() publishes a new name only if it does not already exist.
+    // Checking for existence before rename() would race another creator.
+    if (synced && existing == IfExists::fail) {
+        const bool created = ::link(temporary.c_str(), path.c_str()) == 0;
+        ::unlink(temporary.c_str());
+        if (!created) {
+            throw ActionError{"cannot create a new file at " + path.string()};
+        }
+    } else if (!synced || std::rename(temporary.c_str(), path.c_str()) != 0) {
         ::unlink(temporary.c_str());
         throw ActionError{"cannot write " + path.string()};
     }
