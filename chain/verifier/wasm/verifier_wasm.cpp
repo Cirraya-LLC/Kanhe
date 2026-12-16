@@ -31,6 +31,7 @@
 #include <kanhe/core/protocol/evidence.hpp>
 #include <kanhe/crypto/openssl.hpp>
 #include <kanhe/verifier/credentials.hpp>
+#include <kanhe/verifier/preflight.hpp>
 #include <kanhe/verifier/report.hpp>
 
 #if defined(KANHE_RANGE_PROOFS)
@@ -241,22 +242,19 @@ EMSCRIPTEN_KEEPALIVE void kanhe_add_attachment(const char* name, const std::uint
 
 /// Verifies an evidence bundle or a contract instance's evidence, with the
 /// options set since the last reset.
-EMSCRIPTEN_KEEPALIVE char* kanhe_verify(const std::uint8_t* bundle, std::size_t size) {
+EMSCRIPTEN_KEEPALIVE char* kanhe_verify(const std::uint8_t* bundle, std::size_t size,
+                                        const std::uint8_t* policy, std::size_t policy_size) {
     try {
         const ByteView input(bundle, size);
-        const bool checked = options.expected_ledger.has_value();
-        // A record's evidence bundle never decodes as an instance's evidence.
         if (protocol::decode_contract_evidence(input)) {
+            if (policy) {
+                return to_c_string(failure("a record policy cannot verify contract evidence"));
+            }
             return verify_contract(input);
         }
-        const auto report = protocol::verify_bundle(provider(), input, options);
-        if (!report) {
-            return to_c_string(failure(report.error().detail));
-        }
-        Json out = verifier::report_json(*report, checked);
-        out["kind"] = "record";
-        out["text"] = verifier::report_text(*report, checked);
-        return to_c_string(out);
+        return to_c_string(verifier::verify_record_json(provider(), input, options,
+                                                        ByteView(policy, policy_size),
+                                                        crypto::openssl::read_certificates, true));
     } catch (const std::exception& e) {
         return to_c_string(failure(std::string("internal error: ") + e.what()));
     }

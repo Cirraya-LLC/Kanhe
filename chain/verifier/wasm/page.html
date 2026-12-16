@@ -170,7 +170,7 @@ details.license-text pre { white-space: pre-wrap; max-height: 22rem; overflow: a
   :root { color-scheme: light; }
   body, main, .top { background: white; color: black; }
   main { width: 100%; margin: 0; border: none; box-shadow: none; }
-  header p, header select, #another, #jump-ledger, footer, #result:not([hidden]) + #input { display: none; }
+  header p, header select, #another, #jump-ledger, #check-report, footer, #result:not([hidden]) + #input { display: none; }
   .verdict, tr, .timeline li { break-inside: avoid; }
 }
 </style>
@@ -221,6 +221,10 @@ details.license-text pre { white-space: pre-wrap; max-height: 22rem; overflow: a
         <p class="note" id="limits"></p>
       </div>
     </details>
+    <div id="check-report" hidden>
+      <button class="link" id="save-check" type="button" data-t="policy_save">Save check as JSON</button>
+      <span class="hint" data-t="policy_save_hint"></span>
+    </div>
     <button class="link" id="another" type="button" hidden data-t="another">Check another file</button>
   </section>
 
@@ -238,6 +242,12 @@ details.license-text pre { white-space: pre-wrap; max-height: 22rem; overflow: a
       <span class="files" id="bundle-name"></span>
     </button>
     <input type="file" id="bundle-file" hidden>
+    <label for="policy-file" data-t="policy_choose">Recipient policy (optional)</label>
+    <button type="button" class="link" id="add-policy" data-t="choose_files">Choose files&hellip;</button>
+    <input type="file" id="policy-file" accept=".kanhepolicy" hidden>
+    <span class="files" id="policy-name"></span>
+    <button type="button" class="link" id="clear-policy" hidden data-t="policy_clear">Clear policy</button>
+    <span class="hint block" data-t="policy_hint"></span>
     <label for="ledger"><span data-t="ledger">Expected ledger ID</span>
       <span class="hint block" data-t="ledger_hint">Get it from the issuer through a channel you trust: their website, a contract, or a QR code they printed.</span></label>
     <input type="text" id="ledger" placeholder="64 hex digits" data-placeholder="ledger_placeholder" spellcheck="false" autocomplete="off">
@@ -245,18 +255,21 @@ details.license-text pre { white-space: pre-wrap; max-height: 22rem; overflow: a
       <div>
         <label for="attachment-files"><span data-t="attach">Attachments to check</span> <span class="hint" data-t="optional">(optional)</span></label>
         <button class="link" id="add-attachments" data-t="choose_files">Choose files&hellip;</button>
+        <button type="button" class="link" id="clear-attachment-files" hidden data-t="files_clear">Clear files</button>
         <input type="file" id="attachment-files" multiple hidden>
         <div class="files" id="attachment-names"></div>
       </div>
       <div>
         <label for="witness-files"><span data-t="witness_keys">Trusted witness keys</span> <span class="hint" data-t="optional">(optional)</span></label>
         <button class="link" id="add-witnesses" data-t="choose_keys">Choose public key files&hellip;</button>
+        <button type="button" class="link" id="clear-witness-files" hidden data-t="files_clear">Clear files</button>
         <input type="file" id="witness-files" multiple hidden>
         <div class="files" id="witness-names"></div>
       </div>
       <div>
         <label for="timestamp-root-files"><span data-t="authorities">Trusted time-stamp authorities</span> <span class="hint" data-t="authorities_hint">(optional: their root certificates)</span></label>
         <button class="link" id="add-timestamp-roots" data-t="choose_certificates">Choose certificate files&hellip;</button>
+        <button type="button" class="link" id="clear-timestamp-root-files" hidden data-t="files_clear">Clear files</button>
         <input type="file" id="timestamp-root-files" multiple hidden>
         <div class="files" id="timestamp-root-names"></div>
       </div>
@@ -547,7 +560,7 @@ SOFTWARE.</pre>
 "use strict";
 (function () {
   const $ = (id) => document.getElementById(id);
-  const state = { verifier: null, bundle: null, attachments: {}, witnesses: [], timestampRoots: [], expectedRecord: null,
+  const state = { verifier: null, bundle: null, policy: null, attachments: {}, witnesses: [], timestampRoots: [], expectedRecord: null,
                   problem: null, credential: null, rangeContext: "", archive: null };
 
   // The page's words in English, Traditional Chinese, and Simplified Chinese,
@@ -558,6 +571,99 @@ SOFTWARE.</pre>
     "zh-Hant": {"title":"Kanhe \u9a57\u8b49\u5668","intro":"\u5728\u6b64\u88dd\u7f6e\u4e0a\u67e5\u6838\u8a18\u9304\u6216\u5408\u7d04\u7684\u8b49\u660e\u3002\u4e0d\u6703\u4e0a\u50b3\u4efb\u4f55\u8cc7\u6599\uff1a\u9a57\u8b49\u5728\u4f60\u7684\u700f\u89bd\u5668\u4e2d\u9032\u884c\u3002\u67e5\u6838\u6191\u8b49\uff08.jwt\uff09\u6642\uff0c\u9801\u9762\u6703\u5f9e\u7c3d\u767c\u8005\u7684\u7db2\u7ad9\u53d6\u5f97\u5b83\u7684\u8b49\u660e\u3001DID \u6587\u4ef6\u548c\u72c0\u614b\u6e05\u55ae\u3002","drop_label":"\u9078\u64c7\u8b49\u660e\u6a94\u6848","drop":"\u628a\u8b49\u660e\u6a94\u6848\u62d6\u653e\u5230\u9019\u88e1","drop_hint":"\u6216\u6309\u6b64\u9078\u64c7\u6a94\u6848\uff08\u8b49\u660e\u6a94\u6848\u901a\u5e38\u662f .cbor\uff0c\u6191\u8b49\u662f .jwt\uff09","ledger":"\u9810\u671f\u7684\u5e33\u672c ID","ledger_hint":"\u8acb\u7d93\u4f60\u4fe1\u4efb\u7684\u9014\u5f91\u5411\u7c3d\u767c\u8005\u53d6\u5f97\uff1a\u5176\u7db2\u7ad9\u3001\u5408\u7d04\uff0c\u6216\u5176\u5370\u51fa\u7684\u4e8c\u7dad\u78bc\u3002","ledger_placeholder":"64 \u4f4d\u5341\u516d\u9032\u5236\u6578\u5b57","attach":"\u8981\u67e5\u6838\u7684\u9644\u4ef6","optional":"\uff08\u9078\u586b\uff09","choose_files":"\u9078\u64c7\u6a94\u6848\u2026","witness_keys":"\u4fe1\u4efb\u7684\u898b\u8b49\u8005\u516c\u9470","choose_keys":"\u9078\u64c7\u516c\u9470\u6a94\u6848\u2026","network":"\u4fe1\u4efb\u7684\u7db2\u7d61\u898b\u8b49\u8005","network_hint":"\uff08\u9078\u586b\uff1a\u5176\u9a57\u8b49\u516c\u9470\uff0c\u6bcf\u884c\u4e00\u500b\uff09","authorities":"\u4fe1\u4efb\u7684\u6642\u9593\u6233\u8a18\u6a5f\u69cb","authorities_hint":"\uff08\u9078\u586b\uff1a\u5176\u6839\u6191\u8b49\uff09","choose_certificates":"\u9078\u64c7\u6191\u8b49\u6a94\u6848\u2026","fields":"\u516c\u958b\u7684\u6b04\u4f4d","fields_hint":"\uff08\u6bcf\u9805\u90fd\u5df2\u5c0d\u7167\u8a18\u9304\u7684\u627f\u8afe\u8b49\u660e\uff09","metadata":"\u516c\u958b\u8cc7\u6599","attachments":"\u9644\u4ef6","file":"\u6a94\u6848","type":"\u985e\u578b","size":"\u5927\u5c0f","content":"\u5167\u5bb9","technical":"\u6280\u8853\u7d30\u7bc0","another":"\u67e5\u6838\u53e6\u4e00\u500b\u6a94\u6848","footer":"\uff0c\u958b\u653e\u539f\u59cb\u78bc\uff08Apache-2.0\uff09\u3002\u8b49\u660e\u4ee5\u8207 kanhe verify \u53ca contract verify \u6307\u4ee4\u76f8\u540c\u7684\u7a0b\u5f0f\u78bc\u67e5\u6838\u3002","licenses":"\u672c\u9801\u6240\u542b\u7684\u7b2c\u4e09\u65b9\u8edf\u4ef6","ok":"\u5df2\u9a57\u8b49","ok_record":"\u7531\u300c{org}\u300d\u7c3d\u767c\uff0c\u5167\u5bb9\u5b8c\u6574\u3002\u4ee5\u4e0b\u6bcf\u4e00\u6b65\u90fd\u7d93\u7c3d\u7f72\u4e26\u8a18\u9304\u5728\u6848\u3002","revoked":"\u5df2\u64a4\u92b7","revoked_detail":"\u8b49\u660e\u5c6c\u5be6\uff0c\u4f46\u7c3d\u767c\u8005\u5df2\u64a4\u92b7\u9019\u9805\u8a18\u9304\u3002","replaced":"\u5df2\u88ab\u65b0\u7248\u672c\u53d6\u4ee3","replaced_detail":"\u8b49\u660e\u5c6c\u5be6\uff0c\u4f46\u7c3d\u767c\u8005\u5df2\u767b\u8a18\u53d6\u4ee3\u5b83\u7684\u65b0\u7248\u672c\u3002\u8acb\u7d22\u53d6\u65b0\u7248\u672c\uff08\u5176 ID \u898b\u4e0b\u65b9\uff09\u4e26\u67e5\u6838\uff0c\u4ee5\u78ba\u8a8d\u5b83\u662f\u5426\u6700\u65b0\u3002","unconfirmed":"\u8b49\u660e\u5c6c\u5be6\uff0c\u4f46\u7c3d\u767c\u8005\u672a\u7d93\u78ba\u8a8d","unconfirmed_detail":"\u8b49\u660e\u5b8c\u6574\uff0c\u4e26\u7531\u300c{org}\u300d\u7684\u5e33\u672c\u6b63\u78ba\u7c3d\u7f72\u3002\u8acb\u628a\u5b83\u7684\u5e33\u672c ID \u8207\u7c3d\u767c\u8005\u516c\u4f48\u7684\u6838\u5c0d\uff0c\u6216\u5728\u4e0b\u65b9\u8f38\u5165\u3002","home_unconfirmed":"\u8b49\u660e\u5c6c\u5be6\uff0c\u4f46\u6240\u5c6c\u5e33\u672c\u672a\u7d93\u78ba\u8a8d","home_unconfirmed_detail":"\u5408\u7d04\u7684\u8b49\u660e\u5b8c\u6574\uff0c\u4e26\u7531\u300c{org}\u300d\u7684\u5e33\u672c\u6b63\u78ba\u7c3d\u7f72\u3002\u8acb\u628a\u5b83\u7684\u5e33\u672c ID \u8207\u7c3d\u767c\u8005\u516c\u4f48\u7684\u6838\u5c0d\uff0c\u6216\u5728\u4e0b\u65b9\u8f38\u5165\u3002{summary}","bad":"\u9a57\u8b49\u4e0d\u901a\u904e","other_record":"\u9019\u4efd\u8b49\u660e\u6240\u95dc\u65bc\u7684\u8a18\u9304\uff0c\u8207\u9023\u7d50\u6216\u4e8c\u7dad\u78bc\u6240\u6307\u7684\u4e0d\u540c\u3002","other_instance":"\u9019\u4efd\u8b49\u660e\u6240\u95dc\u65bc\u7684\u5408\u7d04\u5be6\u4f8b\uff0c\u8207\u9023\u7d50\u6216\u4e8c\u7dad\u78bc\u6240\u6307\u7684\u4e0d\u540c\u3002","attachment_altered":"\u6709\u9644\u4ef6\u8207\u7c3d\u767c\u8005\u6240\u627f\u8afe\u7684\u4e0d\u7b26\uff0c\u53ef\u80fd\u5df2\u88ab\u6539\u52d5\u3002","failed":"\u7121\u6cd5\u9a57\u8b49\u9019\u4efd\u8b49\u660e\u3002","download":"\u7121\u6cd5\u4e0b\u8f09\u8b49\u660e","download_detail":"\u9023\u7d50\u6307\u5411 {url}\uff08{error}\uff09\u3002\u8acb\u81ea\u884c\u4e0b\u8f09\u8a72\u6a94\u6848\uff0c\u518d\u62d6\u653e\u5230\u4e0b\u65b9\u3002","no_start":"\u9a57\u8b49\u5668\u7121\u6cd5\u555f\u52d5","issuer":"\u7c3d\u767c\u8005","issued":"\u7c3d\u767c\u6642\u9593","status":"\u72c0\u614b","valid":"\u6709\u6548","ledger_id":"\u5e33\u672c ID","record":"\u8a18\u9304\u985e\u578b","record_id":"\u8a18\u9304 ID","state":"\u8a18\u9304\u72c0\u614b","revoked_mark":"\uff08\u5df2\u64a4\u92b7\uff09","superseded":"\u5df2\u88ab\u53d6\u4ee3","superseded_text":"\u7531\u65b0\u7248\u672c\u53d6\u4ee3","newer":"\u65b0\u7248\u672c","replaces":"\u53d6\u4ee3","checkpoint":"\u6aa2\u67e5\u9ede","checkpoint_text":"\u65e5\u8a8c\u5927\u5c0f {size}\uff0c\u7c3d\u7f72\u65bc {time}","witnesses":"\u898b\u8b49\u8005","witnesses_text":"{trusted} \u500b\u4fe1\u4efb\uff0c{other} \u500b\u5176\u4ed6","network_saw":"{witness} \u65bc {time} \u898b\u5230\u5927\u5c0f {size}","network_trusted":"\uff08\u4fe1\u4efb\u7684\u7db2\u7d61\u898b\u8b49\u8005\uff09","network_untrusted":"\uff08\u672a\u7372\u4fe1\u4efb\uff09","timestamps":"\u6642\u9593\u6233\u8a18","timestamps_text":"{authorities} \u500b\u4fe1\u4efb\u7684\u6a5f\u69cb\uff0c{tokens} \u500b\u6233\u8a18","existed":"\u6700\u9072\u5b58\u5728\u65bc","existed_text":"{time}\uff08\u7531\u4f60\u4fe1\u4efb\u7684\u6642\u9593\u6233\u8a18\u6a5f\u69cb\u898b\u8b49\uff09","history":"\u6b77\u7a0b","history_complete":"\u5b8c\u6574\uff08\u5df2\u5c0d\u7167\u72c0\u614b\u627f\u8afe\u8b49\u660e\uff09","history_incomplete":"\u53ef\u80fd\u4e0d\u5b8c\u6574\uff08\u8f03\u820a\u7684\u6aa2\u67e5\u9ede\uff09","matches":"\u76f8\u7b26","mismatch":"\u4e0d\u76f8\u7b26","not_checked":"\u672a\u67e5\u6838","did_issue":"\u7c3d\u767c","did_endorse":"\u80cc\u66f8\u70ba {detail}","did_transition":"\u72c0\u614b\u8b8a\u66f4 {detail}","did_revoke":"\u64a4\u92b7","by":"\u7531 ","person":"\u4eba\u54e1","agent":"AI \u4ee3\u7406","device":"\u88dd\u7f6e","organization":"\u6a5f\u69cb","since_revoked":"\uff08\u5176\u5f8c\u5df2\u64a4\u92b7\uff09","present":"\u2713 \u672c\u4eba\u5728\u5834\uff08{how}\uff09","hardware_key":"\u786c\u4ef6\u5bc6\u9470","passkey_verified":"\u901a\u884c\u5bc6\u9470\uff0c\u5df2\u9a57\u8b49\u8eab\u5206","passkey":"\u901a\u884c\u5bc6\u9470","not_present":"\u4ee5\u5176\u5bc6\u9470\u7c3d\u7f72\uff1b\u672a\u8b49\u660e\u672c\u4eba\u5728\u5834","entry":"\u7b2c {index} \u9805","model":"\u6a21\u578b {model}","accountable":"\u8ca0\u8cac\u4eba\uff1a{person}","via":"\u7d93\u7531 {tools}","inputs":"\u8f38\u5165\u5df2\u627f\u8afe","authorized_by":"\u6388\u6b0a\u4f86\u6e90\uff1a{chain}","limits":"\u4ee5\u4e0a\u6bcf\u9805\u9673\u8ff0\u5747\u7d93\u7c3d\u7f72\u3001\u4f9d\u5e33\u672c\u898f\u5247\u7372\u6388\u6b0a\uff0c\u4e26\u6536\u9304\u5728\u5df2\u7c3d\u7f72\u7684\u65e5\u8a8c\u4e2d\u3002","limits_complete":"\u6b77\u7a0b\u5b8c\u6574\uff1a\u5df2\u5c0d\u7167\u5e33\u672c\u7d93\u898b\u8b49\u65e5\u8a8c\u4e2d\u7684\u72c0\u614b\u627f\u8afe\u8b49\u660e\uff0c\u56e0\u6b64\u6c92\u6709\u4efb\u4f55\u907a\u6f0f\uff08\u4f8b\u5982\u64a4\u92b7\uff09\u3002","limits_incomplete":"\u9019\u4efd\u8b49\u660e\u6c92\u6709\u72c0\u614b\u627f\u8afe\uff0c\u56e0\u6b64\u7121\u6cd5\u8b49\u660e\u6c92\u6709\u907a\u6f0f\uff08\u4f8b\u5982\u5f8c\u4f86\u7684\u64a4\u92b7\uff09\u3002","did_revoke_reason":"\u64a4\u92b7\uff08{detail}\uff09","claim_ok":"\u5df2\u78ba\u8a8d","claim_ok_detail":"\u300c{org}\u300d\u78ba\u8a8d\uff1a{text}\u3002","claim_no_detail":"\u300c{org}\u300d\u78ba\u8a8d\u4ee5\u4e0b\u4e26\u4e0d\u6210\u7acb\uff1a{text}\u3002","claim_withdrawn":"\u5df2\u64a4\u56de","claim_withdrawn_detail":"\u300c{org}\u300d\u5df2\u64a4\u56de\u9019\u9805\u78ba\u8a8d\u3002","claim_stale":"\u5df2\u4e0d\u518d\u78ba\u8a8d","claim_source_revoked":"\u5176\u6240\u4f9d\u64da\u7684\u8a18\u9304\u5176\u5f8c\u5df2\u88ab\u64a4\u92b7\uff1a\u8acb\u518d\u5411\u7c3d\u767c\u8005\u67e5\u8a62\u3002","claim_source_replaced":"\u5176\u6240\u4f9d\u64da\u7684\u8a18\u9304\u5176\u5f8c\u5df2\u88ab\u65b0\u7248\u672c\u53d6\u4ee3\uff1a\u8acb\u518d\u5411\u7c3d\u767c\u8005\u67e5\u8a62\u3002","claim_lapsed":"\u5df2\u904e\u671f","claim_lapsed_detail":"\u6709\u6548\u671f\u81f3 {until}\uff1a\u8acb\u518d\u5411\u7c3d\u767c\u8005\u67e5\u8a62\u3002","claim_about":"\u95dc\u65bc","claim_confirms":"\u78ba\u8a8d\u5167\u5bb9","claim_answer":"\u7d50\u679c","claim_holds":"\u6210\u7acb","claim_not":"\u4e0d\u6210\u7acb","claim_as_of":"\u78ba\u8a8d\u6642\u9593","claim_until":"\u6709\u6548\u81f3","claim_source":"\u4f9d\u64da\u7684\u8a18\u9304","claim_source_live":"\u985e\u578b\u70ba {type} \u7684\u8a18\u9304\uff0c\u4ecd\u7136\u6709\u6548","claim_source_revoked_short":"\u985e\u578b\u70ba {type} \u7684\u8a18\u9304\uff0c\u5176\u5f8c\u5df2\u64a4\u92b7","claim_source_replaced_short":"\u985e\u578b\u70ba {type} \u7684\u8a18\u9304\uff0c\u5176\u5f8c\u5df2\u88ab\u53d6\u4ee3","trust_nodes":"\u4f60\u4fe1\u4efb\u7684\u4fe1\u4efb\u7bc0\u9ede","trust_nodes_hint":"\uff08\u9078\u586b\uff1a\u5e33\u672cID=\u540d\u7a31\uff0c\u6bcf\u884c\u4e00\u500b\uff09","vouched_record":"\u7531\u300c{name}\u300d\u7c3d\u767c\uff08\u8eab\u5206\u7d93 {node} \u6838\u5be6\uff09\uff0c\u5167\u5bb9\u5b8c\u6574\u3002\u4ee5\u4e0b\u6bcf\u4e00\u6b65\u90fd\u7d93\u7c3d\u7f72\u4e26\u8a18\u9304\u5728\u6848\u3002","issuer_checked":"{name}\uff08\u7d93 {node} \u6838\u5be6\uff09","member_of":"\u6210\u54e1\u8cc7\u683c","member_trusted":"{name}\uff08{kind}\uff0c{how}\uff09\uff1a\u7c3d\u767c\u6642{then}\uff1b\u622a\u81f3 {time}{now}","member_untrusted":"\u4f86\u81ea\u4f60\u672a\u9078\u64c7\u7684\u4fe1\u4efb\u7bc0\u9ede\uff08{id}\uff09\uff1a\u4e0d\u4e88\u63a1\u4fe1","checked_by":"\u7d93 {node} \u6838\u5be6","self_declared":"\u81ea\u884c\u7533\u5831","standing_active":"\u6709\u6548","standing_suspended":"\u5df2\u66ab\u505c","standing_ended":"\u5df2\u7d42\u6b62","standing_revoked":"\u5df2\u64a4\u92b7","standing_lapsed":"\u5df2\u904e\u671f","standing_not_yet":"\u5c1a\u672a\u6210\u70ba\u6210\u54e1","cred_ok":"\u6191\u8b49\u6709\u6548","cred_ok_detail":"\u300c{org}\u300d\u767c\u51fa\u7684 W3C \u53ef\u9a57\u8b49\u6191\u8b49\uff0c\u8207\u5176\u80cc\u5f8c\u7684\u8a18\u9304\u4e00\u81f4\uff1a\u8072\u660e\u5167\u5bb9\u8207\u65e5\u671f\u76f8\u540c\uff0c\u7531\u5176\u6191\u8b49\u5bc6\u9470\u7c3d\u7f72\u3002","cred_bad":"\u6191\u8b49\u7121\u6548","cred_revoked":"\u6191\u8b49\u5df2\u64a4\u92b7","cred_revoked_detail":"\u300c{org}\u300d\u5df2\u64a4\u92b7\u9019\u5f35\u6191\u8b49\u6240\u6839\u64da\u7684\u8a18\u9304\u3002","cred_replaced":"\u6191\u8b49\u7684\u8a18\u9304\u5df2\u88ab\u53d6\u4ee3","cred_replaced_detail":"\u9019\u5f35\u6191\u8b49\u80cc\u5f8c\u7684\u8a18\u9304\u5df2\u7531\u65b0\u7248\u672c\u53d6\u4ee3\u3002","cred_download":"\u7121\u6cd5\u53d6\u5f97\u8b49\u660e","cred_download_detail":"\u6191\u8b49\u6307\u660e\u5176\u8a18\u9304\u7684\u8b49\u660e\u5728 {url}\uff0c\u4f46\u7121\u6cd5\u53d6\u5f97\uff08{error}\uff09\u3002","cred_name":"\u6191\u8b49","cred_signed":"\u7c3d\u7f72\u8005","cred_signed_text":"{name}\uff0c\u767c\u51fa\u6a5f\u69cb\u7684\u88dd\u7f6e\uff0c\u65bc {time} \u70ba\u8a18\u9304\u80cc\u66f8\uff0c\u767c\u51fa\u9019\u5f35\u6191\u8b49","cred_list":"\u72c0\u614b\u6e05\u55ae","cred_list_agrees":"\u672a\u64a4\u92b7\uff0c\u8207\u5e33\u672c\u4e00\u81f4","cred_list_revoked":"\u5df2\u64a4\u92b7\uff0c\u8207\u5e33\u672c\u4e00\u81f4","cred_list_unchecked":"\u672a\u53d6\u5f97","cred_did":"DID \u6587\u4ef6","cred_did_agrees":"\u8f09\u660e\u6b64\u5bc6\u9470\u8207\u6b64\u5e33\u672c","cred_did_unchecked":"\u672a\u53d6\u5f97","script":"\u7522\u751f\u65b9\u5f0f","script_text":"\u8173\u672c {name} {version}\uff08\u5171 {files} \u500b\u6a94\u6848\uff09\uff0c\u7531 {person} \u65bc {time} \u89aa\u81ea\u6838\u51c6","script_deterministic":"\uff1b\u7d50\u679c\u78ba\u5b9a\uff1a\u53d6\u5f97\u5176\u8f38\u5165\u8005\u53ef\u91cd\u65b0\u57f7\u884c\u9a57\u7b97","script_still":"\uff1b\u4ecd\u7372\u6838\u51c6","script_withdrawn":"\uff1b\u5df2\u65bc {time} \u64a4\u56de","source":"\u4f9d\u64da\u7684\u8a18\u9304","source_local":"\u672c\u5e33\u672c\u4e0a\u985e\u578b\u70ba {type} \u7684\u8a18\u9304\uff1a\u9019\u9805\u8a18\u9304\u7522\u751f\u6642{then}\uff1b\u622a\u81f3 {time}{now}","source_remote":"\u300c{org}\u300d\u5e33\u672c\u4e0a\u985e\u578b\u70ba {type} \u7684\u8a18\u9304\uff1a\u9019\u9805\u8a18\u9304\u7522\u751f\u6642{then}\uff1b\u622a\u81f3 {time}{now}","source_missing":"\u53e6\u4e00\u5e33\u672c\u4e0a\u7684\u8a18\u9304\uff08{id}\uff09\uff1a\u672a\u9644\u5176\u8b49\u660e","source_status_live":"\u6709\u6548","source_status_revoked":"\u5df2\u64a4\u92b7","source_status_replaced":"\u5df2\u88ab\u65b0\u7248\u672c\u53d6\u4ee3","source_status_not_yet":"\u5c1a\u672a\u767b\u8a18","source_warning":"\u5176\u5f8c\u6709\u4f9d\u64da\u7684\u8a18\u9304\u88ab\u64a4\u92b7\u6216\u53d6\u4ee3\u3002\u9019\u9805\u8a18\u9304\u672c\u8eab\u4e0d\u8b8a\uff1b\u662f\u5426\u4ecd\u53ef\u4f9d\u8cf4\uff0c\u7531\u4f7f\u7528\u8005\u5224\u65b7\u3002","via_script":"\u7531\u8173\u672c {name} {version} \u7522\u751f","cred_site":"\u7c3d\u767c\u8005\u7db2\u7ad9","cred_domain":"\u6191\u8b49\u6709\u6548\uff0c\u4f86\u81ea {site}","cred_domain_detail":"\u6191\u8b49\u8207\u5176\u8a18\u9304\u4e00\u81f4\uff0c\u4e14 {site} \u516c\u4f48\u6b64\u5e33\u672c\u70ba\u5176\u6240\u6709\u3002\u5e33\u672c\u81ea\u7a31\u300c{org}\u300d\uff0c\u6b64\u540d\u7a31\u672a\u7d93\u78ba\u8a8d\u3002\u8acb\u6838\u5c0d {site} \u662f\u5426\u70ba\u7c3d\u767c\u8005\u672c\u8eab\u7684\u7db2\u7ad9\uff0c\u6216\u5728\u4e0b\u65b9\u8f38\u5165\u7c3d\u767c\u8005\u7d66\u4f60\u7684\u5e33\u672c ID\u3002","approved":"\u65bc {window}\u5167\u7d93 {n} \u4eba\u4e2d {count} \u4eba\u6279\u6838{notes}\uff1a{who}","approved_guardians":"\u65bc {window}\u5167\u7d93 {n} \u4f4d\u5b88\u8b77\u4eba\u4e2d {count} \u4f4d\u6279\u6838{notes}\uff1a{who}","approved_new_guardians":"\u65bc {window}\u5167\u7d93 {n} \u4f4d\u65b0\u5b88\u8b77\u4eba\u4e2d {count} \u4f4d\u6279\u6838{notes}\uff1a{who}","approval_notes":"\uff08{notes}\uff09","approval_notes_sep":"\uff1b","approval_needed":"\u9808 {k} \u4eba","approval_open":"\u975e\u89aa\u8eab\u7684\u6279\u6838\u4ea6\u8a08\u7b97\u5728\u5167","approval_who":"{name}\uff08{how}\uff09","approval_how_sep":"\uff0c","approval_sep":"\u3001","approval_signer":"\u7c3d\u7f72\u4eba","approval_hardware_key":"\u89aa\u8eab\uff0c\u786c\u4ef6\u5bc6\u9470","approval_passkey":"\u89aa\u8eab\uff0c\u901a\u884c\u5bc6\u9470","approval_passkey_unverified":"\u5728\u5834\uff0c\u901a\u884c\u5bc6\u9470\uff0c\u672a\u9a57\u8b49\u8eab\u5206","approval_not_in_person":"\u975e\u89aa\u8eab","approval_revoked":"\u5176\u5f8c\u5df2\u64a4\u92b7","window_day":"1 \u65e5","window_days":"{n} \u65e5","window_hour":"1 \u5c0f\u6642","window_hours":"{n} \u5c0f\u6642","window_minute":"1 \u5206\u9418","window_minutes":"{n} \u5206\u9418","window_second":"1 \u79d2","window_seconds":"{n} \u79d2","window_ms":"{n} \u6beb\u79d2","guardians":"\u5b88\u8b77\u4eba","guardians_text":"\u6700\u9ad8\u5bc6\u9470\u7531 {n} \u4f4d\u5b88\u8b77\u4eba\u4e2d\u4efb {k} \u4f4d\u5171\u540c\u628a\u95dc\uff1a{names}\uff0c\u81ea {time} \u8d77","guardians_all":"\u6a5f\u69cb\u7c3d\u7f72\u7684\u6bcf\u9805\u9673\u8ff0\uff0c\u5747\u9808\u65bc\u7c3d\u767c\u5f8c {window}\u5167\u7d93\u5176\u4e2d {k} \u4f4d\u6279\u6838\u3002","guardians_types":"\u6a5f\u69cb\u7684 {types} \u9673\u8ff0\uff0c\u4ee5\u53ca\u4e00\u5f8b\u9808\u628a\u95dc\u7684\u5bc6\u9470\u8f2a\u63db\u3001\u5b88\u8b77\u4eba\u8a2d\u5b9a\u548c\u95dc\u65bc\u5b88\u8b77\u4eba\u7684\u9673\u8ff0\uff0c\u5747\u9808\u65bc\u7c3d\u767c\u5f8c {window}\u5167\u7d93\u5176\u4e2d {k} \u4f4d\u6279\u6838\u3002","guardians_none":"\u622a\u81f3\u6aa2\u67e5\u9ede\uff0c\u6c92\u6709\u5b88\u8b77\u4eba","guardian_settings":"\u5b88\u8b77\u4eba\u8a2d\u5b9a","guardian_set":"{time}\uff08{entry}\uff09\uff1a\u6a5f\u69cb\u6307\u5b9a\u5b88\u8b77\u4eba {names}\uff0c\u9808\u65bc {window}\u5167\u7d93\u5176\u4e2d {k} \u4f4d\u6279\u6838\uff0c\u9069\u7528\u65bc{what}","guardian_all":"\u5176\u7c3d\u7f72\u7684\u6bcf\u9805\u9673\u8ff0","guardian_types":"\u5176 {types} \u9673\u8ff0\u53ca\u4e00\u5f8b\u9808\u628a\u95dc\u7684\u9673\u8ff0","guardian_removed":"{time}\uff08{entry}\uff09\uff1a\u6a5f\u69cb\u64a4\u9664\u5176\u5b88\u8b77\u4eba","advanced":"\u9032\u968e\u9078\u9805","distrust_label":"\u7531\u67d0\u65e5\u8d77\u4e0d\u4fe1\u4efb\u7684\u7b97\u6cd5","distrust_hint":"\uff08\u9078\u586b\uff1aALG@YYYY-MM-DD\uff0c\u6bcf\u884c\u4e00\u500b\u3002ALG \u70ba ed25519\u3001ecdsa\u3001sm2\u3001rsa\u3001ml-dsa-44\u3001ml-dsa-65\u3001ml-dsa-87\uff0c\u6216\u4ee3\u8868 ML-DSA \u4ee5\u5916\u5168\u90e8\u7b97\u6cd5\u7684 classical\u3002\u4ee5\u9019\u4e9b\u7b97\u6cd5\u4f5c\u51fa\u7684\u7c3d\u7f72\uff0c\u9808\u6709\u65e9\u65bc\u8a72\u65e5\u671f\u7684\u6642\u9593\u6233\u8a18\u6216\u8a3b\u660e\u6642\u9593\u7684\u898b\u8b49\u8005\u7c3d\u7f72\u6db5\u84cb\uff0c\u624d\u6703\u8a08\u7b97\u5728\u5167\u3002\uff09","distrust_choice_label":"\u4e0d\u4fe1\u4efb\u7684\u7b97\u6cd5","distrust_classical":"\u50b3\u7d71\u7c3d\u7f72\uff08ML-DSA \u4ee5\u5916\u5168\u90e8\uff09","distrust_from":"\u81ea","distrust_date_label":"\u7531\u6b64\u65e5\u8d77\u4e0d\u4fe1\u4efb","distrust_add":"\u52a0\u5165","distrust_in_effect":"\u4e0d\u4fe1\u4efb\uff1a{list}","distrust_bad_entry":"\u300c{entry}\u300d\u4e0d\u7b26\u5408 ALG@YYYY-MM-DD \u7684\u683c\u5f0f\uff0cALG \u9808\u70ba ed25519\u3001ecdsa\u3001sm2\u3001rsa\u3001ml-dsa-44\u3001ml-dsa-65\u3001ml-dsa-87 \u6216 classical\uff08\u5c0f\u5beb\uff09","distrust_bad_date":"\u300c{entry}\u300d\u7684\u65e5\u671f\u4e26\u4e0d\u5b58\u5728","distrust_twice":"\u300c{entry}\u300d\u91cd\u8907\u5217\u51fa {alg}","distrust_invalid":"\u8acb\u6aa2\u67e5\u4e0d\u4fe1\u4efb\u7684\u7b97\u6cd5","distrust_failed":"\u6309\u4f60\u4e0d\u4fe1\u4efb\u7684\u7b97\u6cd5\uff0c\u9a57\u8b49\u4e0d\u901a\u904e","distrust_failed_detail":"\u4e0d\u8a08\u9019\u4e9b\u7b97\u6cd5\uff0c\u9019\u4efd\u8b49\u660e\u53ef\u901a\u904e\u9a57\u8b49\u3002\u4f46\u5b83\u4f9d\u8cf4\u4e00\u500b\u4ee5\u4f60\u4e0d\u4fe1\u4efb\u7684\u7b97\u6cd5\u4f5c\u51fa\u7684\u7c3d\u7f72\uff0c\u800c\u6c92\u6709\u65e9\u65bc\u4f60\u6240\u5b9a\u65e5\u671f\u7684\u6642\u9593\u6233\u8a18\u3001\u7db2\u7d61\u898b\u8b49\u8005\u6216\u8a3b\u660e\u6642\u9593\u7684\u898b\u8b49\u8005\u7c3d\u7f72\u6db5\u84cb\uff0c\u56e0\u6b64\u4e0d\u901a\u904e\uff1a{error}","long_term":"\u9577\u671f\u8b49\u660e","long_term_pq":"\u81ea{date}\u8d77\u5df2\u6709\u5f8c\u91cf\u5b50\u6aa2\u67e5\u9ede\u4fdd\u969c\uff0c\u7531{by}\u78ba\u8a8d","long_term_none":"\u5c1a\u672a\u6709\u5f8c\u91cf\u5b50\u4fdd\u969c\uff1a\u8acb\u65bc{date}\u524d\u66f4\u65b0\u9019\u4efd\u8b49\u660e\u6a94\u6848\u3002\u65e5\u5f8c\u7684\u91cf\u5b50\u96fb\u8166\u6216\u53ef\u507d\u9020\u5b83\u73fe\u6642\u6240\u4f9d\u8cf4\u7684\u7c3d\u7f72\u3002","pq_witness":"\u4f60\u4fe1\u4efb\u7684\u898b\u8b49\u8005","pq_witnesses":"{n} \u500b\u4f60\u4fe1\u4efb\u7684\u898b\u8b49\u8005","pq_authority":"\u4f60\u4fe1\u4efb\u7684\u6642\u9593\u6233\u8a18\u6a5f\u69cb","pq_authorities":"{n} \u500b\u4f60\u4fe1\u4efb\u7684\u6642\u9593\u6233\u8a18\u6a5f\u69cb","pq_network":"\u7db2\u7d61\u898b\u8b49\u8005 {name}","pq_log_key":"\u5e33\u672c\u672c\u8eab\u7684\u5f8c\u91cf\u5b50\u5bc6\u9470","list_sep":"\u3001","long_term_fact":"\u5f8c\u91cf\u5b50\uff1a{where}\u7684\u6aa2\u67e5\u9ede\uff08\u65e5\u8a8c\u5927\u5c0f {size}\uff0c\u7c3d\u7f72\u65bc {time}\uff09\uff0c\u7531{by}\u78ba\u8a8d","long_term_fact_none":"\u6c92\u6709\u5f8c\u91cf\u5b50\u7c3d\u7f72\u6db5\u84cb\u9019\u4efd\u8b49\u660e\uff1b\u8acb\u65bc{date}\u524d\u66f4\u65b0\uff08NIST IR 8547 \u65bc 2030 \u5e74\u5f8c\u6dd8\u6c70\u50b3\u7d71\u7c3d\u7f72\uff09","att_witness":"\u898b\u8b49\u8005 {by}\uff08{alg}{dated}\uff09","att_dated":"\uff0c\u8a3b\u660e\u6642\u9593 {time}","att_timestamp":"\u6642\u9593\u6233\u8a18\u6a5f\u69cb {by}\uff08{alg}\uff0c{time}\uff09","att_network":"\u7db2\u7d61\u898b\u8b49\u8005 {by}\uff08{alg}\uff0c{time}\uff09","att_log_key":"\u5176\u65e5\u8a8c\u5bc6\u9470 {by}\uff08{alg}\uff09\uff0c\u5e33\u672c\u81ea\u5275\u7acb\u8d77\u7684\u5bc6\u9470\u5747\u70ba\u5f8c\u91cf\u5b50","where_bundle":"\u9019\u4efd\u8b49\u660e\u6a94\u6848","where_anchor":"\u7b2c {n} \u500b\u9328\u9ede","where_renewal":"\u7b2c {n} \u6b21\u66f4\u65b0","renewals":"\u8b49\u660e\u66f4\u65b0","renewal_text":"\u7b2c {n} \u6b21\u66f4\u65b0\uff1a\u65e5\u8a8c\u5927\u5c0f {size}\uff0c\u65bc {time} \u7531\u5176 {alg} \u65e5\u8a8c\u5bc6\u9470\u7c3d\u7f72\uff1b{rotations}","renewal_rotations":"\u5bc6\u9470\u8f2a\u63db\uff1a\u65e5\u8a8c\u5bc6\u9470 {log} \u6b21\uff0c\u6700\u9ad8\u5bc6\u9470 {root} \u6b21","renewal_no_rotations":"\u6c92\u6709\u5bc6\u9470\u8f2a\u63db","renewal_witnesses":"\u898b\u8b49\u8005\uff1a{trusted} \u500b\u4fe1\u4efb\uff0c{other} \u500b\u5176\u4ed6","renewal_token":"{authority} \u65bc {time} \u84cb\u4e0a\u7684\u6642\u9593\u6233\u8a18","token_trusted":"\uff08\u4fe1\u4efb\u7684\u6a5f\u69cb\uff09","limits_renewals":"\u5176\u5f8c\u7684\u8b49\u660e\u66f4\u65b0\u986f\u793a\u540c\u4e00\u5e33\u672c\u8f03\u65b0\u7684\u6aa2\u67e5\u9ede\u4ecd\u5305\u542b\u9019\u6bb5\u6b77\u7a0b\uff0c\u4ee5\u53ca\u5176\u5b58\u5728\u6642\u9593\uff1b\u6240\u986f\u793a\u7684\u5167\u5bb9\u4ecd\u4ee5\u5176\u672c\u8eab\u7684\u6aa2\u67e5\u9ede\u70ba\u6e96\u3002","distrust":"\u4f60\u4e0d\u4fe1\u4efb\u7684\u7b97\u6cd5","distrust_alg":"{alg}\uff08\u81ea{date}\u8d77\uff09","distrust_summary":"{algs}\uff1a\u9019\u4efd\u8b49\u660e\u6240\u4f9d\u8cf4\u3001\u4ee5\u5176\u4f5c\u51fa\u7684 {count} \u500b\u7c3d\u7f72\uff0c\u5747\u6709\u8a3b\u660e\u6642\u9593\u7684\u8b49\u660e\u986f\u793a\u5728\u8a72\u65e5\u671f\u524d\u5df2\u5b58\u5728","distrust_summary_none":"{algs}\uff1a\u9019\u4efd\u8b49\u660e\u4e0d\u4f9d\u8cf4\u4ee5\u5176\u4f5c\u51fa\u7684\u7c3d\u7f72","set_aside":"\u4e0d\u4e88\u63a1\u4fe1\uff1a{att}\uff0c\u4ee5 {alg} \u7c3d\u7f72","att_at":"{who}\uff08\u65e5\u8a8c\u5927\u5c0f {size}\uff0c{where}\uff09","who_witness":"\u898b\u8b49\u8005 {by}","who_timestamp":"\u6642\u9593\u6233\u8a18\u6a5f\u69cb {by}","who_network":"\u7db2\u7d61\u898b\u8b49\u8005 {by}","distrust_covered":"{att}\uff08\u8a3b\u660e\u6642\u9593 {time}\uff09\u6db5\u84cb {count} \u500b {algs} \u7c3d\u7f72\uff1a{list}","sig_statement":"\u7b2c {index} \u9805\u7684\u9673\u8ff0","sig_presence":"\u7b2c {index} \u9805\u7684\u5728\u5834\u8b49\u660e","sig_approval":"\u7b2c {index} \u9805\u4e2d {name} \u7684\u6279\u6838","sig_approval_presence":"\u7b2c {index} \u9805\u4e2d {name} \u6279\u6838\u6642\u7684\u5728\u5834\u8b49\u660e","sig_state_commitment":"\u7b2c {index} \u9805\u7684\u72c0\u614b\u627f\u8afe","sig_receipt":"\u7b2c {index} \u9805\u7684\u6536\u9304\u8b49\u660e","sig_checkpoint":"\u6aa2\u67e5\u9ede\uff08\u65e5\u8a8c\u5927\u5c0f {size}\uff09","sig_anchor":"\u7b2c {n} \u500b\u9328\u9ede\u7684\u6aa2\u67e5\u9ede\uff08\u65e5\u8a8c\u5927\u5c0f {size}\uff09","sig_renewal":"\u7b2c {n} \u6b21\u66f4\u65b0\u7684\u6aa2\u67e5\u9ede\uff08\u65e5\u8a8c\u5927\u5c0f {size}\uff09","sig_rotation":"\u7b2c {index} \u9805\u7684\u5bc6\u9470\u8f2a\u63db\uff08\u7b2c {n} \u6b21\u66f4\u65b0\uff09","day":"{y}\u5e74{m}\u6708{d}\u65e5","months":"\u4e00\u6708,\u4e8c\u6708,\u4e09\u6708,\u56db\u6708,\u4e94\u6708,\u516d\u6708,\u4e03\u6708,\u516b\u6708,\u4e5d\u6708,\u5341\u6708,\u5341\u4e00\u6708,\u5341\u4e8c\u6708","alg_other":"\u5176\u4ed6\u7b97\u6cd5","ranges":"\u7bc4\u570d\u8b49\u660e","ranges_hint":"\uff08\u6bcf\u9805\u9673\u8ff0\u90fd\u7531\u8a18\u9304\u7684\u627f\u8afe\u8b49\u660e\uff0c\u4e0d\u516c\u958b\u6578\u503c\u672c\u8eab\uff09","range_verified":"\u5df2\u9a57\u8b49","range_not_checked":"\u672a\u67e5\u6838\uff1a\u672c\u9801\u7121\u6cd5\u67e5\u6838\u5176\u8b49\u660e\u7cfb\u7d71\uff0c\u6545\u4e0d\u4ee5\u6b64\u70ba\u64da","range_challenge":"\u6311\u6230\u503c {hex}","range_challenge_yours":"\u6311\u6230\u503c {hex}\uff1a\u5373\u4f60\u63d0\u4f9b\u7684","range_none_for_challenge":"\u6c92\u6709\uff1a\u6b64\u6a94\u6848\u4e0d\u542b\u7bc4\u570d\u8b49\u660e\uff0c\u56e0\u6b64\u4e0d\u8b49\u660e\u4efb\u4f55\u7bc4\u570d\uff0c\u4f60\u7684\u6311\u6230\u503c\u4e5f\u6c92\u6709\u7528\u4e0a","provable":"\u53ef\u8b49\u660e\u7684\u503c","provable_text":"{field}\uff1a{encoding}","enc_date":"\u65e5\u671f","enc_number_0":"\u6574\u6578","enc_number_1":"\u6578\u5b57\uff0c1 \u4f4d\u5c0f\u6578","enc_number":"\u6578\u5b57\uff0c{scale} \u4f4d\u5c0f\u6578","enc_money_0":"{currency} \u91d1\u984d\uff0c\u7121\u5c0f\u6578","enc_money_1":"{currency} \u91d1\u984d\uff0c1 \u4f4d\u5c0f\u6578","enc_money":"{currency} \u91d1\u984d\uff0c{scale} \u4f4d\u5c0f\u6578","range_system":"\u8b49\u660e\u7cfb\u7d71","range_system_1":"Longfellow ZK\uff08\u7cfb\u7d71 1\uff09\uff1a\u96f6\u77e5\u8b58\u3001\u4ee5\u96dc\u6e4a\u70ba\u57fa\u790e\uff0c\u7121\u9700\u53ef\u4fe1\u8a2d\u5b9a","range_system_other":"\u7cfb\u7d71 {n}","range_context_label":"\u7bc4\u570d\u8b49\u660e\u7684\u6311\u6230\u503c","range_context_hint":"\uff08\u9078\u586b\uff1a\u4f60\u5411\u6301\u6709\u4eba\u63d0\u4f9b\u7684\u65b0\u6311\u6230\u503c\uff0c\u4ee5\u5341\u516d\u9032\u5236\u8868\u793a\uff0c1 \u81f3 64 \u4f4d\u5143\u7d44\u3002\u6bcf\u9805\u7bc4\u570d\u8b49\u660e\u90fd\u9808\u5e36\u6709\u5b83\uff0c\u4ee5\u986f\u793a\u8b49\u660e\u662f\u5728\u4f60\u63d0\u51fa\u8981\u6c42\u5f8c\u4f5c\u51fa\uff0c\u800c\u975e\u8907\u88fd\u81ea\u8f03\u65e9\u7684\u8b49\u660e\u3002\uff09","range_context_placeholder":"2 \u81f3 128 \u4f4d\u5341\u516d\u9032\u5236\u6578\u5b57","range_context_bad":"\u6311\u6230\u503c\u9808\u70ba 1 \u81f3 64 \u4f4d\u5143\u7d44\u7684\u5341\u516d\u9032\u5236\uff1a\u5076\u6578\u500b\u5341\u516d\u9032\u5236\u6578\u5b57\uff0c2 \u81f3 128 \u500b\u3002","range_context_invalid":"\u8acb\u6aa2\u67e5\u6311\u6230\u503c","range_context_failed":"\u6309\u4f60\u7684\u6311\u6230\u503c\uff0c\u9a57\u8b49\u4e0d\u901a\u904e","range_context_failed_detail":"\u4e0d\u8a08\u6311\u6230\u503c\uff0c\u9019\u4efd\u8b49\u660e\u53ef\u901a\u904e\u9a57\u8b49\u3002\u4f46\u5176\u4e2d\u4e00\u9805\u7bc4\u570d\u8b49\u660e\u6c92\u6709\u5e36\u6709\u4f60\u7684\u6311\u6230\u503c\uff0c\u53ef\u80fd\u662f\u5728\u4f60\u63d0\u51fa\u8981\u6c42\u524d\u4f5c\u51fa\uff0c\u6216\u662f\u70ba\u4ed6\u4eba\u4f5c\u51fa\uff1a{error}","provable_note":"\uff08\u7c3d\u767c\u8005\u8072\u660e\u6bcf\u9805\u627f\u8afe\u5373\u5176\u6b04\u4f4d\u7684\u503c\uff09","from_archive":"\u7c3d\u767c\u8005\u7684\u4f3a\u670d\u5668\u6c92\u6709\u56de\u61c9\uff0c\u6240\u4ee5\u9019\u4efd\u8b49\u660e\u53d6\u81ea {host} \u7684\u5b58\u6a94\u3002","download_each":"\u9023\u7d50\u4e2d\u7684\u7db2\u5740\u90fd\u6c92\u6709\u56de\u61c9\uff1a{tried}\u3002\u8acb\u81ea\u884c\u5f9e\u5176\u4e2d\u4e00\u500b\u7db2\u5740\u4e0b\u8f09\u8a72\u6a94\u6848\uff0c\u518d\u62d6\u653e\u5230\u4e0b\u65b9\u3002","tried_item":"{url}\uff08{error}\uff09","tried_separator":"\uff1b","not_web":"\u4e0d\u662f http \u6216 https \u7db2\u5740"},
     "zh-Hans": {"title":"Kanhe \u9a8c\u8bc1\u5668","intro":"\u5728\u6b64\u8bbe\u5907\u4e0a\u6838\u9a8c\u8bb0\u5f55\u6216\u5408\u7ea6\u7684\u8bc1\u660e\u3002\u4e0d\u4f1a\u4e0a\u4f20\u4efb\u4f55\u6570\u636e\uff1a\u9a8c\u8bc1\u5728\u4f60\u7684\u6d4f\u89c8\u5668\u4e2d\u8fdb\u884c\u3002\u6838\u9a8c\u51ed\u8bc1\uff08.jwt\uff09\u65f6\uff0c\u9875\u9762\u4f1a\u4ece\u7b7e\u53d1\u8005\u7684\u7f51\u7ad9\u53d6\u5f97\u5b83\u7684\u8bc1\u660e\u3001DID \u6587\u4ef6\u548c\u72b6\u6001\u6e05\u5355\u3002","drop_label":"\u9009\u62e9\u8bc1\u660e\u6587\u4ef6","drop":"\u628a\u8bc1\u660e\u6587\u4ef6\u62d6\u653e\u5230\u8fd9\u91cc","drop_hint":"\u6216\u70b9\u51fb\u9009\u62e9\u6587\u4ef6\uff08\u8bc1\u660e\u6587\u4ef6\u901a\u5e38\u662f .cbor\uff0c\u51ed\u8bc1\u662f .jwt\uff09","ledger":"\u9884\u671f\u7684\u8d26\u672c ID","ledger_hint":"\u8bf7\u901a\u8fc7\u4f60\u4fe1\u4efb\u7684\u6e20\u9053\u5411\u7b7e\u53d1\u8005\u83b7\u53d6\uff1a\u5176\u7f51\u7ad9\u3001\u5408\u540c\uff0c\u6216\u5176\u5370\u51fa\u7684\u4e8c\u7ef4\u7801\u3002","ledger_placeholder":"64 \u4f4d\u5341\u516d\u8fdb\u5236\u6570\u5b57","attach":"\u8981\u6838\u9a8c\u7684\u9644\u4ef6","optional":"\uff08\u9009\u586b\uff09","choose_files":"\u9009\u62e9\u6587\u4ef6\u2026","witness_keys":"\u4fe1\u4efb\u7684\u89c1\u8bc1\u8005\u516c\u94a5","choose_keys":"\u9009\u62e9\u516c\u94a5\u6587\u4ef6\u2026","network":"\u4fe1\u4efb\u7684\u7f51\u7edc\u89c1\u8bc1\u8005","network_hint":"\uff08\u9009\u586b\uff1a\u5176\u9a8c\u8bc1\u516c\u94a5\uff0c\u6bcf\u884c\u4e00\u4e2a\uff09","authorities":"\u4fe1\u4efb\u7684\u65f6\u95f4\u6233\u673a\u6784","authorities_hint":"\uff08\u9009\u586b\uff1a\u5176\u6839\u8bc1\u4e66\uff09","choose_certificates":"\u9009\u62e9\u8bc1\u4e66\u6587\u4ef6\u2026","fields":"\u516c\u5f00\u7684\u5b57\u6bb5","fields_hint":"\uff08\u6bcf\u9879\u90fd\u5df2\u5bf9\u7167\u8bb0\u5f55\u7684\u627f\u8bfa\u8bc1\u660e\uff09","metadata":"\u516c\u5f00\u4fe1\u606f","attachments":"\u9644\u4ef6","file":"\u6587\u4ef6","type":"\u7c7b\u578b","size":"\u5927\u5c0f","content":"\u5185\u5bb9","technical":"\u6280\u672f\u7ec6\u8282","another":"\u6838\u9a8c\u53e6\u4e00\u4e2a\u6587\u4ef6","footer":"\uff0c\u5f00\u6e90\uff08Apache-2.0\uff09\u3002\u8bc1\u660e\u4ee5\u4e0e kanhe verify \u548c contract verify \u547d\u4ee4\u76f8\u540c\u7684\u4ee3\u7801\u6838\u9a8c\u3002","licenses":"\u672c\u9875\u6240\u542b\u7684\u7b2c\u4e09\u65b9\u8f6f\u4ef6","ok":"\u5df2\u9a8c\u8bc1","ok_record":"\u7531\u201c{org}\u201d\u7b7e\u53d1\uff0c\u5185\u5bb9\u5b8c\u6574\u3002\u4ee5\u4e0b\u6bcf\u4e00\u6b65\u90fd\u7ecf\u7b7e\u540d\u5e76\u8bb0\u5f55\u5728\u6848\u3002","revoked":"\u5df2\u64a4\u9500","revoked_detail":"\u8bc1\u660e\u5c5e\u5b9e\uff0c\u4f46\u7b7e\u53d1\u8005\u5df2\u64a4\u9500\u8fd9\u9879\u8bb0\u5f55\u3002","replaced":"\u5df2\u88ab\u65b0\u7248\u672c\u53d6\u4ee3","replaced_detail":"\u8bc1\u660e\u5c5e\u5b9e\uff0c\u4f46\u7b7e\u53d1\u8005\u5df2\u767b\u8bb0\u53d6\u4ee3\u5b83\u7684\u65b0\u7248\u672c\u3002\u8bf7\u7d22\u53d6\u65b0\u7248\u672c\uff08\u5176 ID \u89c1\u4e0b\u65b9\uff09\u5e76\u6838\u9a8c\uff0c\u4ee5\u786e\u8ba4\u5b83\u662f\u5426\u6700\u65b0\u3002","unconfirmed":"\u8bc1\u660e\u5c5e\u5b9e\uff0c\u4f46\u7b7e\u53d1\u8005\u672a\u7ecf\u786e\u8ba4","unconfirmed_detail":"\u8bc1\u660e\u5b8c\u6574\uff0c\u5e76\u7531\u201c{org}\u201d\u7684\u8d26\u672c\u6b63\u786e\u7b7e\u540d\u3002\u8bf7\u628a\u5b83\u7684\u8d26\u672c ID \u4e0e\u7b7e\u53d1\u8005\u516c\u5e03\u7684\u6838\u5bf9\uff0c\u6216\u5728\u4e0b\u65b9\u8f93\u5165\u3002","home_unconfirmed":"\u8bc1\u660e\u5c5e\u5b9e\uff0c\u4f46\u6240\u5c5e\u8d26\u672c\u672a\u7ecf\u786e\u8ba4","home_unconfirmed_detail":"\u5408\u7ea6\u7684\u8bc1\u660e\u5b8c\u6574\uff0c\u5e76\u7531\u201c{org}\u201d\u7684\u8d26\u672c\u6b63\u786e\u7b7e\u540d\u3002\u8bf7\u628a\u5b83\u7684\u8d26\u672c ID \u4e0e\u7b7e\u53d1\u8005\u516c\u5e03\u7684\u6838\u5bf9\uff0c\u6216\u5728\u4e0b\u65b9\u8f93\u5165\u3002{summary}","bad":"\u9a8c\u8bc1\u672a\u901a\u8fc7","other_record":"\u8fd9\u4efd\u8bc1\u660e\u6240\u6d89\u53ca\u7684\u8bb0\u5f55\uff0c\u4e0e\u94fe\u63a5\u6216\u4e8c\u7ef4\u7801\u6240\u6307\u7684\u4e0d\u540c\u3002","other_instance":"\u8fd9\u4efd\u8bc1\u660e\u6240\u6d89\u53ca\u7684\u5408\u7ea6\u5b9e\u4f8b\uff0c\u4e0e\u94fe\u63a5\u6216\u4e8c\u7ef4\u7801\u6240\u6307\u7684\u4e0d\u540c\u3002","attachment_altered":"\u6709\u9644\u4ef6\u4e0e\u7b7e\u53d1\u8005\u6240\u627f\u8bfa\u7684\u4e0d\u7b26\uff0c\u53ef\u80fd\u5df2\u88ab\u6539\u52a8\u3002","failed":"\u65e0\u6cd5\u9a8c\u8bc1\u8fd9\u4efd\u8bc1\u660e\u3002","download":"\u65e0\u6cd5\u4e0b\u8f7d\u8bc1\u660e","download_detail":"\u94fe\u63a5\u6307\u5411 {url}\uff08{error}\uff09\u3002\u8bf7\u81ea\u884c\u4e0b\u8f7d\u8be5\u6587\u4ef6\uff0c\u518d\u62d6\u653e\u5230\u4e0b\u65b9\u3002","no_start":"\u9a8c\u8bc1\u5668\u65e0\u6cd5\u542f\u52a8","issuer":"\u7b7e\u53d1\u8005","issued":"\u7b7e\u53d1\u65f6\u95f4","status":"\u72b6\u6001","valid":"\u6709\u6548","ledger_id":"\u8d26\u672c ID","record":"\u8bb0\u5f55\u7c7b\u578b","record_id":"\u8bb0\u5f55 ID","state":"\u8bb0\u5f55\u72b6\u6001","revoked_mark":"\uff08\u5df2\u64a4\u9500\uff09","superseded":"\u5df2\u88ab\u53d6\u4ee3","superseded_text":"\u7531\u65b0\u7248\u672c\u53d6\u4ee3","newer":"\u65b0\u7248\u672c","replaces":"\u53d6\u4ee3","checkpoint":"\u68c0\u67e5\u70b9","checkpoint_text":"\u65e5\u5fd7\u5927\u5c0f {size}\uff0c\u7b7e\u540d\u4e8e {time}","witnesses":"\u89c1\u8bc1\u8005","witnesses_text":"{trusted} \u4e2a\u4fe1\u4efb\uff0c{other} \u4e2a\u5176\u4ed6","network_saw":"{witness} \u4e8e {time} \u89c1\u5230\u5927\u5c0f {size}","network_trusted":"\uff08\u4fe1\u4efb\u7684\u7f51\u7edc\u89c1\u8bc1\u8005\uff09","network_untrusted":"\uff08\u672a\u83b7\u4fe1\u4efb\uff09","timestamps":"\u65f6\u95f4\u6233","timestamps_text":"{authorities} \u4e2a\u4fe1\u4efb\u7684\u673a\u6784\uff0c{tokens} \u4e2a\u6233\u8bb0","existed":"\u6700\u8fdf\u5b58\u5728\u4e8e","existed_text":"{time}\uff08\u7531\u4f60\u4fe1\u4efb\u7684\u65f6\u95f4\u6233\u673a\u6784\u89c1\u8bc1\uff09","history":"\u5386\u7a0b","history_complete":"\u5b8c\u6574\uff08\u5df2\u5bf9\u7167\u72b6\u6001\u627f\u8bfa\u8bc1\u660e\uff09","history_incomplete":"\u53ef\u80fd\u4e0d\u5b8c\u6574\uff08\u8f83\u65e7\u7684\u68c0\u67e5\u70b9\uff09","matches":"\u76f8\u7b26","mismatch":"\u4e0d\u76f8\u7b26","not_checked":"\u672a\u6838\u9a8c","did_issue":"\u7b7e\u53d1","did_endorse":"\u80cc\u4e66\u4e3a {detail}","did_transition":"\u72b6\u6001\u53d8\u66f4 {detail}","did_revoke":"\u64a4\u9500","by":"\u7531 ","person":"\u4eba\u5458","agent":"AI \u4ee3\u7406","device":"\u8bbe\u5907","organization":"\u673a\u6784","since_revoked":"\uff08\u5176\u540e\u5df2\u64a4\u9500\uff09","present":"\u2713 \u672c\u4eba\u5728\u573a\uff08{how}\uff09","hardware_key":"\u786c\u4ef6\u5bc6\u94a5","passkey_verified":"\u901a\u884c\u5bc6\u94a5\uff0c\u5df2\u9a8c\u8bc1\u8eab\u4efd","passkey":"\u901a\u884c\u5bc6\u94a5","not_present":"\u4ee5\u5176\u5bc6\u94a5\u7b7e\u540d\uff1b\u672a\u8bc1\u660e\u672c\u4eba\u5728\u573a","entry":"\u7b2c {index} \u9879","model":"\u6a21\u578b {model}","accountable":"\u8d1f\u8d23\u4eba\uff1a{person}","via":"\u7ecf\u7531 {tools}","inputs":"\u8f93\u5165\u5df2\u627f\u8bfa","authorized_by":"\u6388\u6743\u6765\u6e90\uff1a{chain}","limits":"\u4ee5\u4e0a\u6bcf\u9879\u9648\u8ff0\u5747\u7ecf\u7b7e\u540d\u3001\u4f9d\u8d26\u672c\u89c4\u5219\u83b7\u6388\u6743\uff0c\u5e76\u6536\u5f55\u5728\u5df2\u7b7e\u540d\u7684\u65e5\u5fd7\u4e2d\u3002","limits_complete":"\u5386\u7a0b\u5b8c\u6574\uff1a\u5df2\u5bf9\u7167\u8d26\u672c\u7ecf\u89c1\u8bc1\u65e5\u5fd7\u4e2d\u7684\u72b6\u6001\u627f\u8bfa\u8bc1\u660e\uff0c\u56e0\u6b64\u6ca1\u6709\u4efb\u4f55\u9057\u6f0f\uff08\u4f8b\u5982\u64a4\u9500\uff09\u3002","limits_incomplete":"\u8fd9\u4efd\u8bc1\u660e\u6ca1\u6709\u72b6\u6001\u627f\u8bfa\uff0c\u56e0\u6b64\u65e0\u6cd5\u8bc1\u660e\u6ca1\u6709\u9057\u6f0f\uff08\u4f8b\u5982\u540e\u6765\u7684\u64a4\u9500\uff09\u3002","did_revoke_reason":"\u64a4\u9500\uff08{detail}\uff09","claim_ok":"\u5df2\u786e\u8ba4","claim_ok_detail":"\u201c{org}\u201d\u786e\u8ba4\uff1a{text}\u3002","claim_no_detail":"\u201c{org}\u201d\u786e\u8ba4\u4ee5\u4e0b\u5e76\u4e0d\u6210\u7acb\uff1a{text}\u3002","claim_withdrawn":"\u5df2\u64a4\u56de","claim_withdrawn_detail":"\u201c{org}\u201d\u5df2\u64a4\u56de\u8fd9\u9879\u786e\u8ba4\u3002","claim_stale":"\u5df2\u4e0d\u518d\u786e\u8ba4","claim_source_revoked":"\u5176\u6240\u4f9d\u636e\u7684\u8bb0\u5f55\u5176\u540e\u5df2\u88ab\u64a4\u9500\uff1a\u8bf7\u518d\u5411\u7b7e\u53d1\u8005\u67e5\u8be2\u3002","claim_source_replaced":"\u5176\u6240\u4f9d\u636e\u7684\u8bb0\u5f55\u5176\u540e\u5df2\u88ab\u65b0\u7248\u672c\u53d6\u4ee3\uff1a\u8bf7\u518d\u5411\u7b7e\u53d1\u8005\u67e5\u8be2\u3002","claim_lapsed":"\u5df2\u8fc7\u671f","claim_lapsed_detail":"\u6709\u6548\u671f\u81f3 {until}\uff1a\u8bf7\u518d\u5411\u7b7e\u53d1\u8005\u67e5\u8be2\u3002","claim_about":"\u5173\u4e8e","claim_confirms":"\u786e\u8ba4\u5185\u5bb9","claim_answer":"\u7ed3\u679c","claim_holds":"\u6210\u7acb","claim_not":"\u4e0d\u6210\u7acb","claim_as_of":"\u786e\u8ba4\u65f6\u95f4","claim_until":"\u6709\u6548\u81f3","claim_source":"\u4f9d\u636e\u7684\u8bb0\u5f55","claim_source_live":"\u7c7b\u578b\u4e3a {type} \u7684\u8bb0\u5f55\uff0c\u4ecd\u7136\u6709\u6548","claim_source_revoked_short":"\u7c7b\u578b\u4e3a {type} \u7684\u8bb0\u5f55\uff0c\u5176\u540e\u5df2\u64a4\u9500","claim_source_replaced_short":"\u7c7b\u578b\u4e3a {type} \u7684\u8bb0\u5f55\uff0c\u5176\u540e\u5df2\u88ab\u53d6\u4ee3","trust_nodes":"\u4f60\u4fe1\u4efb\u7684\u4fe1\u4efb\u8282\u70b9","trust_nodes_hint":"\uff08\u9009\u586b\uff1a\u8d26\u672cID=\u540d\u79f0\uff0c\u6bcf\u884c\u4e00\u4e2a\uff09","vouched_record":"\u7531\u201c{name}\u201d\u7b7e\u53d1\uff08\u8eab\u4efd\u7ecf {node} \u6838\u5b9e\uff09\uff0c\u5185\u5bb9\u5b8c\u6574\u3002\u4ee5\u4e0b\u6bcf\u4e00\u6b65\u90fd\u7ecf\u7b7e\u540d\u5e76\u8bb0\u5f55\u5728\u6848\u3002","issuer_checked":"{name}\uff08\u7ecf {node} \u6838\u5b9e\uff09","member_of":"\u6210\u5458\u8d44\u683c","member_trusted":"{name}\uff08{kind}\uff0c{how}\uff09\uff1a\u7b7e\u53d1\u65f6{then}\uff1b\u622a\u81f3 {time}{now}","member_untrusted":"\u6765\u81ea\u4f60\u672a\u9009\u62e9\u7684\u4fe1\u4efb\u8282\u70b9\uff08{id}\uff09\uff1a\u4e0d\u4e88\u91c7\u4fe1","checked_by":"\u7ecf {node} \u6838\u5b9e","self_declared":"\u81ea\u884c\u7533\u62a5","standing_active":"\u6709\u6548","standing_suspended":"\u5df2\u6682\u505c","standing_ended":"\u5df2\u7ec8\u6b62","standing_revoked":"\u5df2\u64a4\u9500","standing_lapsed":"\u5df2\u8fc7\u671f","standing_not_yet":"\u5c1a\u672a\u6210\u4e3a\u6210\u5458","cred_ok":"\u51ed\u8bc1\u6709\u6548","cred_ok_detail":"\u201c{org}\u201d\u7b7e\u53d1\u7684 W3C \u53ef\u9a8c\u8bc1\u51ed\u8bc1\uff0c\u4e0e\u5176\u80cc\u540e\u7684\u8bb0\u5f55\u4e00\u81f4\uff1a\u58f0\u660e\u5185\u5bb9\u4e0e\u65e5\u671f\u76f8\u540c\uff0c\u7531\u5176\u51ed\u8bc1\u5bc6\u94a5\u7b7e\u7f72\u3002","cred_bad":"\u51ed\u8bc1\u65e0\u6548","cred_revoked":"\u51ed\u8bc1\u5df2\u64a4\u9500","cred_revoked_detail":"\u201c{org}\u201d\u5df2\u64a4\u9500\u8fd9\u5f20\u51ed\u8bc1\u6240\u4f9d\u636e\u7684\u8bb0\u5f55\u3002","cred_replaced":"\u51ed\u8bc1\u7684\u8bb0\u5f55\u5df2\u88ab\u53d6\u4ee3","cred_replaced_detail":"\u8fd9\u5f20\u51ed\u8bc1\u80cc\u540e\u7684\u8bb0\u5f55\u5df2\u7531\u65b0\u7248\u672c\u53d6\u4ee3\u3002","cred_download":"\u65e0\u6cd5\u53d6\u5f97\u8bc1\u660e","cred_download_detail":"\u51ed\u8bc1\u6307\u660e\u5176\u8bb0\u5f55\u7684\u8bc1\u660e\u5728 {url}\uff0c\u4f46\u65e0\u6cd5\u53d6\u5f97\uff08{error}\uff09\u3002","cred_name":"\u51ed\u8bc1","cred_signed":"\u7b7e\u7f72\u8005","cred_signed_text":"{name}\uff0c\u7b7e\u53d1\u673a\u6784\u7684\u8bbe\u5907\uff0c\u4e8e {time} \u4e3a\u8bb0\u5f55\u80cc\u4e66\uff0c\u7b7e\u53d1\u8fd9\u5f20\u51ed\u8bc1","cred_list":"\u72b6\u6001\u6e05\u5355","cred_list_agrees":"\u672a\u64a4\u9500\uff0c\u4e0e\u8d26\u672c\u4e00\u81f4","cred_list_revoked":"\u5df2\u64a4\u9500\uff0c\u4e0e\u8d26\u672c\u4e00\u81f4","cred_list_unchecked":"\u672a\u53d6\u5f97","cred_did":"DID \u6587\u4ef6","cred_did_agrees":"\u8f7d\u660e\u6b64\u5bc6\u94a5\u4e0e\u6b64\u8d26\u672c","cred_did_unchecked":"\u672a\u53d6\u5f97","script":"\u751f\u6210\u65b9\u5f0f","script_text":"\u811a\u672c {name} {version}\uff08\u5171 {files} \u4e2a\u6587\u4ef6\uff09\uff0c\u7531 {person} \u4e8e {time} \u4eb2\u81ea\u6279\u51c6","script_deterministic":"\uff1b\u7ed3\u679c\u786e\u5b9a\uff1a\u53d6\u5f97\u5176\u8f93\u5165\u8005\u53ef\u91cd\u65b0\u8fd0\u884c\u9a8c\u7b97","script_still":"\uff1b\u4ecd\u83b7\u6279\u51c6","script_withdrawn":"\uff1b\u5df2\u4e8e {time} \u64a4\u56de","source":"\u4f9d\u636e\u7684\u8bb0\u5f55","source_local":"\u672c\u8d26\u672c\u4e0a\u7c7b\u578b\u4e3a {type} \u7684\u8bb0\u5f55\uff1a\u8fd9\u9879\u8bb0\u5f55\u751f\u6210\u65f6{then}\uff1b\u622a\u81f3 {time}{now}","source_remote":"\u201c{org}\u201d\u8d26\u672c\u4e0a\u7c7b\u578b\u4e3a {type} \u7684\u8bb0\u5f55\uff1a\u8fd9\u9879\u8bb0\u5f55\u751f\u6210\u65f6{then}\uff1b\u622a\u81f3 {time}{now}","source_missing":"\u53e6\u4e00\u8d26\u672c\u4e0a\u7684\u8bb0\u5f55\uff08{id}\uff09\uff1a\u672a\u9644\u5176\u8bc1\u660e","source_status_live":"\u6709\u6548","source_status_revoked":"\u5df2\u64a4\u9500","source_status_replaced":"\u5df2\u88ab\u65b0\u7248\u672c\u53d6\u4ee3","source_status_not_yet":"\u5c1a\u672a\u767b\u8bb0","source_warning":"\u5176\u540e\u6709\u4f9d\u636e\u7684\u8bb0\u5f55\u88ab\u64a4\u9500\u6216\u53d6\u4ee3\u3002\u8fd9\u9879\u8bb0\u5f55\u672c\u8eab\u4e0d\u53d8\uff1b\u662f\u5426\u4ecd\u53ef\u4f9d\u8d56\uff0c\u7531\u4f7f\u7528\u8005\u5224\u65ad\u3002","via_script":"\u7531\u811a\u672c {name} {version} \u751f\u6210","cred_site":"\u7b7e\u53d1\u8005\u7f51\u7ad9","cred_domain":"\u51ed\u8bc1\u6709\u6548\uff0c\u6765\u81ea {site}","cred_domain_detail":"\u51ed\u8bc1\u4e0e\u5176\u8bb0\u5f55\u4e00\u81f4\uff0c\u4e14 {site} \u516c\u5e03\u6b64\u8d26\u672c\u4e3a\u5176\u6240\u6709\u3002\u8d26\u672c\u81ea\u79f0\u201c{org}\u201d\uff0c\u6b64\u540d\u79f0\u672a\u7ecf\u786e\u8ba4\u3002\u8bf7\u6838\u5bf9 {site} \u662f\u5426\u4e3a\u7b7e\u53d1\u8005\u672c\u8eab\u7684\u7f51\u7ad9\uff0c\u6216\u5728\u4e0b\u65b9\u8f93\u5165\u7b7e\u53d1\u8005\u7ed9\u4f60\u7684\u8d26\u672c ID\u3002","approved":"\u5728 {window}\u5185\u7ecf {n} \u4eba\u4e2d {count} \u4eba\u5ba1\u6279{notes}\uff1a{who}","approved_guardians":"\u5728 {window}\u5185\u7ecf {n} \u4f4d\u5b88\u62a4\u4eba\u4e2d {count} \u4f4d\u5ba1\u6279{notes}\uff1a{who}","approved_new_guardians":"\u5728 {window}\u5185\u7ecf {n} \u4f4d\u65b0\u5b88\u62a4\u4eba\u4e2d {count} \u4f4d\u5ba1\u6279{notes}\uff1a{who}","approval_notes":"\uff08{notes}\uff09","approval_notes_sep":"\uff1b","approval_needed":"\u987b {k} \u4eba","approval_open":"\u975e\u672c\u4eba\u7684\u5ba1\u6279\u4e5f\u8ba1\u7b97\u5728\u5185","approval_who":"{name}\uff08{how}\uff09","approval_how_sep":"\uff0c","approval_sep":"\u3001","approval_signer":"\u7b7e\u7f72\u4eba","approval_hardware_key":"\u672c\u4eba\uff0c\u786c\u4ef6\u5bc6\u94a5","approval_passkey":"\u672c\u4eba\uff0c\u901a\u884c\u5bc6\u94a5","approval_passkey_unverified":"\u5728\u573a\uff0c\u901a\u884c\u5bc6\u94a5\uff0c\u672a\u9a8c\u8bc1\u8eab\u4efd","approval_not_in_person":"\u975e\u672c\u4eba","approval_revoked":"\u5176\u540e\u5df2\u64a4\u9500","window_day":"1 \u5929","window_days":"{n} \u5929","window_hour":"1 \u5c0f\u65f6","window_hours":"{n} \u5c0f\u65f6","window_minute":"1 \u5206\u949f","window_minutes":"{n} \u5206\u949f","window_second":"1 \u79d2","window_seconds":"{n} \u79d2","window_ms":"{n} \u6beb\u79d2","guardians":"\u5b88\u62a4\u4eba","guardians_text":"\u6700\u9ad8\u5bc6\u94a5\u7531 {n} \u4f4d\u5b88\u62a4\u4eba\u4e2d\u4efb {k} \u4f4d\u5171\u540c\u628a\u5173\uff1a{names}\uff0c\u81ea {time} \u8d77","guardians_all":"\u673a\u6784\u7b7e\u7f72\u7684\u6bcf\u9879\u9648\u8ff0\uff0c\u5747\u987b\u5728\u7b7e\u53d1\u540e {window}\u5185\u7ecf\u5176\u4e2d {k} \u4f4d\u5ba1\u6279\u3002","guardians_types":"\u673a\u6784\u7684 {types} \u9648\u8ff0\uff0c\u4ee5\u53ca\u4e00\u5f8b\u987b\u628a\u5173\u7684\u5bc6\u94a5\u8f6e\u6362\u3001\u5b88\u62a4\u4eba\u8bbe\u7f6e\u548c\u5173\u4e8e\u5b88\u62a4\u4eba\u7684\u9648\u8ff0\uff0c\u5747\u987b\u5728\u7b7e\u53d1\u540e {window}\u5185\u7ecf\u5176\u4e2d {k} \u4f4d\u5ba1\u6279\u3002","guardians_none":"\u622a\u81f3\u68c0\u67e5\u70b9\uff0c\u6ca1\u6709\u5b88\u62a4\u4eba","guardian_settings":"\u5b88\u62a4\u4eba\u8bbe\u7f6e","guardian_set":"{time}\uff08{entry}\uff09\uff1a\u673a\u6784\u6307\u5b9a\u5b88\u62a4\u4eba {names}\uff0c\u987b\u5728 {window}\u5185\u7ecf\u5176\u4e2d {k} \u4f4d\u5ba1\u6279\uff0c\u9002\u7528\u4e8e{what}","guardian_all":"\u5176\u7b7e\u7f72\u7684\u6bcf\u9879\u9648\u8ff0","guardian_types":"\u5176 {types} \u9648\u8ff0\u53ca\u4e00\u5f8b\u987b\u628a\u5173\u7684\u9648\u8ff0","guardian_removed":"{time}\uff08{entry}\uff09\uff1a\u673a\u6784\u79fb\u9664\u5176\u5b88\u62a4\u4eba","advanced":"\u9ad8\u7ea7\u9009\u9879","distrust_label":"\u4ece\u67d0\u65e5\u8d77\u4e0d\u4fe1\u4efb\u7684\u7b97\u6cd5","distrust_hint":"\uff08\u9009\u586b\uff1aALG@YYYY-MM-DD\uff0c\u6bcf\u884c\u4e00\u4e2a\u3002ALG \u4e3a ed25519\u3001ecdsa\u3001sm2\u3001rsa\u3001ml-dsa-44\u3001ml-dsa-65\u3001ml-dsa-87\uff0c\u6216\u4ee3\u8868 ML-DSA \u4ee5\u5916\u5168\u90e8\u7b97\u6cd5\u7684 classical\u3002\u4ee5\u8fd9\u4e9b\u7b97\u6cd5\u4f5c\u51fa\u7684\u7b7e\u540d\uff0c\u987b\u6709\u65e9\u4e8e\u8be5\u65e5\u671f\u7684\u65f6\u95f4\u6233\u6216\u6ce8\u660e\u65f6\u95f4\u7684\u89c1\u8bc1\u8005\u7b7e\u540d\u6db5\u76d6\uff0c\u624d\u4f1a\u8ba1\u7b97\u5728\u5185\u3002\uff09","distrust_choice_label":"\u4e0d\u4fe1\u4efb\u7684\u7b97\u6cd5","distrust_classical":"\u4f20\u7edf\u7b7e\u540d\uff08ML-DSA \u4ee5\u5916\u5168\u90e8\uff09","distrust_from":"\u81ea","distrust_date_label":"\u4ece\u6b64\u65e5\u8d77\u4e0d\u4fe1\u4efb","distrust_add":"\u6dfb\u52a0","distrust_in_effect":"\u4e0d\u4fe1\u4efb\uff1a{list}","distrust_bad_entry":"\u201c{entry}\u201d\u4e0d\u7b26\u5408 ALG@YYYY-MM-DD \u7684\u683c\u5f0f\uff0cALG \u987b\u4e3a ed25519\u3001ecdsa\u3001sm2\u3001rsa\u3001ml-dsa-44\u3001ml-dsa-65\u3001ml-dsa-87 \u6216 classical\uff08\u5c0f\u5199\uff09","distrust_bad_date":"\u201c{entry}\u201d\u7684\u65e5\u671f\u5e76\u4e0d\u5b58\u5728","distrust_twice":"\u201c{entry}\u201d\u91cd\u590d\u5217\u51fa {alg}","distrust_invalid":"\u8bf7\u68c0\u67e5\u4e0d\u4fe1\u4efb\u7684\u7b97\u6cd5","distrust_failed":"\u6309\u4f60\u4e0d\u4fe1\u4efb\u7684\u7b97\u6cd5\uff0c\u9a8c\u8bc1\u672a\u901a\u8fc7","distrust_failed_detail":"\u4e0d\u8ba1\u8fd9\u4e9b\u7b97\u6cd5\uff0c\u8fd9\u4efd\u8bc1\u660e\u53ef\u901a\u8fc7\u9a8c\u8bc1\u3002\u4f46\u5b83\u4f9d\u8d56\u4e00\u4e2a\u4ee5\u4f60\u4e0d\u4fe1\u4efb\u7684\u7b97\u6cd5\u4f5c\u51fa\u7684\u7b7e\u540d\uff0c\u800c\u6ca1\u6709\u65e9\u4e8e\u4f60\u6240\u5b9a\u65e5\u671f\u7684\u65f6\u95f4\u6233\u3001\u7f51\u7edc\u89c1\u8bc1\u8005\u6216\u6ce8\u660e\u65f6\u95f4\u7684\u89c1\u8bc1\u8005\u7b7e\u540d\u6db5\u76d6\uff0c\u56e0\u6b64\u672a\u901a\u8fc7\uff1a{error}","long_term":"\u957f\u671f\u8bc1\u660e","long_term_pq":"\u81ea{date}\u8d77\u5df2\u6709\u540e\u91cf\u5b50\u68c0\u67e5\u70b9\u4fdd\u969c\uff0c\u7531{by}\u786e\u8ba4","long_term_none":"\u5c1a\u672a\u6709\u540e\u91cf\u5b50\u4fdd\u969c\uff1a\u8bf7\u5728{date}\u524d\u66f4\u65b0\u8fd9\u4efd\u8bc1\u660e\u6587\u4ef6\u3002\u65e5\u540e\u7684\u91cf\u5b50\u8ba1\u7b97\u673a\u6216\u53ef\u4f2a\u9020\u5b83\u73b0\u5728\u6240\u4f9d\u8d56\u7684\u7b7e\u540d\u3002","pq_witness":"\u4f60\u4fe1\u4efb\u7684\u89c1\u8bc1\u8005","pq_witnesses":"{n} \u4e2a\u4f60\u4fe1\u4efb\u7684\u89c1\u8bc1\u8005","pq_authority":"\u4f60\u4fe1\u4efb\u7684\u65f6\u95f4\u6233\u673a\u6784","pq_authorities":"{n} \u4e2a\u4f60\u4fe1\u4efb\u7684\u65f6\u95f4\u6233\u673a\u6784","pq_network":"\u7f51\u7edc\u89c1\u8bc1\u8005 {name}","pq_log_key":"\u8d26\u672c\u672c\u8eab\u7684\u540e\u91cf\u5b50\u5bc6\u94a5","list_sep":"\u3001","long_term_fact":"\u540e\u91cf\u5b50\uff1a{where}\u7684\u68c0\u67e5\u70b9\uff08\u65e5\u5fd7\u5927\u5c0f {size}\uff0c\u7b7e\u540d\u4e8e {time}\uff09\uff0c\u7531{by}\u786e\u8ba4","long_term_fact_none":"\u6ca1\u6709\u540e\u91cf\u5b50\u7b7e\u540d\u6db5\u76d6\u8fd9\u4efd\u8bc1\u660e\uff1b\u8bf7\u5728{date}\u524d\u66f4\u65b0\uff08NIST IR 8547 \u5728 2030 \u5e74\u540e\u6dd8\u6c70\u4f20\u7edf\u7b7e\u540d\uff09","att_witness":"\u89c1\u8bc1\u8005 {by}\uff08{alg}{dated}\uff09","att_dated":"\uff0c\u6ce8\u660e\u65f6\u95f4 {time}","att_timestamp":"\u65f6\u95f4\u6233\u673a\u6784 {by}\uff08{alg}\uff0c{time}\uff09","att_network":"\u7f51\u7edc\u89c1\u8bc1\u8005 {by}\uff08{alg}\uff0c{time}\uff09","att_log_key":"\u5176\u65e5\u5fd7\u5bc6\u94a5 {by}\uff08{alg}\uff09\uff0c\u8d26\u672c\u81ea\u521b\u7acb\u8d77\u7684\u5bc6\u94a5\u5747\u4e3a\u540e\u91cf\u5b50","where_bundle":"\u8fd9\u4efd\u8bc1\u660e\u6587\u4ef6","where_anchor":"\u7b2c {n} \u4e2a\u951a\u70b9","where_renewal":"\u7b2c {n} \u6b21\u66f4\u65b0","renewals":"\u8bc1\u660e\u66f4\u65b0","renewal_text":"\u7b2c {n} \u6b21\u66f4\u65b0\uff1a\u65e5\u5fd7\u5927\u5c0f {size}\uff0c\u4e8e {time} \u7531\u5176 {alg} \u65e5\u5fd7\u5bc6\u94a5\u7b7e\u540d\uff1b{rotations}","renewal_rotations":"\u5bc6\u94a5\u8f6e\u6362\uff1a\u65e5\u5fd7\u5bc6\u94a5 {log} \u6b21\uff0c\u6700\u9ad8\u5bc6\u94a5 {root} \u6b21","renewal_no_rotations":"\u6ca1\u6709\u5bc6\u94a5\u8f6e\u6362","renewal_witnesses":"\u89c1\u8bc1\u8005\uff1a{trusted} \u4e2a\u4fe1\u4efb\uff0c{other} \u4e2a\u5176\u4ed6","renewal_token":"{authority} \u4e8e {time} \u52a0\u76d6\u7684\u65f6\u95f4\u6233","token_trusted":"\uff08\u4fe1\u4efb\u7684\u673a\u6784\uff09","limits_renewals":"\u5176\u540e\u7684\u8bc1\u660e\u66f4\u65b0\u663e\u793a\u540c\u4e00\u8d26\u672c\u8f83\u65b0\u7684\u68c0\u67e5\u70b9\u4ecd\u5305\u542b\u8fd9\u6bb5\u5386\u7a0b\uff0c\u4ee5\u53ca\u5176\u5b58\u5728\u65f6\u95f4\uff1b\u6240\u663e\u793a\u7684\u5185\u5bb9\u4ecd\u4ee5\u5176\u672c\u8eab\u7684\u68c0\u67e5\u70b9\u4e3a\u51c6\u3002","distrust":"\u4f60\u4e0d\u4fe1\u4efb\u7684\u7b97\u6cd5","distrust_alg":"{alg}\uff08\u81ea{date}\u8d77\uff09","distrust_summary":"{algs}\uff1a\u8fd9\u4efd\u8bc1\u660e\u6240\u4f9d\u8d56\u3001\u4ee5\u5176\u4f5c\u51fa\u7684 {count} \u4e2a\u7b7e\u540d\uff0c\u5747\u6709\u6ce8\u660e\u65f6\u95f4\u7684\u8bc1\u660e\u663e\u793a\u5728\u8be5\u65e5\u671f\u524d\u5df2\u5b58\u5728","distrust_summary_none":"{algs}\uff1a\u8fd9\u4efd\u8bc1\u660e\u4e0d\u4f9d\u8d56\u4ee5\u5176\u4f5c\u51fa\u7684\u7b7e\u540d","set_aside":"\u4e0d\u4e88\u91c7\u4fe1\uff1a{att}\uff0c\u4ee5 {alg} \u7b7e\u540d","att_at":"{who}\uff08\u65e5\u5fd7\u5927\u5c0f {size}\uff0c{where}\uff09","who_witness":"\u89c1\u8bc1\u8005 {by}","who_timestamp":"\u65f6\u95f4\u6233\u673a\u6784 {by}","who_network":"\u7f51\u7edc\u89c1\u8bc1\u8005 {by}","distrust_covered":"{att}\uff08\u6ce8\u660e\u65f6\u95f4 {time}\uff09\u6db5\u76d6 {count} \u4e2a {algs} \u7b7e\u540d\uff1a{list}","sig_statement":"\u7b2c {index} \u9879\u7684\u9648\u8ff0","sig_presence":"\u7b2c {index} \u9879\u7684\u5728\u573a\u8bc1\u660e","sig_approval":"\u7b2c {index} \u9879\u4e2d {name} \u7684\u5ba1\u6279","sig_approval_presence":"\u7b2c {index} \u9879\u4e2d {name} \u5ba1\u6279\u65f6\u7684\u5728\u573a\u8bc1\u660e","sig_state_commitment":"\u7b2c {index} \u9879\u7684\u72b6\u6001\u627f\u8bfa","sig_receipt":"\u7b2c {index} \u9879\u7684\u6536\u5f55\u8bc1\u660e","sig_checkpoint":"\u68c0\u67e5\u70b9\uff08\u65e5\u5fd7\u5927\u5c0f {size}\uff09","sig_anchor":"\u7b2c {n} \u4e2a\u951a\u70b9\u7684\u68c0\u67e5\u70b9\uff08\u65e5\u5fd7\u5927\u5c0f {size}\uff09","sig_renewal":"\u7b2c {n} \u6b21\u66f4\u65b0\u7684\u68c0\u67e5\u70b9\uff08\u65e5\u5fd7\u5927\u5c0f {size}\uff09","sig_rotation":"\u7b2c {index} \u9879\u7684\u5bc6\u94a5\u8f6e\u6362\uff08\u7b2c {n} \u6b21\u66f4\u65b0\uff09","day":"{y}\u5e74{m}\u6708{d}\u65e5","months":"\u4e00\u6708,\u4e8c\u6708,\u4e09\u6708,\u56db\u6708,\u4e94\u6708,\u516d\u6708,\u4e03\u6708,\u516b\u6708,\u4e5d\u6708,\u5341\u6708,\u5341\u4e00\u6708,\u5341\u4e8c\u6708","alg_other":"\u5176\u4ed6\u7b97\u6cd5","ranges":"\u8303\u56f4\u8bc1\u660e","ranges_hint":"\uff08\u6bcf\u9879\u9648\u8ff0\u90fd\u7531\u8bb0\u5f55\u7684\u627f\u8bfa\u8bc1\u660e\uff0c\u4e0d\u516c\u5f00\u6570\u503c\u672c\u8eab\uff09","range_verified":"\u5df2\u9a8c\u8bc1","range_not_checked":"\u672a\u6838\u9a8c\uff1a\u672c\u9875\u65e0\u6cd5\u6838\u9a8c\u5176\u8bc1\u660e\u7cfb\u7edf\uff0c\u6545\u4e0d\u4ee5\u6b64\u4e3a\u636e","range_challenge":"\u6311\u6218\u503c {hex}","range_challenge_yours":"\u6311\u6218\u503c {hex}\uff1a\u5373\u4f60\u63d0\u4f9b\u7684","range_none_for_challenge":"\u6ca1\u6709\uff1a\u6b64\u6587\u4ef6\u4e0d\u542b\u8303\u56f4\u8bc1\u660e\uff0c\u56e0\u6b64\u4e0d\u8bc1\u660e\u4efb\u4f55\u8303\u56f4\uff0c\u4f60\u7684\u6311\u6218\u503c\u4e5f\u6ca1\u6709\u7528\u4e0a","provable":"\u53ef\u8bc1\u660e\u7684\u503c","provable_text":"{field}\uff1a{encoding}","enc_date":"\u65e5\u671f","enc_number_0":"\u6574\u6570","enc_number_1":"\u6570\u5b57\uff0c1 \u4f4d\u5c0f\u6570","enc_number":"\u6570\u5b57\uff0c{scale} \u4f4d\u5c0f\u6570","enc_money_0":"{currency} \u91d1\u989d\uff0c\u65e0\u5c0f\u6570","enc_money_1":"{currency} \u91d1\u989d\uff0c1 \u4f4d\u5c0f\u6570","enc_money":"{currency} \u91d1\u989d\uff0c{scale} \u4f4d\u5c0f\u6570","range_system":"\u8bc1\u660e\u7cfb\u7edf","range_system_1":"Longfellow ZK\uff08\u7cfb\u7edf 1\uff09\uff1a\u96f6\u77e5\u8bc6\u3001\u57fa\u4e8e\u54c8\u5e0c\uff0c\u65e0\u9700\u53ef\u4fe1\u8bbe\u7f6e","range_system_other":"\u7cfb\u7edf {n}","range_context_label":"\u8303\u56f4\u8bc1\u660e\u7684\u6311\u6218\u503c","range_context_hint":"\uff08\u9009\u586b\uff1a\u4f60\u5411\u6301\u6709\u4eba\u63d0\u4f9b\u7684\u65b0\u6311\u6218\u503c\uff0c\u4ee5\u5341\u516d\u8fdb\u5236\u8868\u793a\uff0c1 \u81f3 64 \u5b57\u8282\u3002\u6bcf\u9879\u8303\u56f4\u8bc1\u660e\u90fd\u987b\u5e26\u6709\u5b83\uff0c\u4ee5\u8868\u660e\u8bc1\u660e\u662f\u5728\u4f60\u63d0\u51fa\u8981\u6c42\u540e\u4f5c\u51fa\uff0c\u800c\u975e\u590d\u5236\u81ea\u8f83\u65e9\u7684\u8bc1\u660e\u3002\uff09","range_context_placeholder":"2 \u81f3 128 \u4f4d\u5341\u516d\u8fdb\u5236\u6570\u5b57","range_context_bad":"\u6311\u6218\u503c\u987b\u4e3a 1 \u81f3 64 \u5b57\u8282\u7684\u5341\u516d\u8fdb\u5236\uff1a\u5076\u6570\u4e2a\u5341\u516d\u8fdb\u5236\u6570\u5b57\uff0c2 \u81f3 128 \u4e2a\u3002","range_context_invalid":"\u8bf7\u68c0\u67e5\u6311\u6218\u503c","range_context_failed":"\u6309\u4f60\u7684\u6311\u6218\u503c\uff0c\u9a8c\u8bc1\u672a\u901a\u8fc7","range_context_failed_detail":"\u4e0d\u8ba1\u6311\u6218\u503c\uff0c\u8fd9\u4efd\u8bc1\u660e\u53ef\u901a\u8fc7\u9a8c\u8bc1\u3002\u4f46\u5176\u4e2d\u4e00\u9879\u8303\u56f4\u8bc1\u660e\u6ca1\u6709\u5e26\u6709\u4f60\u7684\u6311\u6218\u503c\uff0c\u53ef\u80fd\u662f\u5728\u4f60\u63d0\u51fa\u8981\u6c42\u524d\u4f5c\u51fa\uff0c\u6216\u662f\u4e3a\u4ed6\u4eba\u4f5c\u51fa\uff1a{error}","provable_note":"\uff08\u7b7e\u53d1\u8005\u58f0\u660e\u6bcf\u9879\u627f\u8bfa\u5373\u5176\u5b57\u6bb5\u7684\u503c\uff09","from_archive":"\u7b7e\u53d1\u8005\u7684\u670d\u52a1\u5668\u6ca1\u6709\u54cd\u5e94\uff0c\u6240\u4ee5\u8fd9\u4efd\u8bc1\u660e\u53d6\u81ea {host} \u7684\u5b58\u6863\u3002","download_each":"\u94fe\u63a5\u4e2d\u7684\u5730\u5740\u90fd\u6ca1\u6709\u54cd\u5e94\uff1a{tried}\u3002\u8bf7\u81ea\u884c\u4ece\u5176\u4e2d\u4e00\u4e2a\u5730\u5740\u4e0b\u8f7d\u8be5\u6587\u4ef6\uff0c\u518d\u62d6\u653e\u5230\u4e0b\u65b9\u3002","tried_item":"{url}\uff08{error}\uff09","tried_separator":"\uff1b","not_web":"\u4e0d\u662f http \u6216 https \u5730\u5740"}
   };
+  Object.assign(TEXT["en"], {
+    policy_choose: "Recipient policy (optional)",
+    policy_hint: "Choose a .kanhepolicy file from your organization. Check its SHA-256 with the policy owner. Never use a policy supplied with the proof.",
+    policy_clear: "Clear policy",
+    files_clear: "Clear files",
+    files_count: "Files selected: {n}",
+    policy_invalid_size: "Choose a non-empty policy file up to 1 MiB.",
+    policy_unreadable: "This policy could not be checked. Verification has stopped.",
+    policy_waiting: "Evidence verified \u00b7 Policy unmet",
+    policy_name: "Local policy",
+    policy_save: "Save check as JSON",
+    policy_save_hint: "The report includes disclosed values. Keep it private.",
+    policy_records_only: "Record policies apply only to record evidence. Clear the policy before opening a credential.",
+    file_unreadable: "Could not read a selected file. Select it again.",
+    file_duplicate: "Choose a single file for each attachment name.",
+    policy_met: "Requirements met",
+    policy_unmet: "Requirements unmet",
+    policy_witnesses: "Trusted witnesses",
+    policy_timestamps: "Trusted time-stamp authorities",
+    policy_count: "{found} \u00b7 Minimum {minimum}",
+    policy_authority: "This check gives no permission to act. Confirm the issuer, current rules and approvals separately.",
+    policy_insufficient_witnesses: "Ask for evidence that includes more of your trusted witnesses.",
+    policy_insufficient_timestamps: "Obtain more trusted time stamps for the evidence.",
+    policy_missing_verified_membership: "Ask for verified membership from a trusted node with a checkpoint at or after registration.",
+    policy_incomplete_history: "Ask for a complete history through this checkpoint.",
+    policy_revoked: "The record was revoked by this checkpoint.",
+    policy_superseded: "A newer record replaced this one. Request its evidence.",
+    policy_claim_source_inactive: "The claim\u2019s source was revoked or replaced by the checkpoint.",
+    policy_claim_lapsed: "The claim had lapsed at the checkpoint.",
+    policy_missing_attachments: "Supply every listed file to check its contents."
+  });
+  Object.assign(TEXT["zh-Hans"], {
+    policy_choose: "\u63a5\u6536\u65b9\u91c7\u4fe1\u7b56\u7565\uff08\u53ef\u9009\uff09",
+    policy_hint: "\u8bf7\u9009\u62e9\u672c\u673a\u6784\u7684 .kanhepolicy \u6587\u4ef6\uff0c\u5411\u7b56\u7565\u8d1f\u8d23\u4eba\u6838\u5bf9 SHA-256\u3002\u8bf7\u52ff\u4f7f\u7528\u968f\u8bc1\u636e\u9644\u9001\u7684\u7b56\u7565\u3002",
+    policy_clear: "\u6e05\u9664\u7b56\u7565",
+    files_clear: "\u6e05\u9664\u6587\u4ef6",
+    files_count: "\u5df2\u9009\u6587\u4ef6\u6570\uff1a{n}",
+    policy_invalid_size: "\u8bf7\u9009\u62e9\u4e0d\u8d85\u8fc7 1 MiB \u7684\u975e\u7a7a\u7b56\u7565\u6587\u4ef6\u3002",
+    policy_unreadable: "\u65e0\u6cd5\u6838\u5bf9\u7b56\u7565\uff0c\u5df2\u505c\u6b62\u9a8c\u8bc1\u3002",
+    policy_waiting: "\u8bc1\u636e\u6838\u9a8c\u901a\u8fc7 \u00b7 \u5c1a\u672a\u6ee1\u8db3\u91c7\u4fe1\u7b56\u7565",
+    policy_name: "\u672c\u5730\u91c7\u4fe1\u7b56\u7565",
+    policy_save: "\u5c06\u6838\u9a8c\u62a5\u544a\u4fdd\u5b58\u4e3a JSON",
+    policy_save_hint: "\u62a5\u544a\u5305\u542b\u5df2\u62ab\u9732\u7684\u5185\u5bb9\uff0c\u8bf7\u59a5\u5584\u4fdd\u7ba1\u3002",
+    policy_records_only: "\u91c7\u4fe1\u7b56\u7565\u4ec5\u9002\u7528\u4e8e\u8bb0\u5f55\u8bc1\u636e\u3002\u6253\u5f00\u51ed\u8bc1\u524d\u8bf7\u5148\u6e05\u9664\u7b56\u7565\u3002",
+    file_unreadable: "\u65e0\u6cd5\u8bfb\u53d6\u6240\u9009\u6587\u4ef6\uff0c\u8bf7\u91cd\u65b0\u9009\u62e9\u3002",
+    file_duplicate: "\u6bcf\u4e2a\u9644\u4ef6\u540d\u79f0\u53ea\u80fd\u5bf9\u5e94\u4e00\u4e2a\u6587\u4ef6\u3002",
+    policy_met: "\u5df2\u6ee1\u8db3\u8981\u6c42",
+    policy_unmet: "\u672a\u6ee1\u8db3\u8981\u6c42",
+    policy_witnesses: "\u53ef\u4fe1\u89c1\u8bc1\u65b9",
+    policy_timestamps: "\u53ef\u4fe1\u65f6\u95f4\u6233\u673a\u6784",
+    policy_count: "{found} \u4e2a \u00b7 \u81f3\u5c11\u9700\u8981 {minimum} \u4e2a",
+    policy_authority: "\u6838\u9a8c\u7ed3\u679c\u4e0d\u6388\u4e88\u64cd\u4f5c\u6743\u9650\u3002\u8bf7\u53e6\u884c\u786e\u8ba4\u7b7e\u53d1\u65b9\u3001\u5f53\u524d\u89c4\u5219\u548c\u5ba1\u6279\u3002",
+    policy_insufficient_witnesses: "\u8bf7\u63d0\u4f9b\u5305\u542b\u66f4\u591a\u53ef\u4fe1\u89c1\u8bc1\u65b9\u8054\u7f72\u7684\u8bc1\u636e\u3002",
+    policy_insufficient_timestamps: "\u8bf7\u8865\u5145\u53ef\u4fe1\u65f6\u95f4\u6233\u3002",
+    policy_missing_verified_membership: "\u8bf7\u63d0\u4f9b\u53ef\u4fe1\u8282\u70b9\u6838\u9a8c\u8fc7\u7684\u6210\u5458\u8bc1\u660e\u3002\u8bc1\u660e\u7684\u68c0\u67e5\u70b9\u65f6\u95f4\u5fc5\u987b\u8986\u76d6\u767b\u8bb0\u65f6\u95f4\u3002",
+    policy_incomplete_history: "\u8bf7\u7d22\u53d6\u622a\u81f3\u8be5\u68c0\u67e5\u70b9\u7684\u5b8c\u6574\u5386\u53f2\u3002",
+    policy_revoked: "\u8be5\u8bb0\u5f55\u5728\u68c0\u67e5\u70b9\u65f6\u5df2\u64a4\u9500\u3002",
+    policy_superseded: "\u5df2\u6709\u65b0\u7248\u672c\uff0c\u8bf7\u7d22\u53d6\u65b0\u7248\u672c\u7684\u8bc1\u636e\u3002",
+    policy_claim_source_inactive: "\u8be5\u58f0\u660e\u7684\u6765\u6e90\u5728\u68c0\u67e5\u70b9\u65f6\u5df2\u88ab\u64a4\u9500\u6216\u66ff\u6362\u3002",
+    policy_claim_lapsed: "\u8be5\u58f0\u660e\u5728\u68c0\u67e5\u70b9\u65f6\u5df2\u8fc7\u671f\u3002",
+    policy_missing_attachments: "\u8bf7\u63d0\u4f9b\u6240\u6709\u5217\u51fa\u7684\u9644\u4ef6\u4ee5\u6838\u9a8c\u5185\u5bb9\u3002"
+  });
+  Object.assign(TEXT["zh-Hant"], {
+    policy_choose: "\u63a5\u6536\u65b9\u63a1\u4fe1\u653f\u7b56\uff08\u53ef\u9078\uff09",
+    policy_hint: "\u8acb\u9078\u64c7\u672c\u6a5f\u69cb\u7684 .kanhepolicy \u6a94\u6848\uff0c\u5411\u653f\u7b56\u8ca0\u8cac\u4eba\u6838\u5c0d SHA-256\u3002\u8acb\u52ff\u4f7f\u7528\u96a8\u8b49\u660e\u9644\u9001\u7684\u653f\u7b56\u3002",
+    policy_clear: "\u6e05\u9664\u653f\u7b56",
+    files_clear: "\u6e05\u9664\u6a94\u6848",
+    files_count: "\u5df2\u9078\u6a94\u6848\u6578\u76ee\uff1a{n}",
+    policy_invalid_size: "\u8acb\u9078\u64c7\u4e0d\u8d85\u904e 1 MiB \u7684\u975e\u7a7a\u653f\u7b56\u6a94\u6848\u3002",
+    policy_unreadable: "\u7121\u6cd5\u6838\u5c0d\u653f\u7b56\uff0c\u5df2\u505c\u6b62\u9a57\u8b49\u3002",
+    policy_waiting: "\u8b49\u660e\u6838\u5be6\u901a\u904e \u00b7 \u5c1a\u672a\u7b26\u5408\u63a1\u4fe1\u653f\u7b56",
+    policy_name: "\u672c\u6a5f\u63a1\u4fe1\u653f\u7b56",
+    policy_save: "\u5c07\u6838\u5be6\u5831\u544a\u5132\u5b58\u70ba JSON",
+    policy_save_hint: "\u5831\u544a\u542b\u6709\u5df2\u62ab\u9732\u7684\u5167\u5bb9\uff0c\u8acb\u59a5\u5584\u4fdd\u7ba1\u3002",
+    policy_records_only: "\u63a1\u4fe1\u653f\u7b56\u53ea\u9069\u7528\u65bc\u8a18\u9304\u8b49\u660e\u3002\u958b\u555f\u6191\u8b49\u524d\u8acb\u5148\u6e05\u9664\u653f\u7b56\u3002",
+    file_unreadable: "\u7121\u6cd5\u8b80\u53d6\u6240\u9078\u6a94\u6848\uff0c\u8acb\u91cd\u65b0\u9078\u64c7\u3002",
+    file_duplicate: "\u6bcf\u500b\u9644\u4ef6\u540d\u7a31\u53ea\u53ef\u5c0d\u61c9\u4e00\u500b\u6a94\u6848\u3002",
+    policy_met: "\u7b26\u5408\u8981\u6c42",
+    policy_unmet: "\u672a\u7b26\u5408\u8981\u6c42",
+    policy_witnesses: "\u53d7\u4fe1\u4efb\u898b\u8b49\u65b9",
+    policy_timestamps: "\u53d7\u4fe1\u4efb\u6642\u9593\u6233\u6a5f\u69cb",
+    policy_count: "{found} \u500b \u00b7 \u6700\u5c11\u9700\u8981 {minimum} \u500b",
+    policy_authority: "\u6838\u5be6\u7d50\u679c\u4e0d\u6388\u4e88\u64cd\u4f5c\u6b0a\u9650\u3002\u8acb\u53e6\u884c\u78ba\u8a8d\u7c3d\u767c\u65b9\u3001\u73fe\u884c\u898f\u5247\u53ca\u5be9\u6279\u3002",
+    policy_insufficient_witnesses: "\u8acb\u63d0\u4f9b\u5305\u542b\u66f4\u591a\u53d7\u4fe1\u4efb\u898b\u8b49\u65b9\u806f\u7f72\u7684\u8b49\u64da\u3002",
+    policy_insufficient_timestamps: "\u8acb\u88dc\u5145\u53d7\u4fe1\u4efb\u7684\u6642\u9593\u6233\u3002",
+    policy_missing_verified_membership: "\u8acb\u63d0\u4f9b\u53d7\u4fe1\u4efb\u7bc0\u9ede\u6838\u5be6\u7684\u6210\u54e1\u8b49\u660e\u3002\u8b49\u660e\u7684\u6aa2\u67e5\u9ede\u6642\u9593\u5fc5\u9808\u6db5\u84cb\u767b\u8a18\u6642\u9593\u3002",
+    policy_incomplete_history: "\u8acb\u7d22\u53d6\u622a\u81f3\u6b64\u6aa2\u67e5\u9ede\u7684\u5b8c\u6574\u6b77\u53f2\u3002",
+    policy_revoked: "\u6b64\u7d00\u9304\u65bc\u6aa2\u67e5\u9ede\u6642\u5df2\u64a4\u92b7\u3002",
+    policy_superseded: "\u5df2\u6709\u65b0\u7248\u672c\uff0c\u8acb\u7d22\u53d6\u65b0\u7248\u7684\u8b49\u660e\u3002",
+    policy_claim_source_inactive: "\u6b64\u8072\u660e\u7684\u4f86\u6e90\u5728\u6aa2\u67e5\u9ede\u6642\u5df2\u88ab\u64a4\u92b7\u6216\u53d6\u4ee3\u3002",
+    policy_claim_lapsed: "\u6b64\u8072\u660e\u65bc\u6aa2\u67e5\u9ede\u6642\u5df2\u5931\u6548\u3002",
+    policy_missing_attachments: "\u8acb\u63d0\u4f9b\u6240\u6709\u5217\u51fa\u7684\u9644\u4ef6\u4ee5\u6838\u5be6\u5167\u5bb9\u3002"
+  });
   const LANGUAGES = Object.keys(TEXT);
   let language = "en";
 
@@ -681,6 +787,30 @@ SOFTWARE.</pre>
     return iso.replace("T", " ").replace(/\.\d+Z$/, " UTC").replace(/Z$/, " UTC");
   }
 
+  let evaluatedAt;
+  // A pending read or an edited input must never leave the old decision
+  // available for download. Only a record checked in this view can be saved.
+  function clearVerdict() {
+    window.lastReport = null;
+    $("result").hidden = true;
+    for (const id of ["check-report", "summary", "details", "fields-section", "metadata-section",
+                     "ranges-section", "attachments-section"]) {
+      $(id).hidden = true;
+    }
+  }
+
+  $("save-check").addEventListener("click", () => {
+    if ($("check-report").hidden || !window.lastReport?.preflight) return;
+    const report = window.lastReport;
+    const audit = { ...report, preflight: { ...report.preflight, evaluated_at: evaluatedAt } };
+    const file = new Blob([JSON.stringify(audit, null, 2) + "\n"], { type: "application/json" });
+    const link = el("a");
+    link.href = URL.createObjectURL(file);
+    link.download = "kanhe-check.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  });
+
   function setVerdict(kind, title, detail) {
     const verdict = $("verdict");
     verdict.className = "verdict " + kind;
@@ -688,6 +818,7 @@ SOFTWARE.</pre>
     $("verdict-title").textContent = title;
     $("verdict-detail").textContent = detail;
     $("current-verdict").textContent = title;
+    $("jump-ledger").hidden = !!(state.policy && window.lastReport?.ledger?.id_checked && !$("ledger").value.trim());
     $("return-result").className = kind;
     $("result").hidden = false;
   }
@@ -1062,11 +1193,6 @@ SOFTWARE.</pre>
     fact("History", report.complete ? "complete (proven against the state commitment)" : "may be incomplete");
     guardianFacts(report.report && report.report.guardians, fact, english);
     longTermFacts(report.report, fact, english);
-    $("summary").hidden = true;
-    $("metadata-section").hidden = true;
-    $("fields-section").hidden = true;
-    $("ranges-section").hidden = true;
-    $("attachments-section").hidden = true;
     $("events-title").textContent = i.parent ? "Calls, its ancestors' first" : "Calls";
     const callItem = (call) => {
       const li = el("li");
@@ -1163,7 +1289,9 @@ SOFTWARE.</pre>
   // A trusted trust node's word, checked, that the issuer was a member when
   // the record was issued: it names the issuer as the ledger id would.
   function vouched(report) {
-    return (report.memberships || []).find((m) => m.trusted && m.verified && m.at_record === "active");
+    // A node's earlier checkpoint cannot rule out a suspension before issue.
+    return (report.memberships || []).find((m) => m.trusted && m.verified &&
+      m.at_record === "active" && m.checkpoint_time >= m.record_time);
   }
 
   function render(report) {
@@ -1176,6 +1304,15 @@ SOFTWARE.</pre>
     const issued = (report.events || []).find((e) => e.type === "record-register");
     const v = vouched(report);
     line(t("issuer"), v ? t("issuer_checked", { name: v.name, node: v.trust_node_name }) : report.ledger.organization);
+    const policy = report.preflight?.policy;
+    if (policy?.sha256) {
+      line(t("policy_name"), policy.name + " / SHA-256 " + policy.sha256);
+      if (policy.status !== "not_evaluated") {
+        line(t("policy_witnesses"), t("policy_count", { found: policy.trusted_witnesses, minimum: policy.min_witnesses }));
+        line(t("policy_timestamps"), t("policy_count", { found: policy.trusted_timestamps, minimum: policy.min_timestamps }));
+        line(t("policy_" + policy.status), t("policy_authority"));
+      }
+    }
     const claim = report.record.claim;
     if (claim) {
       if (claim.subject) line(t("claim_about"), claim.subject);
@@ -1352,7 +1489,7 @@ SOFTWARE.</pre>
     const options = {
       ledgerId: ledgerId || undefined, witnesses: state.witnesses, timestampRoots: state.timestampRoots,
       networkWitnesses: $("network-witnesses").value.split("\n").map((l) => l.trim()).filter((l) => l),
-      trustNodes: trustNodes(), didDocument: c.did, statusList: c.list, distrust, rangeContext,
+      trustNodes: trustNodes(), didDocument: c.did, statusList: c.list, distrust, rangeContext, policy: state.policy,
     };
     const report = state.verifier.verifyCredential(c.bytes, c.evidence, options);
     window.lastReport = report;
@@ -1430,8 +1567,16 @@ SOFTWARE.</pre>
   const CREDENTIAL_TIMEOUT_MS = 15000;
 
   async function loadCredential(bytes, name) {
+    const revision = bundleRevision;
     state.credential = null;
     state.bundle = null;
+    if (state.policy) {
+      $("summary").hidden = true;
+      $("details").hidden = true;
+      state.problem = () => setVerdict("bad", t("cred_bad"), t("policy_records_only"));
+      state.problem();
+      return;
+    }
     if (bytes.length > MAX_CREDENTIAL_BYTES) {
       $("summary").hidden = true;
       $("details").hidden = true;
@@ -1459,7 +1604,9 @@ SOFTWARE.</pre>
     try {
       if (!webAddress(where.evidence)) throw new Error(t("not_web"));
       evidence = await fetchBytes(where.evidence, MAX_BUNDLE_BYTES, CREDENTIAL_TIMEOUT_MS);
+      if (revision !== bundleRevision) return;
     } catch (e) {
+      if (revision !== bundleRevision) return;
       $("summary").hidden = true;
       $("details").hidden = true;
       state.problem = () => setVerdict("warn", t("cred_download"), t("cred_download_detail", { url: where.evidence, error: e.message }));
@@ -1475,6 +1622,7 @@ SOFTWARE.</pre>
       }
     };
     const [did, list] = await Promise.all([optional(where.did_document), optional(where.status_list)]);
+    if (revision !== bundleRevision) return;
     state.credential = { bytes, evidence, did, list };
     state.bundle = evidence;
     $("bundle-name").textContent = name + " \u00b7 " + humanSize(bytes.length);
@@ -1509,6 +1657,14 @@ SOFTWARE.</pre>
     // is verified.
     const distrust = showDistrust();
     if (!state.verifier || !state.bundle) return;
+    clearVerdict();
+    const fileProblem = fileProblems.values().next().value;
+    if (fileProblem) {
+      $("summary").hidden = true;
+      $("details").hidden = true;
+      setVerdict("bad", t("bad"), t(fileProblem));
+      return;
+    }
     if (distrust.problem) {
       $("summary").hidden = true;
       $("details").hidden = true;
@@ -1531,10 +1687,14 @@ SOFTWARE.</pre>
     const options = {
       ledgerId: ledgerId || undefined, witnesses: state.witnesses, timestampRoots: state.timestampRoots,
       networkWitnesses: $("network-witnesses").value.split("\n").map((l) => l.trim()).filter((l) => l),
-      attachments: state.attachments, trustNodes: trustNodes(), distrust: distrust.entries,
+      attachments: state.attachments, trustNodes: trustNodes(), distrust: distrust.entries, policy: state.policy,
       rangeContext: challenge.hex || undefined,
     };
     const report = state.verifier.verify(state.bundle, options);
+    if (report.preflight && (!state.expectedRecord || report.record?.id === state.expectedRecord.toLowerCase())) {
+      evaluatedAt = report.preflight.evaluated_at ?? new Date().toISOString();
+      $("check-report").hidden = false;
+    }
     window.lastReport = report;
     if (report.kind === "contract" && report.instance) {
       renderContract(report);
@@ -1568,10 +1728,14 @@ SOFTWARE.</pre>
       }
       return;
     }
-    render(report);
     if (state.expectedRecord && report.record.id !== state.expectedRecord.toLowerCase()) {
-      $("summary").hidden = true;
       setVerdict("bad", t("bad"), t("other_record"));
+      return;
+    }
+    render(report);
+    if (report.preflight?.policy.status === "unmet") {
+      setVerdict("warn", t("policy_waiting"),
+        report.preflight.policy.reasons.map((reason) => t("policy_" + reason)).join(" "));
     } else if (!report.verified) {
       setVerdict("bad", t("bad"), t("attachment_altered"));
     } else if (report.record.claim) {
@@ -1624,7 +1788,11 @@ SOFTWARE.</pre>
 
   function wireFiles(button, input, onFiles) {
     $(button).addEventListener("click", () => $(input).click());
-    $(input).addEventListener("change", async () => { await onFiles([...$(input).files]); $(input).value = ""; });
+    $(input).addEventListener("change", () => {
+      const files = [...$(input).files];
+      $(input).value = "";
+      if (files.length) onFiles(files);
+    });
   }
 
   // Bring a newly selected file's result into view. Rechecking as the user
@@ -1635,11 +1803,27 @@ SOFTWARE.</pre>
     $("verdict").scrollIntoView({ block: "nearest" });
   }
 
+  let bundleRevision = 0;
   async function checkFile(file) {
     if (!file) return;
+    const revision = ++bundleRevision;
     const focus = document.activeElement;
-    await loadBundle(await readFile(file), file.name);
-    if (document.activeElement === focus) focusVerdict();
+    clearVerdict();
+    state.bundle = state.credential = state.problem = null;
+    $("bundle-name").textContent = file.name;
+    let bytes;
+    try {
+      bytes = await readFile(file);
+    } catch {
+      if (revision !== bundleRevision) return;
+      $("summary").hidden = true;
+      $("details").hidden = true;
+      setVerdict("bad", t("bad"), t("file_unreadable"));
+      return;
+    }
+    if (revision !== bundleRevision) return;
+    await loadBundle(bytes, file.name);
+    if (revision === bundleRevision && document.activeElement === focus) focusVerdict();
   }
 
   $("return-result").addEventListener("click", focusVerdict);
@@ -1656,26 +1840,94 @@ SOFTWARE.</pre>
     await checkFile($("bundle-file").files[0]);
     $("bundle-file").value = "";
   });
-  wireFiles("add-attachments", "attachment-files", async (files) => {
-    for (const f of files) state.attachments[f.name] = await readFile(f);
-    $("attachment-names").textContent = Object.keys(state.attachments).join(", ");
+  // Read each selection as a unit. Until it succeeds or is explicitly
+  // cleared, another input cannot revive a decision based on the old files.
+  const fileProblems = new Map();
+  function wireBatch(button, id, field) {
+    let revision = 0;
+    const clear = $("clear-" + id + "-files");
+    const names = $(id + "-names");
+    const byName = field === "attachments";
+    wireFiles(button, id + "-files", async (files) => {
+      const batch = ++revision;
+      clearVerdict();
+      clear.hidden = false;
+      fileProblems.set(id, "file_unreadable");
+      if (byName && new Set(files.map((file) => file.name)).size !== files.length) {
+        fileProblems.set(id, "file_duplicate");
+        verify();
+        return;
+      }
+      const added = [];
+      try {
+        for (const file of files) {
+          const bytes = await readFile(file);
+          if (batch !== revision) return;
+          added.push(byName ? [file.name, bytes] : bytes);
+        }
+      } catch {
+        if (batch === revision) verify();
+        return;
+      }
+      if (byName) {
+        state[field] = { ...state[field], ...Object.fromEntries(added) };
+        names.textContent = Object.keys(state[field]).join(", ");
+      } else {
+        state[field] = state[field].concat(added);
+        names.textContent = t("files_count", { n: state[field].length });
+      }
+      fileProblems.delete(id);
+      verify();
+    });
+    clear.addEventListener("click", () => {
+      ++revision;
+      fileProblems.delete(id);
+      state[field] = byName ? {} : [];
+      names.textContent = "";
+      clear.hidden = true;
+      $(button).focus();
+      verify();
+    });
+  }
+  wireBatch("add-attachments", "attachment", "attachments");
+  wireBatch("add-witnesses", "witness", "witnesses");
+  wireBatch("add-timestamp-roots", "timestamp-root", "timestampRoots");
+
+  // Selecting a policy immediately invalidates the old result. A failed
+  // file read must not silently fall back to direct verification.
+  let policyRevision = 0;
+  wireFiles("add-policy", "policy-file", async ([file]) => {
+    if (!file) return;
+    const revision = ++policyRevision;
+    state.policy = new Uint8Array(0);
+    $("clear-policy").hidden = false;
+    $("policy-name").textContent = file.name;
+    verify();
+    if (!file.size || file.size > 1048576) {
+      $("policy-name").textContent = t("policy_invalid_size");
+      return;
+    }
+    try {
+      const data = await readFile(file);
+      if (revision !== policyRevision) return;
+      state.policy = data;
+      verify();
+    } catch {
+      if (revision === policyRevision) $("policy-name").textContent = t("policy_unreadable");
+    }
+  });
+  $("clear-policy").addEventListener("click", () => {
+    ++policyRevision;
+    state.policy = null;
+    $("policy-name").textContent = "";
+    $("clear-policy").hidden = true;
+    $("add-policy").focus();
     verify();
   });
-  wireFiles("add-witnesses", "witness-files", async (files) => {
-    for (const f of files) state.witnesses.push(await readFile(f));
-    $("witness-names").textContent = state.witnesses.length + " key(s)";
-    verify();
-  });
-  wireFiles("add-timestamp-roots", "timestamp-root-files", async (files) => {
-    for (const f of files) state.timestampRoots.push(await readFile(f));
-    $("timestamp-root-names").textContent = state.timestampRoots.length + " certificate file(s)";
-    verify();
-  });
-  $("ledger").addEventListener("change", verify);
-  $("network-witnesses").addEventListener("change", verify);
-  $("trust-nodes").addEventListener("change", verify);
-  $("distrust").addEventListener("change", verify);
-  $("range-context").addEventListener("change", verify);
+  for (const id of ["ledger", "network-witnesses", "trust-nodes", "distrust", "range-context"]) {
+    $(id).addEventListener("input", clearVerdict);
+    $(id).addEventListener("change", verify);
+  }
   // The short form writes an entry, ALG@YYYY-MM-DD, as a line of the field.
   $("distrust-add").addEventListener("click", () => {
     const date = $("distrust-date").value;
@@ -1691,6 +1943,7 @@ SOFTWARE.</pre>
     else if (state.problem) state.problem();
   });
   $("another").addEventListener("click", () => {
+    ++bundleRevision;
     state.expectedRecord = null;
     state.archive = null;
     showSource();
@@ -1792,9 +2045,11 @@ SOFTWARE.</pre>
       const sources = [{ url, address: webAddress(url, location.href) }].concat(
         params.getAll("a").map((a) => ({ url: a, address: webAddress(a) }))
           .filter((a) => a.address).slice(0, 4));
+      const revision = bundleRevision;
       const tried = [];
       let fetched = null;
       for (const [i, source] of sources.entries()) {
+        if (revision !== bundleRevision) break;
         if (!source.address) {
           tried.push({ url: source.url, error: null });
           continue;
@@ -1807,7 +2062,7 @@ SOFTWARE.</pre>
           tried.push({ url: source.url, error: e.message });
         }
       }
-      if (fetched) {
+      if (fetched && revision === bundleRevision) {
         try {
           await loadBundle(fetched.bytes, fetched.source.url.split("/").pop() || "evidence",
                            fetched.archive ? fetched.source.address.hostname : null);
@@ -1817,7 +2072,7 @@ SOFTWARE.</pre>
           state.problem = () => setVerdict("bad", t("bad"), String(e.message || e));
           state.problem();
         }
-      } else {
+      } else if (revision === bundleRevision) {
         $("summary").hidden = true;
         $("details").hidden = true;
         $("input").hidden = false;

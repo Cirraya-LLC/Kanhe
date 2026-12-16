@@ -57,6 +57,21 @@ run record endorse "$(cat record-id)" --as alice.key --role inspector > /dev/nul
 run checkpoint create --log-key log.key > /dev/null
 run export "$(cat record-id)" --log-key log.key --disclose result,note --with-attachments --out bundle.cbor > /dev/null
 run verify bundle.cbor --ledger-id "$(cat ledger-id)" --attachment report.pdf=report.pdf --json > native-report.json
+run trust policy create --name "Report check" --ledger-id "$(cat ledger-id)" --require-attachments \
+    --require-current --out local.kanhepolicy > /dev/null
+run verify bundle.cbor --policy local.kanhepolicy --attachment report.pdf=report.pdf --json > native-policy.json
+
+# Two witnesses sign the same checkpoint. Evaluate each subset of the
+# recipient's trust list and each threshold against the same input bytes.
+bash "$SOURCE/examples/trust-workflow/prepare.sh" "$KANHE" "$DIR/recipient" > /dev/null
+for trusted in ab b; do
+    keys=(--witness recipient/b.pub)
+    if [ "$trusted" = ab ]; then keys+=(--witness recipient/a.pub); fi
+    for count in 0 1 2; do
+        run trust policy create --name "Witness test" --ledger-id "$(cat recipient/issuer.id)" \
+            "${keys[@]}" --min-witnesses "$count" --out "recipient/$trusted-$count.kanhepolicy" > /dev/null
+    done
+done
 
 # The same record, its checkpoint stamped by a time-stamp authority made
 # with OpenSSL's command line (v0.11).

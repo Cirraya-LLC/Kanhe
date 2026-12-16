@@ -7,6 +7,7 @@
 //   const verifier = await createKanheVerifier();
 //   const report = verifier.verify(bundleBytes, {
 //     ledgerId: "<64 hex digits>",             // learned out of band
+//     // policy: trustPolicyBytes,             // in place of separate trust settings
 //     witnesses: [publicKeyFileBytes],         // trusted witness keys
 //     timestampRoots: [certificateFileBytes],  // trusted time-stamp authorities' roots
 //     attachments: { "report.pdf": pdfBytes }, // contents to check
@@ -128,7 +129,14 @@ async function createKanheVerifier(factory) {
   function verify(bundle, options = {}) {
     const problem = configure(options);
     if (problem) return problem;
-    return read(withBytes(bundle, (p, n) => module._kanhe_verify(p, n)));
+    const check = (policy, size) => read(withBytes(bundle, (p, n) => module._kanhe_verify(p, n, policy, size)));
+    if (options.policy == null) return check(0, 0);
+    if (!(options.policy instanceof Uint8Array) || options.policy.length > 1048576) {
+      return { verified: false, error: "a policy must be a byte array up to 1 MiB" };
+    }
+    const result = withBytes(options.policy, check);
+    if (result.preflight) result.preflight.evaluated_at = new Date().toISOString();
+    return result;
   }
 
   function credentialAddresses(credential) {
@@ -136,6 +144,9 @@ async function createKanheVerifier(factory) {
   }
 
   function verifyCredential(credential, evidence, options = {}) {
+    if (options.policy != null) {
+      return { verified: false, error: "a record policy cannot verify a credential" };
+    }
     const problem = configure(options);
     if (problem) return problem;
     const optional = (input, use) => (input == null ? use(0, 0) : withBytes(bytesOf(input), use));

@@ -35,6 +35,41 @@ const text = (name) => fs.readFileSync(path.join(dir, name), "utf8").trim();
   assert.equal(report.events[0].actor.kind, "agent");
   assert.equal(report.events[0].actor.responsible, "Alice Inspector");
 
+  // A recipient's file pins the ledger and requires matching attachments.
+  const policy = read("local.kanhepolicy");
+  const met = verifier.verify(bundle, { policy, attachments: { "report.pdf": read("report.pdf") } });
+  assert.equal(met.verified, true, met.error);
+  const expected = JSON.parse(text("native-policy.json")).preflight;
+  for (const decision of [expected, met.preflight]) {
+    assert.match(decision.evaluated_at, /Z$/);
+    delete decision.evaluated_at;
+  }
+  assert.deepEqual(met.preflight, expected);
+  const waiting = verifier.verify(bundle, { policy });
+  assert.equal(waiting.verified, false);
+  assert.equal(waiting.preflight.evidence.status, "verified");
+  assert.deepEqual(waiting.preflight.policy.reasons, ["missing_attachments"]);
+  assert.equal(verifier.verify(bundle, { policy, ledgerId: "00".repeat(32) }).verified, false);
+  assert.equal(verifier.verify(bundle, { policy: new Uint8Array() }).verified, false);
+  assert.equal(verifier.verify(bundle, { policy, witnesses: [read("witness.pub")] }).verified, false);
+
+  // The CLI and MCP exercise the same 18 cells with the same fixture.
+  const one = read("recipient/a.cbor");
+  for (const [data, signatures] of [[one, "a"], [read("recipient/b.cbor"), "ab"], [one.slice(0, -1), null]]) {
+    for (const trusted of ["ab", "b"]) {
+      const observed = signatures && [...trusted].filter((key) => signatures.includes(key)).length;
+      for (const minimum of [0, 1, 2]) {
+        const policy = read(`recipient/${trusted}-${minimum}.kanhepolicy`);
+        const { verified, preflight } = verifier.verify(data, { policy });
+        assert.equal(verified, signatures !== null && observed >= minimum);
+        assert.equal(preflight.evidence.status, signatures ? "verified" : "failed");
+        assert.equal(preflight.policy.trusted_witnesses, observed);
+        assert.equal(preflight.policy.status, !signatures ? "not_evaluated" : verified ? "met" : "unmet");
+        assert.equal(preflight.authorization, "not_evaluated");
+      }
+    }
+  }
+
   // Without an expected ledger id the report says it was not checked.
   const unchecked = verifier.verify(bundle);
   assert.equal(unchecked.verified, true);

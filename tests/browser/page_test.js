@@ -166,6 +166,47 @@ async function verdict(page) {
     await page.waitForFunction(() => /matches/.test(document.getElementById("attachments").textContent));
     assert.equal((await verdict(page)).kind, "ok");
 
+    // Reading a batch is all or nothing. Neither a late file nor a failed
+    // read may leave an earlier decision available to save.
+    await page.evaluate(() => {
+      const read = File.prototype.arrayBuffer;
+      File.prototype.arrayBuffer = function () {
+        if (this.name === "failed.pem") return Promise.reject(new Error("unreadable"));
+        if (this.name === "slow.pub") return new Promise((resolve) => {
+          window.finishRead = () => resolve(new ArrayBuffer(0));
+        });
+        return read.call(this);
+      };
+    });
+    const file = (name) => ({ name, mimeType: "application/octet-stream", buffer: Buffer.from("test") });
+    for (const [id, valid] of [["witness", "witness.pub"], ["timestamp-root", "tsa-root.pem"]]) {
+      await page.setInputFiles("#" + id + "-files", [
+        { ...file(valid), buffer: fs.readFileSync(path.join(dir, valid)) }, file("failed.pem"),
+      ]);
+      await page.waitForFunction(() => /Could not read/.test(document.querySelector("#verdict-detail").textContent));
+      assert.equal(await page.textContent("#" + id + "-names"), "");
+      assert.equal(await page.evaluate(() => window.lastReport), null);
+      assert.ok(await page.isHidden("#save-check"));
+      assert.ok(await page.isHidden("#fields-section"));
+      await page.click("#clear-" + id + "-files");
+      await page.waitForFunction(() => window.lastReport?.verified);
+    }
+    await page.setInputFiles("#witness-files", file("slow.pub"));
+    await page.waitForFunction(() => window.finishRead !== undefined);
+    assert.ok(await page.isHidden("#save-check"));
+    await page.setInputFiles("#witness-files", path.join(dir, "witness.pub"));
+    await page.waitForFunction(() => window.lastReport?.verified);
+    await page.evaluate(() => window.finishRead());
+    assert.equal((await verdict(page)).kind, "ok");
+    await page.setInputFiles("#policy-file", path.join(dir, "local.kanhepolicy"));
+    await page.waitForFunction(() => window.lastReport?.verified === false);
+    assert.equal((await verdict(page)).kind, "bad");
+    await page.click("#clear-witness-files");
+    await page.waitForFunction(() => window.lastReport?.preflight?.policy.status === "met");
+    await page.click("#clear-attachment-files");
+    assert.deepEqual(await page.evaluate(() => window.lastReport.preflight.policy.reasons), ["missing_attachments"]);
+    await page.click("#clear-policy");
+
     // 4. A forged attachment turns the result red.
     const forged = path.join(dir, "forged", "report.pdf");
     fs.mkdirSync(path.dirname(forged), { recursive: true });
