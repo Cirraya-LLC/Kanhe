@@ -7,6 +7,7 @@ add_library(kanhe_verifier
     src/credentials.cpp
     src/gzip.cpp
     src/jcs.cpp
+    src/preflight.cpp
     src/report.cpp)
 add_library(kanhe::verifier ALIAS kanhe_verifier)
 

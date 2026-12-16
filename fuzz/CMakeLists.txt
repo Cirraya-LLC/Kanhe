@@ -37,6 +37,7 @@ kanhe_add_fuzzer(renewal_fuzz kanhe::crypto_openssl)
 # Credentials (spec/credentials.md): a JWS, its JSON, the addresses it names,
 # base URLs, roles; and a status list's GZIP, from any issuer.
 kanhe_add_fuzzer(credential_fuzz kanhe::verifier)
+kanhe_add_fuzzer(trust_policy_fuzz kanhe::verifier kanhe::crypto_openssl)
 # A credential checked against its record's evidence, with the issuer's DID
 # document and status list, as `kanhe credential verify` checks one.
 kanhe_add_fuzzer(credential_verify_fuzz kanhe::verifier kanhe::crypto_openssl)

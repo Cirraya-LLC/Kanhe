@@ -744,6 +744,14 @@ void text_seeds(const Seeds& seeds) {
     seeds.write("console_request_fuzz", "rebinding",
                 "GET /console/ HTTP/1.1\r\nHost: attacker.example:7470\r\n"
                 "Origin: https://attacker.example\r\n\r\n");
+    seeds.write("trust_policy_fuzz", "record",
+                R"({"format":"kanhe.trust-policy/1","name":"Local","revoked":false,)"
+                R"("ledger_id":null,"witnesses":[],"network_witnesses":[],"timestamp_roots":[],)"
+                R"("trust_nodes":{},"distrust":[],"min_witnesses":0,"min_timestamps":0,)"
+                R"("require_membership":false,"require_current":true,"require_attachments":true})");
+    seeds.write(
+        "http_parse_fuzz", "node-status",
+        R"({"ledger_id":"a","size":7,"version":"1.2.3","validation":{"state":"checking","snapshot_size":5,"replayed_size":2,"validated_size":null}})");
     seeds.write("http_parse_fuzz", "get",
                 "GET /v1/entries?start=0&count=10 HTTP/1.1\r\nHost: ledger\r\n"
                 "Authorization: Bearer kht_x\r\n\r\n");

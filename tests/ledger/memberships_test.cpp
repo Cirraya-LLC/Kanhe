@@ -11,6 +11,7 @@
 
 #include <kanhe/core/protocol/evidence.hpp>
 #include <kanhe/core/protocol/memberships.hpp>
+#include <kanhe/verifier/preflight.hpp>
 
 #include "support/ledger_world.hpp"
 
@@ -58,6 +59,33 @@ Bytes evidence(World& w, const protocol::Id& record, std::vector<Bytes> membersh
 }
 
 } // namespace
+
+TEST_CASE("membership policy needs a proof through the registration time",
+          "[memberships][preflight]") {
+    kanhe::verifier::Requirements requirements;
+    requirements.require_membership = true;
+    protocol::EvidenceReport report;
+    auto& m = report.memberships.emplace_back();
+    m.membership = membership_of(report.ledger_id);
+    m.trusted = true;
+    m.record_time = 1'000;
+    m.at_record = S::active;
+    m.at_checkpoint = S::active;
+    const auto accepted = [&] {
+        kanhe::verifier::Json out;
+        return kanhe::verifier::preflight(out, &report, requirements, false);
+    };
+
+    m.checkpoint_time = m.record_time - 1;
+    CHECK_FALSE(accepted());
+    m.checkpoint_time = m.record_time;
+    CHECK(accepted());
+    m.checkpoint_time = m.record_time + 1;
+    m.at_checkpoint = S::suspended;
+    CHECK(accepted());
+    m.at_record = S::suspended;
+    CHECK_FALSE(accepted());
+}
 
 TEST_CASE("a trust node's memberships: the ledger's rules", "[memberships][ledger]") {
     World node(kanhe::crypto::HashAlg::sha256, "Trust Node");
