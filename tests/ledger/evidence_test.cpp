@@ -3,7 +3,10 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -357,4 +360,145 @@ TEST_CASE("a new version's registration is in the old version's evidence", "[evi
     CHECK(*new_report->supersedes == v1);
     CHECK_FALSE(new_report->superseded_by);
     CHECK(new_report->events.size() == 1);
+}
+
+TEST_CASE("v0.23 ledger export_evidence includes transitive signers, delegations, and protecting "
+          "delegations",
+          "[ledger][evidence][v023]") {
+    const auto root = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    const auto log = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    const auto admin = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    const auto clerk1 = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    const auto clerk2 = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    const auto grantee = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    const auto owner_p = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    const auto bot = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    REQUIRE((root && log && admin && clerk1 && clerk2 && grantee && owner_p && bot));
+
+    ledger::ManualClock clock{1'801'100'000'000};
+    ledger::SeededEntropy entropy{24};
+    ledger::MemoryFileSystem fs;
+
+    protocol::Statement genesis;
+    genesis.issued_at = clock.now();
+    genesis.nonce = entropy.bytes<16>();
+    genesis.body = protocol::GenesisBody{crypto::HashAlg::sha256, "Export Transitive Org",
+                                         root->public_key(), log->public_key()};
+    const auto signed_genesis =
+        protocol::sign_statement(*root, provider(), crypto::HashAlg::sha256, genesis);
+    REQUIRE(signed_genesis);
+    auto lg = ledger::Ledger::create(fs, clock, provider(), signed_genesis->encoded);
+    REQUIRE(lg);
+
+    auto submit_as = [&](const crypto::Signer& signer, const protocol::Id& actor_id,
+                         std::optional<protocol::Id> del, protocol::Body body,
+                         std::optional<protocol::Provenance> prov = std::nullopt,
+                         std::span<const Bytes> approvals = {}) {
+        clock.advance(1000);
+        protocol::Statement s;
+        s.ledger_id = lg->id();
+        s.actor_id = actor_id;
+        s.delegation_id = del;
+        s.issued_at = clock.now();
+        s.nonce = entropy.bytes<16>();
+        s.provenance = std::move(prov);
+        s.body = std::move(body);
+        const auto signed_s =
+            protocol::sign_statement(signer, provider(), crypto::HashAlg::sha256, s);
+        REQUIRE(signed_s);
+        const auto reg = approvals.empty() ? lg->submit(signed_s->encoded)
+                                           : lg->submit(signed_s->encoded, approvals);
+        REQUIRE(reg);
+        return reg->statement_id;
+    };
+
+    const protocol::Id admin_id =
+        submit_as(*root, lg->id(), std::nullopt,
+                  protocol::ActorRegisterBody{protocol::ActorKind::person, "Admin",
+                                              admin->public_key(), std::nullopt, std::nullopt});
+    protocol::Scope admin_scope;
+    admin_scope.statement_types = {protocol::StatementType::actor_rotate_key};
+    const protocol::Id d_admin = submit_as(*root, lg->id(), std::nullopt,
+                                           protocol::DelegationGrantBody{admin_id, admin_scope});
+
+    const protocol::Id clerk_id =
+        submit_as(*root, lg->id(), std::nullopt,
+                  protocol::ActorRegisterBody{protocol::ActorKind::person, "Clerk",
+                                              clerk1->public_key(), std::nullopt, std::nullopt});
+    const protocol::Id grantee_id =
+        submit_as(*root, lg->id(), std::nullopt,
+                  protocol::ActorRegisterBody{protocol::ActorKind::person, "Grantee",
+                                              grantee->public_key(), std::nullopt, std::nullopt});
+    const protocol::Id owner_id =
+        submit_as(*root, lg->id(), std::nullopt,
+                  protocol::ActorRegisterBody{protocol::ActorKind::person, "Bot Owner",
+                                              owner_p->public_key(), std::nullopt, std::nullopt});
+    const protocol::Id bot_id =
+        submit_as(*root, lg->id(), std::nullopt,
+                  protocol::ActorRegisterBody{
+                      protocol::ActorKind::agent, "Bot", bot->public_key(), owner_id,
+                      protocol::AgentProfile{"test-model", std::nullopt, std::nullopt}});
+
+    // Admin rotates clerk's key BEFORE clerk becomes a protected approver.
+    submit_as(*admin, admin_id, d_admin,
+              protocol::ActorRotateKeyBody{clerk_id, clerk2->public_key()});
+
+    // Clerk is named in d_protect's approval rule (touching clerk's actor leaf).
+    protocol::Scope protect_scope;
+    protect_scope.statement_types = {protocol::StatementType::record_register};
+    protect_scope.approvals = protocol::ApprovalRule{1, {clerk_id}, 86'400'000, true};
+    submit_as(*root, lg->id(), std::nullopt,
+              protocol::DelegationGrantBody{grantee_id, protect_scope});
+
+    // Clerk registers a record under a delegation requiring Bot's approval.
+    protocol::Scope clerk_scope;
+    clerk_scope.statement_types = {protocol::StatementType::record_register};
+    clerk_scope.approvals = protocol::ApprovalRule{1, {bot_id}, 86'400'000, true};
+    const protocol::Id d_clerk = submit_as(*root, lg->id(), std::nullopt,
+                                           protocol::DelegationGrantBody{clerk_id, clerk_scope});
+
+    const auto fields = protocol::commit_fields(
+        provider(), crypto::HashAlg::sha256,
+        {{"note", entropy.bytes<protocol::salt_size>(), cbor::Value::text("v0.23")}});
+    REQUIRE(fields);
+    clock.advance(1000);
+    protocol::Statement rec_st;
+    rec_st.ledger_id = lg->id();
+    rec_st.actor_id = clerk_id;
+    rec_st.delegation_id = d_clerk;
+    rec_st.issued_at = clock.now();
+    rec_st.nonce = entropy.bytes<16>();
+    rec_st.body = protocol::RecordRegisterBody{
+        "example.org.doc/1",
+        Bytes(fields->root.bytes().begin(), fields->root.bytes().end()),
+        1,
+        {},
+        std::nullopt,
+        std::nullopt,
+        {}};
+    const auto signed_rec =
+        protocol::sign_statement(*clerk2, provider(), crypto::HashAlg::sha256, rec_st);
+    REQUIRE(signed_rec);
+    const auto bot_approval = protocol::sign_approval(
+        *bot, provider(), crypto::HashAlg::sha256,
+        protocol::Approval{lg->id(), bot_id, signed_rec->id, clock.now(), std::nullopt});
+    REQUIRE(bot_approval);
+    const auto reg = lg->submit(signed_rec->encoded, std::span(&bot_approval->encoded, 1));
+    REQUIRE(reg);
+
+    // Later revocations of Admin, d_admin, and Bot's responsible person:
+    // export_evidence must pull all three in so the bundle verifies completely!
+    submit_as(*root, lg->id(), std::nullopt, protocol::DelegationRevokeBody{d_admin, "done"});
+    submit_as(*root, lg->id(), std::nullopt, protocol::ActorRevokeBody{admin_id, "left"});
+    submit_as(*root, lg->id(), std::nullopt, protocol::ActorRevokeBody{owner_id, "left"});
+
+    REQUIRE(lg->checkpoint(*log));
+    const auto bundle = lg->export_evidence(*log, reg->statement_id);
+    REQUIRE(bundle);
+    const auto encoded_bundle = protocol::encode_bundle(*bundle);
+    REQUIRE(encoded_bundle);
+    const auto report = protocol::verify_bundle(provider(), *encoded_bundle);
+    INFO((report ? std::string() : std::string(report.error().detail)));
+    REQUIRE(report);
+    CHECK(report->complete);
 }

@@ -33,6 +33,7 @@
 #include <kanhe/core/protocol/approvals.hpp>
 #include <kanhe/core/protocol/log.hpp>
 #include <kanhe/core/protocol/presence.hpp>
+#include <kanhe/core/protocol/ranges.hpp>
 #include <kanhe/core/protocol/record.hpp>
 #include <kanhe/node/api.hpp>
 #include <kanhe/node/approvals.hpp>
@@ -853,4 +854,141 @@ TEST_CASE("pruning finished held statements drops old ones and caps the rest by 
     CHECK(node::held_statement(dir, id_for(13), true).has_value());
     CHECK(node::held_statement(dir, id_for(10 + recent - 1), true).has_value());
     std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("v0.23 held statements keep verified openings while open and clear them when finished",
+          "[node][approvals][v023]") {
+    const auto root = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    const auto log = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    const auto clerk = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    const auto chan = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    const auto lee = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    REQUIRE((root && log && clerk && chan && lee));
+
+    ledger::ManualClock clock{1'801'000'000'000};
+    ledger::SeededEntropy entropy{23};
+    const auto tmp = fresh_directory();
+    auto fs = ledger::PosixFileSystem::open_directory(tmp);
+    REQUIRE(fs);
+
+    protocol::Statement genesis;
+    genesis.issued_at = clock.now();
+    genesis.nonce = entropy.bytes<16>();
+    genesis.body = protocol::GenesisBody{crypto::HashAlg::sha256, "Held Openings Org",
+                                         root->public_key(), log->public_key()};
+    const auto signed_genesis =
+        protocol::sign_statement(*root, provider(), crypto::HashAlg::sha256, genesis);
+    REQUIRE(signed_genesis);
+    auto lg = ledger::Ledger::create(*fs, clock, provider(), signed_genesis->encoded);
+    REQUIRE(lg);
+
+    auto submit_org = [&](protocol::Body body) {
+        clock.advance(1000);
+        protocol::Statement s;
+        s.ledger_id = lg->id();
+        s.actor_id = lg->id();
+        s.issued_at = clock.now();
+        s.nonce = entropy.bytes<16>();
+        s.body = std::move(body);
+        const auto signed_s =
+            protocol::sign_statement(*root, provider(), crypto::HashAlg::sha256, s);
+        REQUIRE(signed_s);
+        const auto reg = lg->submit(signed_s->encoded);
+        REQUIRE(reg);
+        return reg->statement_id;
+    };
+
+    const protocol::Id clerk_id = submit_org(protocol::ActorRegisterBody{
+        protocol::ActorKind::person, "Clerk", clerk->public_key(), std::nullopt, std::nullopt});
+    const protocol::Id chan_id = submit_org(protocol::ActorRegisterBody{
+        protocol::ActorKind::person, "Chan", chan->public_key(), std::nullopt, std::nullopt});
+    const protocol::Id lee_id = submit_org(protocol::ActorRegisterBody{
+        protocol::ActorKind::person, "Lee", lee->public_key(), std::nullopt, std::nullopt});
+
+    protocol::ApprovalRule rule{2, {chan_id, lee_id}, 86'400'000, true};
+    std::ranges::sort(rule.approvers, [](const protocol::Id& a, const protocol::Id& b) {
+        return std::ranges::lexicographical_compare(a.bytes(), b.bytes());
+    });
+    protocol::Scope scope;
+    scope.statement_types = {protocol::StatementType::record_register};
+    scope.approvals = rule;
+    const protocol::Id del_id = submit_org(protocol::DelegationGrantBody{clerk_id, scope});
+
+    const std::vector<protocol::RecordField> raw_fields{
+        {"salary", entropy.bytes<protocol::salt_size>(), cbor::Value::text("HKD 30,000.00")}};
+    const auto committed = protocol::commit_fields(provider(), crypto::HashAlg::sha256, raw_fields);
+    REQUIRE(committed);
+    const Bytes range_salt(32, 0x42);
+    const auto range_comm = protocol::range_commitment(provider(), range_salt, 3'000'000);
+    REQUIRE(range_comm);
+
+    protocol::RecordRegisterBody reg_body;
+    reg_body.record_type = "example.org.offer/1";
+    reg_body.field_root.assign(committed->root.bytes().begin(), committed->root.bytes().end());
+    reg_body.field_count = committed->leaves.size();
+    reg_body.provable.push_back(
+        {"salary", {protocol::ProvableEncoding::Type::money, 2, "HKD"}, *range_comm});
+
+    clock.advance(1000);
+    protocol::Statement rec_st;
+    rec_st.ledger_id = lg->id();
+    rec_st.actor_id = clerk_id;
+    rec_st.delegation_id = del_id;
+    rec_st.issued_at = clock.now();
+    rec_st.nonce = entropy.bytes<16>();
+    rec_st.body = reg_body;
+    const auto signed_rec =
+        protocol::sign_statement(*clerk, provider(), crypto::HashAlg::sha256, rec_st);
+    REQUIRE(signed_rec);
+
+    node::ApprovalDesk desk(tmp);
+
+    // Wrong opening commitment is rejected on hold.
+    node::HeldStatement bad_cand;
+    bad_cand.statement = signed_rec->encoded;
+    bad_cand.fields = committed->fields;
+    bad_cand.openings = {{"salary", Bytes(32, 0x99), 3'000'000}};
+    bad_cand.preparer = "test";
+    lg->read_state([&](const protocol::LedgerState& s) {
+        CHECK_FALSE(desk.hold(provider(), s, bad_cand, clock.now()));
+    });
+
+    // Valid opening is held, round-trips through hold-request & held-statement
+    // & held_approval_file, and is wiped when withdrawn into done/.
+    node::HeldStatement good_cand;
+    good_cand.statement = signed_rec->encoded;
+    good_cand.fields = committed->fields;
+    good_cand.openings = {{"salary", range_salt, 3'000'000}};
+    const auto req_bytes = node::encode_hold_request(good_cand);
+    REQUIRE(req_bytes);
+    auto decoded_req = node::decode_hold_request(*req_bytes);
+    REQUIRE(decoded_req);
+    CHECK(decoded_req->openings == good_cand.openings);
+
+    decoded_req->preparer = "test";
+    kanhe::Result<node::HeldProgress> held_res = kanhe::fail(kanhe::Errc::unavailable, "unset");
+    lg->read_state([&](const protocol::LedgerState& s) {
+        held_res = desk.hold(provider(), s, *decoded_req, clock.now());
+    });
+    REQUIRE(held_res);
+    REQUIRE(node::apply_held_changes(tmp, held_res->changes));
+
+    const auto on_disk = node::held_statement(tmp, signed_rec->id, false);
+    REQUIRE(on_disk);
+    CHECK(on_disk->openings == good_cand.openings);
+    const auto af_bytes = node::held_approval_file(provider(), crypto::HashAlg::sha256, *on_disk);
+    REQUIRE(af_bytes);
+    const auto af = protocol::decode_approval_file(provider(), *af_bytes);
+    REQUIRE(af);
+    CHECK(af->openings == good_cand.openings);
+
+    const auto withdrawn = desk.withdraw(signed_rec->id, clock.now() + 1000);
+    REQUIRE(withdrawn);
+    REQUIRE(node::apply_held_changes(tmp, *withdrawn));
+    const auto done_disk = node::held_statement(tmp, signed_rec->id, true);
+    REQUIRE(done_disk);
+    CHECK(done_disk->fields.empty());
+    CHECK(done_disk->openings.empty());
+
+    std::filesystem::remove_all(tmp);
 }
