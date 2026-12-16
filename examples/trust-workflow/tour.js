@@ -223,6 +223,13 @@ function show(step) {
   $("next").disabled = current === scenes.length - 1;
 }
 
+// Keep the button's text node between pointer-down and pointer-up. WebKit can
+// drop a click if a frame replaces the label while the button is pressed.
+function setText(id, value) {
+  const node = $(id);
+  if (node.textContent !== value) node.textContent = value;
+}
+
 // Playback and seeking use the same timeline. A seek never runs a command.
 function draw(time) {
   elapsed = Math.min(duration, Math.max(0, time));
@@ -235,8 +242,8 @@ function draw(time) {
   const progress = (elapsed - step.start) / step.seconds;
   if (step.command) {
     const typed = reduced ? 1 : Math.min(1, progress / .62);
-    $("command").textContent = step.command.slice(0, Math.floor(step.command.length * typed));
-    $("output").textContent = typed === 1 ? step.output : "";
+    setText("command", step.command.slice(0, Math.floor(step.command.length * typed)));
+    setText("output", typed === 1 ? step.output : "");
     $("ring").hidden = true;
   } else {
     const [x, y] = step.point;
@@ -252,8 +259,8 @@ function draw(time) {
     place($("ring"), x, y);
   }
   $("time").value = elapsed;
-  $("clock").value = clock(elapsed) + " / " + clock(duration);
-  $("play").textContent = elapsed >= duration ? "Replay" : playing ? "Pause" : "Play";
+  setText("clock", clock(elapsed) + " / " + clock(duration));
+  setText("play", elapsed >= duration ? "Replay" : playing ? "Pause" : "Play");
 }
 
 function pause() {

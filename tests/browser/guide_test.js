@@ -53,7 +53,16 @@ const { chromium } = require("playwright");
     assert.equal(await page.inputValue("#time"), "0");
     await page.click("#play");
     await page.waitForFunction(() => Number(document.querySelector("#time").value) > 0);
-    await page.click("#play");
+    // Pause with a frame in the middle of the click, as on a real press.
+    const play = page.locator("#play");
+    await play.hover();
+    await page.mouse.down();
+    const label = await play.evaluateHandle((button) => button.firstChild);
+    const pressed = Number(await page.inputValue("#time"));
+    await page.waitForFunction((start) => Number(document.querySelector("#time").value) > start, pressed);
+    assert.ok(await label.evaluate((node) => node.isConnected), "keep the pressed label across frames");
+    await label.dispose();
+    await page.mouse.up();
     assert.equal(await page.textContent("#play"), "Play");
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.reload();
