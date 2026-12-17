@@ -96,6 +96,12 @@ async function tap(page, what) {
     await a.getByText("The console may now issue Diploma certificates.").waitFor();
     await a.getByRole("cell", { name: "allowed", exact: true }).waitFor();
 
+    // Automation lists the machine's grant without the document kind catalog.
+    await a.getByRole("link", { name: "Automation", exact: true }).click();
+    await a.getByRole("heading", { name: "Automation", level: 1 }).waitFor();
+    await a.getByRole("cell").filter({ hasText: "register documents: example.org.diploma/1" }).waitFor();
+    await a.getByRole("link", { name: "Certificates", exact: true }).click();
+
     // A table of three, checked, then issued with one tap.
     const table = path.join(work, "class.csv");
     fs.writeFileSync(table, 'Name,Degree,Grades\n"Chan, Tai Man",BSc,"A, A, B"\nWong Siu Ming,MSc,\nLee Ka Yan,BA,B\n');

@@ -4210,7 +4210,8 @@ function withdrawScriptForm(s) {
 
 /// What someone may do on the ledger, in plain words.
 function mayWords(d, listed) {
-    const kindName = (type) => listed.kinds.find((k) => k.type === type)?.name ?? type;
+    // Automation supplies type identifiers only. People also supplies their display names.
+    const kindName = (type) => listed.kinds?.find((k) => k.type === type)?.name ?? type;
     const ruleName = (id) => listed.contracts.find((c) => c.id === id)?.name ?? `${id.slice(0, 12)}...`;
     const parts = [];
     if (d.register) {
