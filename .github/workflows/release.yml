@@ -128,7 +128,7 @@ jobs:
           name: linux-packages
           path: build/packages
 
-  macos:
+  build-macos:
     name: macOS package
     needs: wasm
     runs-on: macos-26
@@ -147,6 +147,41 @@ jobs:
         with:
           name: macos-packages
           path: build/packages
+          if-no-files-found: error
+
+  # Install the downloaded artifacts on a fresh runner, with no build tree
+  # or Homebrew setup from the packaging job. Exercise this on dispatch too.
+  macos:
+    name: Fresh Apple Silicon install
+    needs: build-macos
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-packages
+          path: build/packages
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: wasm-first
+          path: build/wasm
+      - name: Install the package and check both distributions
+        run: |
+          test "${{ runner.environment }}" = github-hosted
+          test "$(uname -m)" = arm64
+          if pkgutil --pkg-info com.cirraya.kanhe || test -e /Applications/Kanhe.app; then
+            echo "Kanhe is already installed" >&2
+            exit 1
+          fi
+          for program in kanhe kanhe-console kanhe-index bo; do
+            test ! -e "/usr/local/bin/$program"
+          done
+          project="$(sed -n 's/^ *VERSION \([0-9][0-9.]*\)$/\1/p' CMakeLists.txt | head -1)"
+          sudo -n /usr/sbin/installer -pkg "$PWD/build/packages/Kanhe-$project-macos-arm64.pkg" -target /
+          /usr/bin/python3 tools/package/macos/check.py "$project"
 
   draft:
     name: Draft release
