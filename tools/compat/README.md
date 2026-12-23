@@ -36,6 +36,21 @@ The test uses disposable data in `build/` with fresh keys. It never starts a ser
 These cases exercise process termination and specific on-disk states.
 They do not simulate physical disk failures or a machine losing power.
 
+## Apple silicon installers
+
+The [release workflow](../../.github/workflows/release.yml) checks the same
+macOS package on two fresh runners. One installs it directly. The other
+first checks the pinned SHA-256 of the previous installer, installs it and
+creates an order with an attachment, a checkpoint and a search index. After
+the upgrade, [the package check](../package/macos/check.py) reopens the
+ledger and index and verifies the original evidence and attachment.
+Update the previous installer URL, version and digest in the workflow
+alongside the Linux pins when advancing the baseline.
+
+Both runners compare the installed app and tools to the tarball and check
+the browser handoff and local first-run API. This test uses an isolated home
+and a test opener. It does not cover Finder, Gatekeeper or notarization.
+
 ## Compile-only CPU checks
 
 On a Linux x86-64 host with CMake 3.28+, Ninja, GCC 16 and Clang 23, run

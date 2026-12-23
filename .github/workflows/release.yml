@@ -152,8 +152,12 @@ jobs:
   # Install the downloaded artifacts on a fresh runner, with no build tree
   # or Homebrew setup from the packaging job. Exercise this on dispatch too.
   macos:
-    name: Fresh Apple Silicon install
+    name: Apple Silicon (${{ matrix.install }})
     needs: build-macos
+    strategy:
+      fail-fast: false
+      matrix:
+        install: [fresh, upgrade]
     runs-on: macos-26
     timeout-minutes: 10
     steps:
@@ -168,7 +172,7 @@ jobs:
         with:
           name: wasm-first
           path: build/wasm
-      - name: Install the package and check both distributions
+      - name: Require a clean hosted runner
         run: |
           test "${{ runner.environment }}" = github-hosted
           test "$(uname -m)" = arm64
@@ -179,9 +183,22 @@ jobs:
           for program in kanhe kanhe-console kanhe-index bo; do
             test ! -e "/usr/local/bin/$program"
           done
+      - name: Install the pinned previous release and create a ledger
+        if: matrix.install == 'upgrade'
+        run: |
+          previous=Kanhe-0.0.6-macos-arm64.pkg
+          digest=323a92255f5dfe39aff9f9e1eca113ddd1ad9c5dc1da1aa8e6a0878851220b49
+          curl -fsSL --proto '=https' --retry 3 --max-time 120 \
+            "https://github.com/Cirraya-LLC/Kanhe/releases/download/v0.0.6-alpha/$previous" \
+            -o "$RUNNER_TEMP/$previous"
+          (cd "$RUNNER_TEMP" && printf '%s  %s\n' "$digest" "$previous" | shasum -a 256 -c -)
+          sudo -n /usr/sbin/installer -pkg "$RUNNER_TEMP/$previous" -target /
+          /usr/bin/python3 tools/package/macos/check.py 0.0.6 prepare
+      - name: Install the package and check both distributions
+        run: |
           project="$(sed -n 's/^ *VERSION \([0-9][0-9.]*\)$/\1/p' CMakeLists.txt | head -1)"
           sudo -n /usr/sbin/installer -pkg "$PWD/build/packages/Kanhe-$project-macos-arm64.pkg" -target /
-          /usr/bin/python3 tools/package/macos/check.py "$project"
+          /usr/bin/python3 tools/package/macos/check.py "$project" "${{ matrix.install }}"
 
   draft:
     name: Draft release
