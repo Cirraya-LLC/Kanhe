@@ -31,6 +31,7 @@ if [ -d "$HERE/node_modules/playwright" ]; then
     (cd "$HERE" && node console_documents_test.js "$KANHE" "$BUILD/kanhe-verify.html")
     (cd "$HERE" && node console_rules_test.js "$KANHE" "$ROOT/examples")
     (cd "$HERE" && node console_things_test.js "$KANHE" "$ROOT")
+    (cd "$HERE" && node console_case_test.js "$KANHE" "$ROOT")
     (cd "$HERE" && node console_consent_test.js "$KANHE" "$ROOT")
     (cd "$HERE" && node console_parties_test.js "$KANHE" "$ROOT")
     (cd "$HERE" && node console_parties_test.js "$KANHE" "$ROOT" --relay)
