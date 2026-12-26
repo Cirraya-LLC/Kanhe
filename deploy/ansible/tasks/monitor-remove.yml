@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+---
+- name: Find the installed monitor units
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/kanhe-monitor-{{ _name }}.{{ item }}"
+    get_checksum: false
+    get_mime: false
+  loop: [timer, service]
+  register: _units
+
+- name: Stop the timer before the collector
+  ansible.builtin.systemd_service:
+    name: "kanhe-monitor-{{ _name }}.{{ item.item }}"
+    state: stopped
+    enabled: "{{ false if item.item == 'timer' else omit }}"
+  loop: "{{ _units.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stat.exists
+
+- name: Remove disabled monitor units and their last sample
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/etc/systemd/system/kanhe-monitor-{{ _name }}.timer"
+    - "/etc/systemd/system/kanhe-monitor-{{ _name }}.service"
+    - "{{ _metric_dir }}/{{ 'kanhe.prom' if _name == 'node' else 'kanhe-backup.prom' }}"
+  notify: Reload monitor units

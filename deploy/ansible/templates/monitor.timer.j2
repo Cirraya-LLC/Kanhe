@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+[Unit]
+Description=Schedule Kanhe {{ item.0 }} metrics
+
+[Timer]
+{% if _node %}
+OnCalendar=*-*-* *:*:00,30
+AccuracySec=1s
+{% else %}
+OnCalendar=*-*-* 02:00:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+{% endif %}
+
+[Install]
+WantedBy=timers.target

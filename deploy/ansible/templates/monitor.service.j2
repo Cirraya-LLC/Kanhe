@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+[Unit]
+Description=Collect Kanhe {{ item.0 }} metrics
+{% if _node %}
+After=kanhe.service network-online.target
+{% endif %}
+
+[Service]
+Type=oneshot
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectProc=invisible
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+ReadWritePaths={{ _metric_dir }}
+InaccessiblePaths=-/var/lib/kanhe -/etc/kanhe
+{% if _node %}
+User=kanhe-monitor
+TimeoutStartSec=22s
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LoadCredential=token:{{ _token }}
+{% if kanhe_ca_file is defined %}
+LoadCredential=ca:{{ kanhe_ca_file }}
+{% endif %}
+ExecStart=/usr/bin/python3 -IB {{ _program_dir }}/collect.py node --ledger-id {{ kanhe_ledger_id }} --url {{ _url }} --token-file %d/token{{ ' --member-id ' ~ kanhe_member_id if kanhe_member_id is defined else '' }}{{ ' --ca-file %d/ca' if kanhe_ca_file is defined else '' }}
+{% else %}
+# The input is root-only. Verify offline without capabilities or access to live state.
+User=root
+TimeoutStartSec=150s
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/bin/python3 -IB {{ _program_dir }}/collect.py backup --ledger-id {{ kanhe_ledger_id }} --file {{ kanhe_monitor_backup }}
+{% endif %}

@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+---
+- name: Identify the managed system without collecting its environment
+  ansible.builtin.setup:
+    gather_subset: ['!all', '!min', distribution, service_mgr]
+
+- name: Validate arguments before expanding them into unit files
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Debian' and ansible_facts.distribution_major_version == '13'
+      - ansible_facts.service_mgr == 'systemd'
+      - kanhe_ledger_id is string and kanhe_ledger_id is match('\A[a-f0-9]{64}\Z')
+      - kanhe_member_id is not defined or (kanhe_member_id is integer and 1 <= kanhe_member_id <= 1000)
+      - _url is match('\A(?:http://(?:127\.0\.0\.1|\[::1\])|https://(?:[A-Za-z0-9.-]+|\[[A-Fa-f0-9:]+\]))(?::[0-9]{1,5})?/?\Z')
+      - _token is match(_safe_path)
+      - kanhe_ca_file is not defined or (_url.startswith('https://') and kanhe_ca_file is match(_safe_path))
+      - not _backup or kanhe_monitor_backup is match(_safe_path)
+      - not _backup or not (kanhe_monitor_backup is match('\A/(root|home|run/user|tmp|var/tmp|etc/kanhe|var/lib/kanhe)/'))
+    fail_msg: Check the Debian host, ledger ID, member ID, origin and absolute credential paths.
+
+- name: Check protected inputs in place without reading them to the controller
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_attributes: false
+    get_checksum: false
+    get_mime: false
+  loop: "{{ [_token] + ([kanhe_monitor_backup] if _backup else []) }}"
+  register: _inputs
+  failed_when: >-
+    not (_inputs.stat.isreg | default(false)) or _inputs.stat.uid != 0 or
+    _inputs.stat.mode not in ['0400', '0600']
+
+- name: Install the distribution's Python Prometheus parser
+  ansible.builtin.apt:
+    name: python3-prometheus-client
+    state: present
+    install_recommends: false
+
+- name: Reserve a private textfile writers group
+  ansible.builtin.group:
+    name: kanhe-monitor
+    system: true
+  register: _writer_group
+
+- name: Reserve an unprivileged local collector account
+  ansible.builtin.user:
+    name: kanhe-monitor
+    group: "{{ _writers }}"
+    create_home: false
+    home: /nonexistent
+    shell: /usr/sbin/nologin
+    system: true
+
+- name: Protect the program and output directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    # Only the owner of a published sample can replace it. The node account
+    # cannot alter the offline verifier's root-owned result.
+    group: "{{ _writers if item == _metric_dir else 'root' }}"
+    mode: "{{ '1775' if item == _metric_dir else '0755' }}"
+  loop:
+    - "{{ _program_dir }}"
+    - /usr/local/share/bash-completion/completions
+    - /var/lib/kanhe-monitor
+    - "{{ _metric_dir }}"
+
+- name: Install the node client and collector
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../{{ item }}"
+    dest: "{{ _program_dir }}/{{ item | basename }}"
+    owner: root
+    group: root
+    mode: "{{ '0755' if item.endswith('collect.py') else '0644' }}"
+  loop:
+    - node_probe.py
+    - monitoring/collector/collect.py
+
+- name: Expose the command without copying the collector twice
+  ansible.builtin.file:
+    src: "{{ _program_dir }}/collect.py"
+    dest: /usr/local/bin/kanhe-collect
+    state: link
+  when: not ansible_check_mode
+
+- name: Install optional Bash completion
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../monitoring/collector/kanhe-collect.bash"
+    dest: /usr/local/share/bash-completion/completions/kanhe-collect
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Configure only the requested collection jobs
+  ansible.builtin.template:
+    src: "monitor.{{ item.1 }}.j2"
+    dest: "/etc/systemd/system/kanhe-monitor-{{ item.0 }}.{{ item.1 }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: "{{ _enabled | product(['service', 'timer']) | list }}"
+  vars:
+    _node: "{{ item.0 == 'node' }}"
+  notify: Reload monitor units

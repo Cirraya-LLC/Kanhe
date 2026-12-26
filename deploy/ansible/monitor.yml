@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+---
+- name: Manage Kanhe's local textfile collection on Debian 13
+  hosts: kanhe
+  become: true
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    _present: "{{ kanhe_monitor_state | default('present') == 'present' }}"
+    _backup: "{{ _present and kanhe_monitor_backup is defined }}"
+    _url: "{{ kanhe_url | default('http://127.0.0.1:8080') }}"
+    _token: "{{ kanhe_token_file | default('/etc/kanhe/ops.token') }}"
+    _metric_dir: /var/lib/kanhe-monitor/metrics
+    _program_dir: /usr/local/lib/kanhe-monitor
+    # Ansible cannot resolve a group that a fresh dry run only predicts.
+    _writers: "{{ omit if ansible_check_mode and _writer_group.changed else 'kanhe-monitor' }}"
+    _safe_path: '\A/(?:[A-Za-z0-9_+-][A-Za-z0-9_.+-]*/)*[A-Za-z0-9_+-][A-Za-z0-9_.+-]*\Z'
+    _enabled: "{{ (['node'] if _present else []) + (['backup'] if _backup else []) }}"
+  tasks:
+    - name: Require an explicit supported state
+      ansible.builtin.assert:
+        that:
+          - ansible_version.full is version('2.18', '>=')
+          - kanhe_monitor_state | default('present') in ['present', 'absent']
+
+    - name: Prepare the local collector
+      ansible.builtin.include_tasks: tasks/monitor-install.yml
+      when: _present
+
+    - name: Retire disabled timers and their old samples
+      ansible.builtin.include_tasks: tasks/monitor-remove.yml
+      loop: "{{ ['node', 'backup'] | difference(_enabled) }}"
+      loop_control:
+        loop_var: _name
+
+    - name: Remove the collector programs on uninstall
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /usr/local/bin/kanhe-collect
+        - /usr/local/share/bash-completion/completions/kanhe-collect
+        - "{{ _program_dir }}/collect.py"
+        - "{{ _program_dir }}/node_probe.py"
+      when: not _present
+
+    - name: Reload unit definitions before enabling schedules
+      ansible.builtin.meta: flush_handlers
+
+    - name: Check and schedule the node before verifying any optional backup
+      ansible.builtin.include_tasks: tasks/monitor-start.yml
+      loop: "{{ _enabled }}"
+      loop_control:
+        loop_var: _name
+      when: not ansible_check_mode
+
+  handlers:
+    - name: Reload monitor units
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: not ansible_check_mode

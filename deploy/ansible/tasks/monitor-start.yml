@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+---
+- name: Require a successful first observation and verify subsequent runs
+  ansible.builtin.systemd_service:
+    name: "kanhe-monitor-{{ _name }}.service"
+    state: started
+  # Only changes to the configuration count towards the play recap.
+  changed_when: false
+
+- name: Enable this job's schedule
+  ansible.builtin.systemd_service:
+    name: "kanhe-monitor-{{ _name }}.timer"
+    state: started
+    enabled: true
