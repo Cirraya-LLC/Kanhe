@@ -217,6 +217,33 @@ const TestResult& only(const Tested& t) {
 
 } // namespace
 
+TEST_CASE("bo test: a purchase can request settlement only once", "[bo][test]") {
+    const auto source = read_text(source_dir / "examples/procure-to-pay/console.bo");
+    const Tested t = tested(source);
+    INFO(dump(*t.compiled.model, t.results));
+    REQUIRE(t.results.tests.size() >= 9);
+    CHECK(t.results.passed == t.results.tests.size());
+    for (const auto& scenario : t.results.tests) {
+        std::size_t issued = 0;
+        for (const auto& step : scenario.steps) {
+            if (!step.requests.empty()) {
+                REQUIRE(step.requests.size() == 1);
+                CHECK(step.requests.front().first == "settle_invoice");
+                CHECK(step.state == "processing");
+                ++issued;
+            }
+            if (step.state == "review") {
+                CHECK_FALSE(step.final);
+            }
+            if (step.state == "reconciled" || step.state == "closed_as_exception") {
+                CHECK(step.final);
+                CHECK(issued == 1);
+            }
+        }
+        CHECK(issued <= 1);
+    }
+}
+
 TEST_CASE("bo test: the goldens", "[bo][test]") {
     const bool update = std::getenv("KANHE_UPDATE_GOLDENS") != nullptr;
     for (const auto& [name, path] : cases()) {
