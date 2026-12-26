@@ -321,20 +321,20 @@ nlohmann::json Console::proposals_json(const protocol::LedgerState& state,
         j["in_person"] = (*parts)[2].as_bool().value_or(false);
         return j;
     };
-    for (const auto& [key, i] : state.instances()) {
+    const auto append = [&](const protocol::InstanceState& i) {
         const protocol::Id thing(i.id);
-        if ((instance && thing != *instance) || i.final) {
-            continue;
+        if (i.final) {
+            return;
         }
         const protocol::ContractState* c = state.contract(protocol::Id(i.contract));
         if (c == nullptr || c->language != "bo" || !c->interface.contains("approve")) {
-            continue;
+            return;
         }
         const cbor::Value value = i.state.value();
         const cbor::Value* pending = value.find("pending");
         const cbor::Array* list = pending != nullptr ? pending->as_array() : nullptr;
         if (list == nullptr) {
-            continue;
+            return;
         }
         for (std::size_t n = 0; n < list->size(); ++n) {
             // A contract with requirements of approvals keeps five parts,
@@ -360,6 +360,7 @@ nlohmann::json Console::proposals_json(const protocol::LedgerState& state,
             }
             nlohmann::json item{
                 {"instance", hex_of(thing)},
+                {"head", i.head},
                 {"contract", hex_of(protocol::Id(i.contract))},
                 {"contract_name", c->name ? nlohmann::json(*c->name) : nlohmann::json()},
                 {"position", n},
@@ -406,6 +407,15 @@ nlohmann::json Console::proposals_json(const protocol::LedgerState& state,
                 }
             }
             out.push_back(std::move(item));
+        }
+    };
+    if (instance) {
+        if (const auto* i = state.instance(*instance)) {
+            append(*i);
+        }
+    } else {
+        for (const auto& [key, i] : state.instances()) {
+            append(i);
         }
     }
     return out;

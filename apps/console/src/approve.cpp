@@ -244,6 +244,9 @@ nlohmann::json describe_statement(const protocol::Statement& s,
             c->instance ? nlohmann::json(to_hex(c->instance->bytes())) : nlohmann::json();
         out["head"] = c->head ? nlohmann::json(*c->head) : nlohmann::json();
         out["arguments"] = cbor::diagnostic(c->arguments);
+        if (c->reference) {
+            out["reference"] = *c->reference;
+        }
         if (c->answer) {
             out["request"] = to_hex(c->answer->request.bytes());
             out["status"] = static_cast<int>(c->answer->status);
@@ -613,7 +616,12 @@ http::Response Console::prepare_route(const http::Request& request) const {
         } else if (const auto* call = std::get_if<protocol::ContractCallBody>(&s.body)) {
             if (call->instance) {
                 const protocol::InstanceState* i = state.instance(*call->instance);
-                if (i == nullptr || !call->head || i->head != *call->head) {
+                // A page may carry the head the reader saw. Never silently
+                // prepare its values against another version of the thing.
+                const auto expected = intent.find("expected_head");
+                if (i == nullptr || !call->head || i->head != *call->head ||
+                    (expected != intent.end() &&
+                     (!expected->is_number_unsigned() || *expected != i->head))) {
                     problem = "the thing changed meanwhile: look at it again, then try again";
                     return;
                 }
@@ -650,14 +658,11 @@ http::Response Console::prepare_route(const http::Request& request) const {
             s.delegation_id.reset();
         } else {
             s.actor_id = *actor;
-            // An approval of a proposal names `approve`, which a delegation's
-            // functions must list.
-            const auto* approving = action == "contract.approve"
-                                        ? std::get_if<protocol::ContractCallBody>(&s.body)
-                                        : nullptr;
-            s.delegation_id =
-                node::choose_delegation(state, *actor, protocol::type_of(s.body), record_type,
-                                        s.issued_at, contract, approving);
+            // A newer delegation can cover another function or only certain
+            // replies. Select the newest one that covers this exact call.
+            const auto* call = std::get_if<protocol::ContractCallBody>(&s.body);
+            s.delegation_id = node::choose_delegation(state, *actor, protocol::type_of(s.body),
+                                                      record_type, s.issued_at, contract, call);
             if (!s.delegation_id) {
                 problem = "no valid delegation lets " + a->display_name + " do this";
                 return;

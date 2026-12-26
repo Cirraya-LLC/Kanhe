@@ -101,6 +101,16 @@ protocol::Scope scope_of(const Permissions& p) {
         }
         scope.contracts = std::move(contracts);
     }
+    if (p.functions) {
+        if (!p.act || p.functions->empty()) {
+            throw std::invalid_argument("choose at least one function for acting under rules");
+        }
+        scope.functions = *p.functions;
+        std::ranges::sort(*scope.functions);
+        if (std::ranges::adjacent_find(*scope.functions) != scope.functions->end()) {
+            throw std::invalid_argument("choose each function once");
+        }
+    }
     scope.not_after = p.until;
     scope.may_delegate = p.people;
     scope.require_presence = true;
@@ -145,6 +155,7 @@ Permissions permissions_of(const protocol::Scope& scope) {
     p.revoke = has(scope, StatementType::record_revoke);
     p.act = has(scope, StatementType::contract_call);
     p.contracts = scope.contracts;
+    p.functions = scope.functions;
     p.rules =
         has(scope, StatementType::contract_deploy) || has(scope, StatementType::contract_retire);
     p.people = std::ranges::any_of(people_types, [&](StatementType t) { return has(scope, t); });
@@ -179,6 +190,7 @@ nlohmann::json permissions_json(const Permissions& p) {
             {"revoke", p.revoke},
             {"act", p.act},
             {"contracts", contracts},
+            {"functions", p.functions ? nlohmann::json(*p.functions) : nlohmann::json()},
             {"rules", p.rules},
             {"people", p.people},
             {"until", p.until ? nlohmann::json(*p.until) : nlohmann::json()},

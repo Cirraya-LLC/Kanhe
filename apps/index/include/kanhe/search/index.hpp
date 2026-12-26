@@ -83,6 +83,8 @@ struct InstanceFilter {
         std::optional<std::int64_t> at_most{};
     };
     std::vector<Field> fields{};
+    /// Require a creating call with a reference, before pagination.
+    bool referenced = false;
 };
 
 /// A page: newest first unless `oldest_first`; `cursor` is where the last

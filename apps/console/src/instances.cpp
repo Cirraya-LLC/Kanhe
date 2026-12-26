@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <variant>
@@ -30,8 +31,10 @@
 #include <kanhe/core/protocol/state.hpp>
 #include <kanhe/core/protocol/statement.hpp>
 #include <kanhe/core/vm.hpp>
+#include <kanhe/node/contracts.hpp>
 #include <kanhe/node/keeper.hpp>
 
+#include "cases.hpp"
 #include "responses.hpp"
 
 namespace kanhe::console {
@@ -69,6 +72,119 @@ std::string language_of(std::string_view asked) {
 nlohmann::json optional_text(const std::optional<std::string>& text) {
     return text ? nlohmann::json(*text) : nlohmann::json();
 }
+
+/// Collect explicit links in the public arguments already being read for
+/// history, then the current state. A displayed string, a substring or a
+/// field in the vault is never an association. Resolve once against the
+/// local ledger, without opening files or following a replacement.
+class CaseRecords {
+public:
+    void inspect(const cbor::Value& fields, std::optional<std::size_t> row = std::nullopt) {
+        if (more_ || !fields.as_map()) {
+            return;
+        }
+        for (const auto& e : *fields.as_map()) {
+            const auto* name = e.key.as_text();
+            if (!name || name->size() > protocol::max_function_name) {
+                continue;
+            }
+            if (name->ends_with("_record")) {
+                add(e.value, *name, row);
+            } else if (name->ends_with("_records") && e.value.as_array()) {
+                for (const auto& item : *e.value.as_array()) {
+                    add(item, *name, row);
+                    if (more_) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    void describe(const protocol::LedgerState& state, nlohmann::json& detail,
+                  nlohmann::json& history, const auto& registration) const {
+        using Json = nlohmann::json;
+        Json records = Json::array();
+        std::set<std::string> shown;
+        bool incomplete = more_ || invalid_;
+        for (const auto& link : links_) {
+            const auto* r = state.record(link.id);
+            if (r == nullptr) {
+                incomplete = true;
+                continue;
+            }
+            const auto hex = hex_of(link.id);
+            Json at;
+            if (link.row) {
+                auto& event = history[*link.row];
+                at = event["index"];
+                if (r->registered_at_index > at.get<std::uint64_t>()) {
+                    incomplete = true;
+                    continue;
+                }
+                auto& ids = event["records"];
+                if (std::find(ids.begin(), ids.end(), hex) == ids.end()) {
+                    ids.push_back(hex);
+                }
+            }
+            if (shown.insert(hex).second) {
+                // A public label is optional. Bound extra log reads even
+                // for a case containing hundreds of different links.
+                Json label;
+                if (records.size() < 32) {
+                    if (const auto body = registration(link.id); body && body->metadata) {
+                        const auto* ref = body->metadata->find("reference");
+                        if (ref && ref->as_text() &&
+                            ref->as_text()->size() <= protocol::max_contract_reference) {
+                            label = *ref->as_text();
+                        }
+                    }
+                }
+                records.push_back({{"id", hex},
+                                   {"field", link.field},
+                                   {"at", at},
+                                   {"reference", std::move(label)},
+                                   {"type", r->record_type},
+                                   {"state", r->state},
+                                   {"index", r->registered_at_index},
+                                   {"revoked", r->revoked},
+                                   {"superseded", r->superseded_by.has_value()}});
+            }
+        }
+        detail["records"] = std::move(records);
+        detail["more_records"] = incomplete;
+    }
+
+private:
+    struct Link {
+        protocol::Id id;
+        std::string field;
+        std::optional<std::size_t> row;
+    };
+    std::vector<Link> links_;
+    bool more_ = false;
+    bool invalid_ = false;
+
+    void add(const cbor::Value& value, const std::string& field, std::optional<std::size_t> row) {
+        const auto* text = value.as_text();
+        // An empty default names no document yet. A nonempty broken link
+        // must not silently turn into a complete, smaller set of proofs.
+        if (text && text->empty()) {
+            return;
+        }
+        const auto id = text ? id_of(*text) : std::nullopt;
+        if (!id) {
+            invalid_ = true;
+            return;
+        }
+        // Bound the extra work and response even if a call repeats links.
+        if (links_.size() >= 256) {
+            more_ = true;
+            return;
+        }
+        links_.push_back({*id, field, row});
+    }
+};
 
 /// What a contract's run decided, for people: accept (the state after, its
 /// events, final or not), needs (the ledgers whose consents it waits for),
@@ -251,7 +367,8 @@ http::Response Console::instance_route(const http::Request& request) const {
     // approve each.
     const People people = load_people(services_.directory);
     const User* reader = people.find(signer.user);
-    const auto reader_actor = reader != nullptr ? id_of(reader->actor) : std::nullopt;
+    const auto reader_actor =
+        reader != nullptr && signer.role != Role::viewer ? id_of(reader->actor) : std::nullopt;
 
     nlohmann::json instance;
     nlohmann::json proposals = nlohmann::json::array();
@@ -260,7 +377,16 @@ http::Response Console::instance_route(const http::Request& request) const {
     nlohmann::json due = nlohmann::json::array();
     std::vector<std::uint64_t> history;
     std::optional<protocol::Id> contract;
-    Bytes state_bytes;
+    cbor::Encoded snapshot;
+    std::uint64_t statements = 0;
+    const auto delegated = [&](const protocol::LedgerState& state,
+                               const protocol::ContractCallBody& call) {
+        const auto* actor = reader_actor ? state.actor(*reader_actor) : nullptr;
+        return actor && !actor->revoked &&
+               node::choose_delegation(state, *reader_actor, protocol::StatementType::contract_call,
+                                       std::nullopt, now, contract, &call)
+                   .has_value();
+    };
     std::vector<std::string> labels;
     served->read_state([&](const protocol::LedgerState& state) {
         const protocol::InstanceState* i = state.instance(*id);
@@ -297,16 +423,22 @@ http::Response Console::instance_route(const http::Request& request) const {
             if (r == nullptr) {
                 continue;
             }
+            protocol::ContractCallBody reply;
+            reply.function = r->reply;
+            reply.answer =
+                protocol::ContractAnswer{protocol::Id(open), protocol::AnswerStatus::done};
             requests.push_back({{"id", hex_of(r->id)},
                                 {"kind", r->kind},
                                 {"params", cbor::diagnostic(r->params)},
                                 {"deadline", r->deadline},
                                 {"asked_at", r->asked_at},
                                 {"reply", r->reply},
+                                {"delegated", delegated(state, reply)},
                                 {"overdue", now >= r->deadline}});
         }
         history.assign(i->history.begin(), i->history.end());
-        state_bytes = Bytes(i->state.bytes().begin(), i->state.bytes().end());
+        snapshot = i->state;
+        statements = state.statement_count();
         // Proposals waiting for approvals (Bo), and the names of the people
         // the contract's words name by their ids.
         proposals = proposals_json(state, reader_actor, *id, language);
@@ -342,6 +474,10 @@ http::Response Console::instance_route(const http::Request& request) const {
     }
     // Each call in its history: who made it, when, whether in person.
     nlohmann::json calls_made = nlohmann::json::array();
+    std::optional<std::string> reference;
+    CaseRecords links;
+    bool history_complete = true;
+    const auto hash = served->hash();
     for (const std::uint64_t index : history) {
         nlohmann::json item{{"index", index}};
         static_cast<void>(served->visit_entry(index, [&](ByteView bytes) {
@@ -351,7 +487,7 @@ http::Response Console::instance_route(const http::Request& request) const {
             }
             item["time"] = entry->registered_at;
             const auto parsed =
-                protocol::parse_statement(*services_.provider, entry->statement, served->hash());
+                protocol::parse_statement(*services_.provider, entry->statement, hash);
             if (!parsed) {
                 return;
             }
@@ -360,6 +496,22 @@ http::Response Console::instance_route(const http::Request& request) const {
                 item["function"] = call->function;
                 item["arguments"] = cbor::diagnostic(call->arguments);
                 item["consents"] = call->consents.size();
+                if (calls_made.empty()) {
+                    // Match the index, including the creating call of a child.
+                    reference = call->reference;
+                }
+                if (reference) {
+                    item["records"] = nlohmann::json::array();
+                    links.inspect(call->arguments, calls_made.size());
+                    if (const auto* fields = call->arguments.find("fields")) {
+                        links.inspect(*fields, calls_made.size());
+                    }
+                    if (call->function == "approve") {
+                        if (const auto* args = call->arguments.find("arguments")) {
+                            links.inspect(*args, calls_made.size());
+                        }
+                    }
+                }
                 if (call->answer) {
                     item["answer"] = {{"request", hex_of(call->answer->request)},
                                       {"status", static_cast<int>(call->answer->status)}};
@@ -370,10 +522,77 @@ http::Response Console::instance_route(const http::Request& request) const {
                 item["actor"] = hex_of(*s.actor_id);
             }
         }));
+        history_complete = history_complete && item.contains("function");
         calls_made.push_back(std::move(item));
     }
+    instance["reference"] = optional_text(reference);
+    nlohmann::json detail;
+    // What the contract says of its calls, and the state in its words.
+    std::vector<std::string> more{"--state", to_hex(snapshot.bytes())};
+    more.insert(more.end(), labels.begin(), labels.end());
+    auto described = contract_calls(signer, *contract, language, more);
+    nlohmann::json calls;
+    nlohmann::json words;
+    if (auto* answer = std::get_if<nlohmann::json>(&described)) {
+        calls = (*answer)["calls"];
+        words = answer->value("state", nlohmann::json());
+    }
     served->read_state([&](const protocol::LedgerState& state) {
+        if (reference) {
+            const auto value = snapshot.value();
+            detail = case_progress(state, value, reader_actor ? hex_of(*reader_actor) : "");
+            detail["receipt_id"] = nullptr;
+            detail["quantities"] = nlohmann::json::array();
+            if (const auto* fields = value.find("fields")) {
+                links.inspect(*fields);
+                // Use Bo's localized value for display, including the
+                // currency and scale. Only identify the public numbers here.
+                if (const auto* entries = fields->as_map()) {
+                    auto& quantities = detail["quantities"];
+                    for (const auto& e : *entries) {
+                        if (const auto* name = e.key.as_text();
+                            name && *name != "remaining" && e.value.as_int64().has_value()) {
+                            quantities.push_back(*name);
+                            if (quantities.size() == 8) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (const auto* receipt = fields->find("receipt_id");
+                    receipt && receipt->as_text()) {
+                    detail["receipt_id"] = *receipt->as_text();
+                }
+            }
+            links.describe(state, detail, calls_made,
+                           [&](const protocol::Id& record) { return registration(state, record); });
+            // Do not label a mixed read as one snapshot. A caller collecting
+            // evidence can retry after the ledger changes during this visit.
+            detail["statement_count"] = history_complete && statements == state.statement_count()
+                                            ? nlohmann::json(statements)
+                                            : nlohmann::json();
+            if (!history_complete) {
+                detail["more_records"] = true;
+            }
+        }
+        // Hints only. Preparation selects a live delegation again and the
+        // ledger checks the signed call, its head and all preconditions.
+        for (auto& action : calls) {
+            protocol::ContractCallBody call;
+            call.function = action.value("function", "");
+            action["delegated"] = delegated(state, call);
+        }
         for (nlohmann::json& item : calls_made) {
+            if (auto answer = item.find("answer"); answer != item.end()) {
+                const auto request_id = id_of(answer->at("request").get<std::string>());
+                const auto* r = request_id ? state.request(*request_id) : nullptr;
+                if (r && protocol::Id(r->instance) == *id) {
+                    (*answer)["kind"] = r->kind;
+                    (*answer)["asked_at"] = r->asked_at;
+                    (*answer)["deadline"] = r->deadline;
+                    (*answer)["call"] = r->call;
+                }
+            }
             if (const auto actor = item.find("actor"); actor != item.end()) {
                 const auto actor_id = id_of(actor->get<std::string>());
                 const protocol::ActorState* a = actor_id ? state.actor(*actor_id) : nullptr;
@@ -384,16 +603,6 @@ http::Response Console::instance_route(const http::Request& request) const {
             }
         }
     });
-    // What the contract says of its calls, and the state in its words.
-    std::vector<std::string> more{"--state", to_hex(state_bytes)};
-    more.insert(more.end(), labels.begin(), labels.end());
-    auto described = contract_calls(signer, *contract, language, more);
-    nlohmann::json calls;
-    nlohmann::json words;
-    if (auto* answer = std::get_if<nlohmann::json>(&described)) {
-        calls = (*answer)["calls"];
-        words = answer->value("state", nlohmann::json());
-    }
     // The contract's words name people by their actor ids: here by name.
     if (words.is_object() && words.contains("proposals") && words["proposals"].is_array()) {
         for (nlohmann::json& p : words["proposals"]) {
@@ -411,6 +620,7 @@ http::Response Console::instance_route(const http::Request& request) const {
         }
     }
     return json(200, {{"instance", std::move(instance)},
+                      {"case", std::move(detail)},
                       {"history", std::move(calls_made)},
                       {"requests", std::move(requests)},
                       {"due", std::move(due)},
@@ -620,9 +830,14 @@ Console::call_body(const Signed& who, const nlohmann::json& intent,
     body.arguments = std::move(*arguments);
     if (action == "contract.create") {
         body.contract = *contract;
-        const std::string reference = intent.value("reference", "");
-        if (!reference.empty()) {
-            body.reference = reference;
+        if (const auto ref = intent.find("reference"); ref != intent.end()) {
+            if (!ref->is_string() ||
+                ref->get_ref<const std::string&>().size() > protocol::max_contract_reference) {
+                return error(400, "invalid_argument", "a reference is text of at most 1024 bytes");
+            }
+            if (!ref->get_ref<const std::string&>().empty()) {
+                body.reference = ref->get<std::string>();
+            }
         }
     } else {
         body.instance = *instance;

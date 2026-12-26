@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -30,6 +31,7 @@
 #include <kanhe/console/kinds.hpp>
 #include <kanhe/core/bytes.hpp>
 #include <kanhe/core/protocol/claims.hpp>
+#include <kanhe/core/protocol/contract_evidence.hpp>
 #include <kanhe/core/protocol/evidence.hpp>
 #include <kanhe/core/protocol/log.hpp>
 #include <kanhe/core/protocol/record.hpp>
@@ -59,6 +61,29 @@ nlohmann::json actor_view(const protocol::LedgerState& state, const protocol::Id
     const protocol::ActorState* a = state.actor(id);
     return {{"id", to_hex(id.bytes())},
             {"name", a != nullptr ? nlohmann::json(a->display_name) : nlohmann::json()}};
+}
+
+http::Response changed_tree() {
+    return error(409, "conflict", "the ledger or its checkpoint changed: review the proofs again");
+}
+
+// A checkpoint can append a state commitment without changing any statement
+// the reader reviewed. Compare revisions by statement count, proofs by tree.
+std::uint64_t statement_count(const ledger::Ledger& served) {
+    std::uint64_t count = 0;
+    served.read_state([&](const protocol::LedgerState& state) { count = state.statement_count(); });
+    return count;
+}
+
+bool at_reviewed_tree(const ledger::Ledger& served, std::uint64_t expected, const protocol::Id& id,
+                      const protocol::EvidenceBundle& bundle) {
+    const auto from_proof = protocol::parse_checkpoint(bundle.checkpoint);
+    const auto latest = served.latest_checkpoint();
+    return bundle.record == id && from_proof && latest &&
+           from_proof->checkpoint.ledger_id == served.id() &&
+           from_proof->checkpoint.tree_size == latest->checkpoint.tree_size &&
+           from_proof->checkpoint.root == latest->checkpoint.root &&
+           latest->checkpoint.tree_size == served.size() && statement_count(served) == expected;
 }
 
 } // namespace
@@ -341,10 +366,27 @@ void Console::proof_route(const http::Request& request, Respond respond) const {
     }
     const auto body =
         nlohmann::json::parse(request.body.begin(), request.body.end(), nullptr, false);
+    std::optional<std::uint64_t> expected;
+    if (const auto it = body.find("expected_statements"); it != body.end()) {
+        if (!it->is_number_unsigned() || it->get<std::uint64_t>() == 0) {
+            respond(error(400, "invalid_argument", "expected_statements is a positive count"));
+            return;
+        }
+        expected = it->get<std::uint64_t>();
+        if (statement_count(*served) != *expected) {
+            respond(changed_tree());
+            return;
+        }
+    }
+    const auto target = [&](std::string_view name) -> std::optional<protocol::Id> {
+        const auto it = body.find(name);
+        return it != body.end() && it->is_string() ? id_of(it->get_ref<const std::string&>())
+                                                   : std::nullopt;
+    };
     // A thing with rules: its contract evidence, every call on it, which
     // discloses nothing private (its state is its parties' to read).
     if (body.is_object() && body.contains("instance")) {
-        const auto instance = id_of(body.value("instance", ""));
+        const auto instance = target("instance");
         const Evidence of_instance = instance_evidence();
         if (!instance) {
             respond(error(400, "invalid_argument", "name the thing by its full id (hex)"));
@@ -354,27 +396,71 @@ void Console::proof_route(const http::Request& request, Respond respond) const {
             respond(error(503, "unavailable", "the console has no ledger to prove anything from"));
             return;
         }
-        bool known = false;
+        std::optional<std::uint64_t> head;
         served->read_state([&](const protocol::LedgerState& state) {
-            known = state.instance(*instance) != nullptr;
+            if (const auto* i = state.instance(*instance)) {
+                head = i->head;
+            }
         });
-        if (!known) {
+        if (!head) {
             respond(error(404, "not_found", "no such thing under rules on this ledger"));
             return;
         }
-        of_instance(
-            *instance, [instance = *instance, respond = std::move(respond)](Result<Bytes> encoded) {
+        const auto send = [=] {
+            of_instance(*instance, [=](Result<Bytes> encoded) {
                 if (!encoded) {
                     respond(error(503, "unavailable", encoded.error().detail));
                     return;
                 }
+                if (expected) {
+                    const auto proof = protocol::decode_contract_evidence(*encoded);
+                    if (!proof) {
+                        respond(error(500, "internal", "the contract evidence does not decode"));
+                        return;
+                    }
+                    const auto bundle = protocol::decode_bundle(proof->instance_bundle);
+                    if (!bundle || !at_reviewed_tree(*served, *expected, *instance, *bundle)) {
+                        respond(changed_tree());
+                        return;
+                    }
+                }
                 respond(download(std::move(*encoded),
-                                 "proof-" + to_hex(instance.bytes()).substr(0, 12) + ".cbor",
+                                 "proof-" + to_hex(instance->bytes()).substr(0, 12) + ".cbor",
                                  "application/cbor"));
             });
+        };
+        if (expected) {
+            // The normal source already checkpoints if this instance needs it.
+            // Only an administrator may request an extra checkpoint for the set.
+            const auto latest = served->latest_checkpoint();
+            if (latest && latest->checkpoint.tree_size > *head &&
+                latest->checkpoint.tree_size < served->size()) {
+                if (signer.role != Role::owner && signer.role != Role::admin) {
+                    respond(
+                        error(409, "conflict", "ask an administrator to refresh the checkpoint"));
+                    return;
+                }
+                const auto checkpoint = checkpointer();
+                if (!checkpoint) {
+                    respond(error(503, "unavailable", "this console cannot make a checkpoint"));
+                    return;
+                }
+                checkpoint([=](http::Response made) {
+                    if (made.status != 200) {
+                        respond(error(503, "unavailable", "the checkpoint could not be refreshed"));
+                    } else if (statement_count(*served) != *expected) {
+                        respond(changed_tree());
+                    } else {
+                        send();
+                    }
+                });
+                return;
+            }
+        }
+        send();
         return;
     }
-    const auto id = body.is_object() ? id_of(body.value("record", "")) : std::nullopt;
+    const auto id = target("record");
     if (!id) {
         respond(error(400, "invalid_argument", "name the record by its full id (hex)"));
         return;
@@ -389,6 +475,10 @@ void Console::proof_route(const http::Request& request, Respond respond) const {
         for (const auto& v : *it) {
             disclose.push_back(v.get<std::string>());
         }
+    }
+    if (body.contains("files") && !body["files"].is_boolean()) {
+        respond(error(400, "invalid_argument", "files must be a boolean"));
+        return;
     }
     const bool with_files = body.value("files", false);
     // What is disclosed is taken from the private data now, before the
@@ -439,6 +529,10 @@ void Console::proof_route(const http::Request& request, Respond respond) const {
             respond(error(500, "internal", "the node's evidence does not decode"));
             return;
         }
+        if (expected && !at_reviewed_tree(*served, *expected, *id, *bundle)) {
+            respond(changed_tree());
+            return;
+        }
         if (vault) {
             const auto commitment = protocol::commit_fields(*provider, hash, vault->fields);
             if (!commitment) {
@@ -462,6 +556,10 @@ void Console::proof_route(const http::Request& request, Respond respond) const {
         auto out = protocol::encode_bundle(*bundle);
         if (!out) {
             respond(error(500, "internal", "the proof could not be encoded"));
+            return;
+        }
+        if (expected && statement_count(*served) != *expected) {
+            respond(changed_tree());
             return;
         }
         respond(download(std::move(*out), "proof-" + to_hex(id->bytes()).substr(0, 12) + ".cbor",

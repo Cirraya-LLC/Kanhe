@@ -2713,6 +2713,36 @@ TEST_CASE("what someone may do: a delegation's approval rule, in words and in it
     CHECK_THROWS_AS(console::scope_of(p), std::invalid_argument);
 }
 
+TEST_CASE("function limits survive reading, editing and signing a grant", "[console][people]") {
+    using Json = nlohmann::json;
+    auto read = [](const Json& functions) {
+        return console::parse_permissions(
+            {{"register", true}, {"act", true}, {"functions", functions}});
+    };
+    const auto limited = read(Json::array({"when.sync", "approve", "check"}));
+    REQUIRE(limited);
+    const auto scope = console::scope_of(*limited);
+    const auto expected = Json::array({"approve", "check", "when.sync"});
+    CHECK(console::scope_json(scope)["functions"] == expected);
+    const auto words = console::permissions_json(console::permissions_of(scope));
+    CHECK(words["functions"] == expected);
+    const auto edited = console::parse_permissions(words);
+    REQUIRE(edited);
+    CHECK(console::scope_of(*edited).functions == scope.functions);
+    const auto unrestricted = console::parse_permissions({{"act", true}});
+    REQUIRE(unrestricted);
+    CHECK_FALSE(console::scope_of(*unrestricted).functions);
+    CHECK_FALSE(console::parse_permissions({{"endorse", true}, {"functions", expected}}));
+    CHECK_FALSE(read(Json::array()));
+    CHECK_FALSE(read(Json::array({"approve", "approve"})));
+    CHECK_FALSE(read(Json::array({"invalid name"})));
+    CHECK_FALSE(read(Json::array({"*"})));
+    CHECK_FALSE(read(Json::array({""})));
+    CHECK_FALSE(read(Json::array({std::string(65, 'x')})));
+    CHECK_FALSE(read(Json::array({17})));
+    CHECK_FALSE(read("approve"));
+}
+
 TEST_CASE("approvals: sent for approval, approved by two in person, then registered",
           "[console][approvals]") {
     ApprovalsWorld w;
@@ -4101,6 +4131,8 @@ TEST_CASE("a thing with rules: created, acted on, and answered by hand, each wit
              {"values", {{"note", "first"}, {"we", ours}, {"partner", partner}}}});
     auto view = answer_of(f.w.get("/console/api/instances/" + thing, owner));
     CHECK(view["instance"]["status"] == "active");
+    CHECK(view["instance"]["reference"].is_null());
+    CHECK(view["case"].is_null());
     REQUIRE(view["history"].size() == 1);
     CHECK(view["history"][0]["function"] == "create");
     CHECK(view["history"][0]["in_person"] == true);
@@ -4109,22 +4141,40 @@ TEST_CASE("a thing with rules: created, acted on, and answered by hand, each wit
     CHECK(view["may_act"] == true);
 
     // An action that makes a request, then its answer by hand.
-    act(f, owner, {{"action", "contract.call"}, {"instance", thing}, {"function", "share"}});
+    const auto first_head = view["instance"]["head"];
+    nlohmann::json share{{"action", "contract.call"},
+                         {"instance", thing},
+                         {"function", "share"},
+                         {"expected_head", "0"}};
+    CHECK(f.w.post_as("/console/api/prepare", share, owner).status == 409);
+    share["expected_head"] = 0;
+    CHECK(f.w.post_as("/console/api/prepare", share, owner).status == 409);
+    share["expected_head"] = first_head;
+    act(f, owner, share);
     view = answer_of(f.w.get("/console/api/instances/" + thing, owner));
     CHECK(view["instance"]["status"] == "shared");
     REQUIRE(view["requests"].size() == 1);
     CHECK(view["requests"][0]["kind"] == "sync");
+    CHECK(view["requests"][0]["delegated"] == true);
     const std::string request = view["requests"][0]["id"].get<std::string>();
     const auto work = answer_of(f.w.get("/console/api/automation?work=1", owner));
     REQUIRE(work["requests"].size() == 1);
     CHECK(work["requests"][0]["id"] == request);
     CHECK(work["requests"][0]["instance"] == thing);
-    act(f, owner, {{"action", "request.answer"}, {"request", request}, {"status", "done"}});
+    nlohmann::json reply{{"action", "request.answer"},
+                         {"request", request},
+                         {"status", "done"},
+                         {"expected_head", first_head}};
+    CHECK(f.w.post_as("/console/api/prepare", reply, owner).status == 409);
+    reply["expected_head"] = view["instance"]["head"];
+    act(f, owner, reply);
     CHECK(answer_of(f.w.get("/console/api/automation?work=1", owner))["requests"].empty());
     view = answer_of(f.w.get("/console/api/instances/" + thing, owner));
     CHECK(view["instance"]["status"] == "synced");
     CHECK(view["requests"].empty());
-    CHECK(view["history"].size() == 3);
+    REQUIRE(view["history"].size() == 3);
+    CHECK(view["history"][2]["answer"]["kind"] == "sync");
+    CHECK(view["history"][2]["answer"]["call"] == view["history"][1]["index"]);
     // Answered once; and the contract refuses an action from the wrong
     // state, in the reader's words, before any tap.
     CHECK(f.w.post_as("/console/api/prepare",
@@ -4154,6 +4204,95 @@ TEST_CASE("a thing with rules: created, acted on, and answered by hand, each wit
                       viewer)
               .status == 403);
     CHECK(f.w.get("/console/api/instances/" + std::string(64, '0'), owner).status == 404);
+}
+
+TEST_CASE("a case and its documents are exported at the tree reviewed together",
+          "[console][instances][things]") {
+    using Json = nlohmann::json;
+    FirstRunWorld f;
+    Served served(f);
+    auto& ledger = served.session.ledger();
+    const std::string owner = f.made["session"].get<std::string>();
+    const auto viewer = f.w.session_for("Vera", console::Role::viewer);
+    const auto photo = kanhe::to_hex(register_photo(f, owner, "private contents").bytes());
+    const auto contract = deploy(f, owner, golden_source("requests"));
+    const Json create{{"action", "contract.create"},
+                      {"contract", contract},
+                      {"function", "create"},
+                      {"reference", "review"},
+                      {"values",
+                       {{"note", "first"},
+                        {"we", kanhe::to_hex(ledger.id().bytes())},
+                        {"partner", std::string(64, '2')}}}};
+    const auto instance = act(f, owner, create);
+    const auto first = proof(f.w, owner, {{"instance", instance}});
+    REQUIRE(first.status == 200);
+    const auto before = served.session.state().statement_count();
+    for (const Json& bad : Json::array({nullptr, -1, 0, "1", 1.5, false})) {
+        CHECK(proof(f.w, owner, {{"instance", instance}, {"expected_statements", bad}}).status ==
+              400);
+    }
+    CHECK(proof(f.w, owner, {{"record", photo}, {"expected_statements", "1"}}).status == 400);
+
+    // The checkpoint covers the case and the photo, but another write has
+    // advanced the ledger. An individual proof can still use the old tree.
+    static_cast<void>(act(f, owner, create));
+    const auto size = served.session.state().statement_count();
+    REQUIRE(size > before);
+    const Json request_case{{"instance", instance}, {"expected_statements", size}};
+    const Json request_doc{{"record", photo}, {"expected_statements", size}};
+    CHECK(proof(f.w, owner, {{"instance", instance}, {"expected_statements", before}}).status ==
+          409);
+    CHECK(proof(f.w, owner, {{"record", photo}, {"expected_statements", before}}).status == 409);
+    CHECK(proof(f.w, viewer, {{"record", photo}}).status == 200);
+    CHECK(proof(f.w, viewer, request_doc).status == 409);
+    CHECK(proof(f.w, viewer,
+                {{"record", photo}, {"expected_statements", size}, {"disclose", {"taken"}}})
+              .status == 403);
+    CHECK(proof(f.w, owner, request_case).status == 503);
+    int checkpoints = 0;
+    f.w.web.set_checkpointer([&](auto done) {
+        ++checkpoints;
+        http::Response r;
+        r.status = 503;
+        done(std::move(r));
+    });
+    CHECK(proof(f.w, viewer, request_case).status == 409);
+    CHECK(checkpoints == 0);
+    CHECK(proof(f.w, owner, request_case).status == 503);
+    CHECK(checkpoints == 1);
+    f.w.web.set_checkpointer([&](auto done) {
+        ++checkpoints;
+        REQUIRE(ledger.checkpoint(f.w.keys.open("log")));
+        http::Response r;
+        r.status = 200;
+        done(std::move(r));
+    });
+    const auto refreshed = proof(f.w, owner, request_case);
+    REQUIRE(refreshed.status == 200);
+    CHECK(checkpoints == 2);
+    const auto document = proof(f.w, viewer, request_doc);
+    REQUIRE(document.status == 200);
+    const auto decoded = kanhe::protocol::decode_bundle(document.body);
+    REQUIRE(decoded);
+    CHECK(decoded->disclosures.empty());
+    const auto at = kanhe::protocol::parse_checkpoint(decoded->checkpoint);
+    REQUIRE(at);
+    CHECK(at->checkpoint.tree_size == ledger.size());
+    CHECK(at->checkpoint.tree_size > size);
+    CHECK(served.session.state().statement_count() == size);
+    CHECK(proof(f.w, viewer, request_case).status == 200);
+    CHECK(checkpoints == 2);
+
+    // Neither a stale response from an evidence source nor an append while
+    // the writer is preparing the answer can silently change the set.
+    f.w.web.set_instance_evidence([&](const auto&, auto done) { done(first.body); });
+    CHECK(proof(f.w, owner, request_case).status == 409);
+    f.w.web.set_instance_evidence([&](const auto&, auto done) {
+        static_cast<void>(act(f, owner, create));
+        done(refreshed.body);
+    });
+    CHECK(proof(f.w, owner, request_case).status == 409);
 }
 
 TEST_CASE("a call that needs another ledger's consent is not prepared", "[console][instances]") {
@@ -5935,6 +6074,176 @@ TEST_CASE("people: a delegation that needs approvals, and who approves for whom"
     }
 }
 
+TEST_CASE("a referenced case follows signed record links and the current person's grant",
+          "[console][instances][search][people]") {
+    using Json = nlohmann::json;
+    FirstRunWorld f;
+    Served served(f);
+    const std::string owner = f.made["session"].get<std::string>();
+    f.w.clock.set(kanhe::ledger::SystemClock{}.now());
+    const auto photo = kanhe::to_hex(register_photo(f, owner, "private contents").bytes());
+    const std::string contract = deploy(f, owner, R"(contract Review
+parties we
+
+thing Item
+  source_record text
+  reviewer person
+  next_action text = "finish"
+  next_role text = "reviewer"
+  remaining number = 1
+  receipt_id text = ""
+
+can finish by we with note_record text
+  requires not note_record = ""
+  remaining = 0
+  receipt_id = "done"
+  next_role = ""
+  next_action = ""
+  active -> closed
+)");
+    const auto bob_key = passkey(3);
+    Json may{{"act", true},
+             {"contracts", Json::array({contract})},
+             {"functions", Json::array({"finish"})}};
+    const auto [bob, reviewer] = add_person(f, owner, "Bob", bob_key, may);
+    const auto people = answer_of(f.w.get("/console/api/people", owner));
+    REQUIRE(people["contracts"].size() == 1);
+    CHECK(std::ranges::contains(people["contracts"][0]["functions"], Json("finish")));
+
+    const std::string ours = kanhe::to_hex(served.session.state().ledger_id().bytes());
+    Json start{{"action", "contract.create"},
+               {"contract", contract},
+               {"function", "create"},
+               {"values", {{"source_record", photo}, {"reviewer", reviewer}, {"we", ours}}}};
+    start["reference"] = 123;
+    CHECK(f.w.post_as("/console/api/prepare", start, owner).status == 400);
+    start["reference"] = std::string(1025, 'x');
+    CHECK(f.w.post_as("/console/api/prepare", start, owner).status == 400);
+    start["reference"] = "Review-7";
+    CHECK(f.w.post_as("/console/api/prepare", start, bob).status == 409);
+    const auto creating = f.w.post_as("/console/api/prepare", start, owner);
+    INFO(body(creating));
+    REQUIRE(creating.status == 200);
+    CHECK(answer_of(creating)["summary"]["reference"] == "Review-7");
+    const auto created = approve(f.w, owner, answer_of(creating), f.alice);
+    REQUIRE(created.status == 201);
+    const std::string thing = answer_of(created)["statement_id"].get<std::string>();
+    const std::string path = "/console/api/instances/" + thing;
+    const auto page = answer_of(f.w.get(path, bob));
+    CHECK(page["instance"]["reference"] == "Review-7");
+    const auto& detail = page["case"];
+    CHECK(detail["statement_count"] == served.session.state().statement_count());
+    CHECK(detail["next_action"] == "finish");
+    CHECK(detail["next_role"] == "reviewer");
+    CHECK(detail["remaining"] == 1);
+    CHECK(detail["pending"] == 0);
+    REQUIRE(detail["people"].size() == 1);
+    CHECK(detail["people"][0]["id"] == reviewer);
+    CHECK(detail["people"][0]["name"] == "Bob");
+    CHECK(detail["people"][0]["reader"] == true);
+    REQUIRE(detail["records"].size() == 1);
+    CHECK(detail["records"][0]["id"] == photo);
+    CHECK(detail["records"][0]["field"] == "source_record");
+    CHECK(detail["records"][0]["type"] == "example.org.photo/1");
+    CHECK(detail["records"][0]["at"] == page["history"][0]["index"]);
+    CHECK(detail["more_records"] == false);
+    CHECK(page["history"][0]["records"] == Json::array({photo}));
+    const std::string viewer = f.w.session_for("Vera", console::Role::viewer);
+    const auto read_only = answer_of(f.w.get(path, viewer));
+    CHECK(read_only["case"]["people"][0]["reader"] == false);
+    CHECK(read_only.dump().find("private contents") == std::string::npos);
+    CHECK(read_only.dump().find("Victoria Harbour") == std::string::npos);
+    for (const auto& call : read_only["calls"]) {
+        CHECK(call["delegated"] == false);
+    }
+
+    // Another creation may use the same label. Unreferenced work never
+    // displaces either of the two distinct things from an indexed page.
+    const auto other = act(f, owner, start);
+    start.erase("reference");
+    static_cast<void>(act(f, owner, start));
+    const std::string work = "/console/api/search/instances?work=1";
+    const auto missing = f.w.get(work, bob);
+    REQUIRE(missing.status == 503);
+    CHECK(answer_of(missing)["error"]["code"] == "index_unavailable");
+    auto index = kanhe::search::Index::open(served.session.ledger(),
+                                            kanhe::search::Index::file_for(f.w.dir.path));
+    REQUIRE(index);
+    f.w.web.set_search(index->get());
+    CHECK(f.w.get(work + "&limit=101", bob).status == 400);
+    const auto first = answer_of(f.w.get(work + "&limit=1", bob));
+    REQUIRE(first["instances"].size() == 1);
+    CHECK(first["instances"][0]["id"] == other);
+    CHECK(first["complete"] == false);
+    CHECK(first["scan"] == "partial");
+    REQUIRE(first["next"].is_string());
+    const auto second =
+        answer_of(f.w.get(work + "&cursor=" + first["next"].get<std::string>(), bob));
+    REQUIRE(second["instances"].size() == 1);
+    CHECK(second["instances"][0]["id"] == thing);
+    CHECK(second["instances"][0]["people"] == detail["people"]);
+    CHECK(second["instances"][0]["remaining"] == 1);
+    CHECK(second["instances"][0]["last_index"] == page["instance"]["head"]);
+    CHECK_FALSE(second["instances"][0].contains("fields"));
+    CHECK(second["scan"] == "complete");
+    CHECK(second["complete"] == true);
+    CHECK(second["as_of"] == served.session.ledger().size());
+
+    // Making proofs adds a state commitment to the index, but leaves the
+    // reviewed statements and outstanding actions alone.
+    const auto revision = served.session.state().statement_count();
+    REQUIRE(served.session.ledger().checkpoint(f.w.keys.open("log")));
+    REQUIRE(served.session.ledger().size() > revision);
+    CHECK(answer_of(f.w.get(path, bob))["case"]["statement_count"] == revision);
+    const auto after_proof = answer_of(f.w.get(work, bob));
+    CHECK(after_proof["as_of"] == served.session.ledger().size());
+    CHECK(after_proof["complete"] == true);
+    CHECK(after_proof["instances"].size() == 2);
+
+    // The newest grant is for another function. A real signed call must
+    // still select the earlier, applicable one.
+    may["functions"] = Json::array({"unknown"});
+    Json grant{{"action", "person.delegate"}, {"user", "Bob"}, {"may", may}};
+    CHECK(f.w.post_as("/console/api/prepare", grant, owner).status == 400);
+    grant["may"]["functions"] = Json::array({"create"});
+    const auto granting = f.w.post_as("/console/api/prepare", grant, owner);
+    REQUIRE(granting.status == 200);
+    CHECK(answer_of(granting)["summary"]["may"]["functions"] == Json::array({"create"}));
+    REQUIRE(approve(f.w, owner, answer_of(granting), f.alice).status == 201);
+    const auto finishing = f.w.post_as("/console/api/prepare",
+                                       {{"action", "contract.call"},
+                                        {"instance", thing},
+                                        {"function", "finish"},
+                                        {"expected_head", page["instance"]["head"]},
+                                        {"values", {{"note_record", photo}}}},
+                                       bob);
+    INFO(body(finishing));
+    REQUIRE(finishing.status == 200);
+    REQUIRE(approve(f.w, bob, answer_of(finishing), bob_key).status == 201);
+    const auto closed = answer_of(f.w.get(path, owner));
+    CHECK(closed["instance"]["final"] == true);
+    CHECK(closed["case"]["remaining"] == 0);
+    CHECK(closed["case"]["receipt_id"] == "done");
+    CHECK(closed["case"]["records"].size() == 1);
+    CHECK(closed["history"][1]["records"] == Json::array({photo}));
+    const auto left = answer_of(f.w.get(work, bob));
+    REQUIRE(left["instances"].size() == 1);
+    CHECK(left["instances"][0]["id"] == other);
+    const auto all = answer_of(f.w.get("/console/api/search/instances?reference=Review-7", bob));
+    CHECK(all["instances"].size() == 2);
+
+    // An external caller can supply a non-existent or malformed reference.
+    // The console must not offer an apparently complete proof set.
+    start["reference"] = "Unresolved";
+    for (const auto& broken : {std::string(64, 'e'), std::string("missing")}) {
+        start["values"]["source_record"] = broken;
+        const auto unresolved = act(f, owner, start);
+        const auto result = answer_of(f.w.get("/console/api/instances/" + unresolved, bob));
+        CHECK(result["case"]["more_records"] == true);
+        CHECK(result["case"]["records"].empty());
+    }
+}
+
 TEST_CASE("a contract's proposal waits for approvals, listed for those who may approve it",
           "[console][approvals][instances]") {
     FirstRunWorld f;
@@ -5942,7 +6251,9 @@ TEST_CASE("a contract's proposal waits for approvals, listed for those who may a
     const std::string owner = f.made["session"].get<std::string>();
     f.w.clock.set(kanhe::ledger::SystemClock{}.now());
     const auto bob_key = passkey(2);
-    const auto [bob, bob_actor] = add_person(f, owner, "Bob", bob_key, {{"act", true}});
+    const auto [bob, bob_actor] =
+        add_person(f, owner, "Bob", bob_key,
+                   {{"act", true}, {"functions", nlohmann::json::array({"approve"})}});
     const std::string alice = actor_of(f, owner, "Alice");
     const std::string contract = deploy(f, owner, golden_source("approvals"));
     const std::string ours = kanhe::to_hex(served.session.state().ledger_id().bytes());
@@ -5950,6 +6261,7 @@ TEST_CASE("a contract's proposal waits for approvals, listed for those who may a
                                   {{"action", "contract.create"},
                                    {"contract", contract},
                                    {"function", "create"},
+                                   {"reference", "Review-1"},
                                    {"values",
                                     {{"amount", "HKD 2_000_000"},
                                      {"directors", nlohmann::json::array({alice, bob_actor})},
@@ -5981,6 +6293,8 @@ TEST_CASE("a contract's proposal waits for approvals, listed for those who may a
     CHECK(answer_of(f.w.get("/console/api/home", bob))["approvals"]["waiting"] == 1);
     const auto page = answer_of(f.w.get("/console/api/instances/" + thing, owner));
     REQUIRE(page["proposals"].size() == 1);
+    CHECK(proposal["head"] == page["instance"]["head"]);
+    CHECK(page["case"]["pending"] == 1);
     CHECK(page["proposals"][0]["may_approve"] == false);
     CHECK(page["proposals"][0]["code"].get<std::string>().starts_with("bo:approved"));
 
@@ -5992,12 +6306,21 @@ TEST_CASE("a contract's proposal waits for approvals, listed for those who may a
                        {"arguments", "a0"}},
                       bob)
               .status == 409);
+    CHECK(f.w.post_as("/console/api/prepare",
+                      {{"action", "contract.approve"},
+                       {"instance", thing},
+                       {"function", "disburse"},
+                       {"arguments", proposal["arguments_cbor"]},
+                       {"expected_head", 0}},
+                      bob)
+              .status == 409);
     // Bob's approval, his own call of approve, confirmed in person.
     const auto approving = f.w.post_as("/console/api/prepare",
                                        {{"action", "contract.approve"},
                                         {"instance", thing},
                                         {"function", "disburse"},
                                         {"arguments", proposal["arguments_cbor"]},
+                                        {"expected_head", proposal["head"]},
                                         {"language", "en"}},
                                        bob);
     INFO(body(approving));

@@ -121,6 +121,52 @@ Json access_terms(std::string_view type, const cbor::Value& metadata) {
     return Json();
 }
 
+// The page can compare the selected proposal, document IDs and people with
+// the signed arguments directly, without parsing their display text.
+Json call_selections(const protocol::ContractCallBody& call) {
+    const auto& args = call.arguments;
+    if (call.function == "approve") {
+        const auto* function = args.find("function");
+        const auto* input = args.find("arguments");
+        if (function && function->as_text() && input && args.as_map()->size() == 2) {
+            if (const auto encoded = cbor::encode(*input)) {
+                return {{"function", *function->as_text()}, {"arguments", to_hex(*encoded)}};
+            }
+        }
+        return Json();
+    }
+    const auto* fields = call.contract ? args.find("fields") : &args;
+    Json selected = Json::object();
+    if (!fields || !fields->as_map()) {
+        return selected;
+    }
+    for (const auto& entry : *fields->as_map()) {
+        const auto* name = entry.key.as_text();
+        if (!name) {
+            continue;
+        }
+        const auto& value = entry.value;
+        if (const auto* text = value.as_text();
+            text && (name->ends_with("_record") || *name == "reference_id")) {
+            selected[*name] = *text;
+        } else if (const auto* bytes = value.as_bytes(); bytes && protocol::to_id(*bytes)) {
+            selected[*name] = to_hex(*bytes);
+        } else if (const auto* list = value.as_array()) {
+            Json ids = Json::array();
+            for (const auto& item : *list) {
+                if (!item.as_bytes() || !protocol::to_id(*item.as_bytes())) {
+                    break;
+                }
+                ids.push_back(to_hex(*item.as_bytes()));
+            }
+            if (ids.size() == list->size()) {
+                selected[*name] = std::move(ids);
+            }
+        }
+    }
+    return selected;
+}
+
 /// What a statement says, for the person about to approve it: its type and
 /// signer, and the fields of the actions the console prepares.
 Json describe(const protocol::Statement& s) {
@@ -319,6 +365,10 @@ Json describe(const protocol::Statement& s) {
         out["instance"] = c->instance ? Json(to_hex(c->instance->bytes())) : Json();
         out["head"] = c->head ? Json(*c->head) : Json();
         out["arguments"] = cbor::diagnostic(c->arguments);
+        out["selections"] = call_selections(*c);
+        if (c->reference) {
+            out["reference"] = *c->reference;
+        }
         out["consents"] = c->consents.size();
         if (c->answer) {
             out["request"] = to_hex(c->answer->request.bytes());

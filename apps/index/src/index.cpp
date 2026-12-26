@@ -391,6 +391,8 @@ void instance_conditions(const InstanceFilter& f, Query& q) {
     if (f.reference) {
         q.add("i.reference = ?");
         q.bind(*f.reference);
+    } else if (f.referenced) {
+        q.add("i.reference IS NOT NULL");
     }
     for (const InstanceFilter::Field& field : f.fields) {
         if (field.equals) {

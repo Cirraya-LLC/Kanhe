@@ -25,6 +25,7 @@
 #include <kanhe/console/kinds.hpp>
 #include <kanhe/console/people.hpp>
 #include <kanhe/core/bytes.hpp>
+#include <kanhe/core/cbor.hpp>
 #include <kanhe/ledger/storage.hpp>
 #include <kanhe/node/tokens.hpp>
 
@@ -129,6 +130,33 @@ std::optional<Permissions> parse_permissions(const nlohmann::json& v) {
             ids.push_back(*id);
         }
         p.contracts = std::move(ids);
+    }
+    if (const auto it = v.find("functions"); it != v.end() && !it->is_null()) {
+        if (!p.act || !it->is_array() || it->empty() || it->size() > 64) {
+            return std::nullopt;
+        }
+        std::vector<std::string> functions;
+        for (const auto& item : *it) {
+            if (!item.is_string()) {
+                return std::nullopt;
+            }
+            // Wire names include translated names and generated forms
+            // such as when.suspend. Never split or trim a grant.
+            const auto& name = item.get_ref<const std::string&>();
+            if (name.empty() || name.size() > protocol::max_function_name ||
+                !cbor::is_valid_utf8(name) ||
+                !std::ranges::all_of(name,
+                                     [](char c) {
+                                         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                                                (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+                                                c == '-' || static_cast<unsigned char>(c) >= 0x80;
+                                     }) ||
+                std::ranges::contains(functions, name)) {
+                return std::nullopt;
+            }
+            functions.push_back(name);
+        }
+        p.functions = std::move(functions);
     }
     if (const auto it = v.find("until"); it != v.end() && !it->is_null()) {
         if (!it->is_number_unsigned()) {
@@ -272,9 +300,14 @@ http::Response Console::people_route(const http::Request& request) const {
                 }
                 for (const auto& [key, c] : state.contracts()) {
                     if (!c.retired) {
+                        nlohmann::json functions = nlohmann::json::array();
+                        for (const auto& [function, kind] : c.interface) {
+                            functions.push_back(function);
+                        }
                         contracts.push_back(
                             {{"id", to_hex(protocol::Id(c.id).bytes())},
-                             {"name", c.name ? nlohmann::json(*c.name) : nlohmann::json()}});
+                             {"name", c.name ? nlohmann::json(*c.name) : nlohmann::json()},
+                             {"functions", std::move(functions)}});
                     }
                 }
                 for (const auto& [key, a] : state.actors()) {
@@ -595,6 +628,24 @@ Console::person_step(const Signed& who, const nlohmann::json& intent) const {
         }
         if (permissions->people && user->role != Role::owner && user->role != Role::admin) {
             return error(409, "conflict", "only owners and admins manage people");
+        }
+        if (permissions->functions && permissions->contracts) {
+            const ledger::Ledger* served = ledger();
+            if (served == nullptr) {
+                return error(503, "unavailable", "the console has no ledger yet");
+            }
+            bool known = false;
+            served->read_state([&](const protocol::LedgerState& state) {
+                known = std::ranges::all_of(*permissions->functions, [&](const auto& function) {
+                    return std::ranges::any_of(*permissions->contracts, [&](const auto& id) {
+                        const auto* rules = state.contract(id);
+                        return rules != nullptr && rules->interface.contains(function);
+                    });
+                });
+            });
+            if (!known) {
+                return error(400, "invalid_argument", "choose functions of the selected rules");
+            }
         }
         try {
             return PersonStep{

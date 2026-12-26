@@ -27,6 +27,8 @@ struct Permissions {
     /// under these contracts, or any.
     bool act = false;
     std::optional<std::vector<protocol::Id>> contracts;
+    /// Only these call names, including creation and approval if chosen.
+    std::optional<std::vector<std::string>> functions;
     /// Deploy and retire rules.
     bool rules = false;
     /// Register people, set their passkeys, and grant and revoke what they
