@@ -1,6 +1,6 @@
 # Rehearsing server operations
 
-The [Operations workflow](../../.github/workflows/operations.yml) runs four
+The [Operations workflow](../../.github/workflows/operations.yml) runs six
 independent checks. It has no deployment inventory, production credentials
 or permission to publish a release. All examples below start at the root
 of a trusted checkout.
@@ -10,7 +10,9 @@ of a trusted checkout.
 | Probes and playbooks | Local request restrictions, token handling, metric filtering, backup verification, fleet checks, malformed input, CLI and playbook syntax |
 | Monitoring stack | Prometheus rules, the loopback-only Compose setup, authentication, Grafana provisioning and panel queries, failed, stale and recovered observations |
 | Single Debian server | Package verification, first start, wrong identity, unchanged reapplication, systemd credentials, timers, a damaged backup, mutual TLS on an exporter and monitoring removal |
+| Standalone upgrade | A valid signed backup behind the current head, a dry run with a current backup, preservation of a custom service configuration and live monitoring across releases |
 | Three Debian servers | A real Raft election, subset rejection, a full dry run, rejection of a damaged backup, failure after the first upgrade, recovery, resumption and a repeat with zero changes |
+| Five Debian servers | The same rollout and interruption checks, plus rejection of an inventory listing only three healthy voters |
 
 ## Probes
 
@@ -38,12 +40,14 @@ The exported measurements in this exercise are synthetic.
 Use a disposable x86-64 Linux runner with QEMU, `cloud-localds`, genisoimage,
 OpenSSH, curl, jq and Ansible. Allow 1.5 GiB of RAM per guest plus host
 overhead. Enable KVM for the runner user when available. Avoid simultaneous
-runs on a shared host. The tests reserve SSH ports 12201–12203 and cluster
-ports 17001–17003 and 18081–18083 on IPv4 loopback.
+runs on a shared host. The tests reserve SSH ports 12201–12205 and cluster
+ports 17001–17005 and 18081–18085 on IPv4 loopback.
 
 ```sh
 bash tests/operations/lab.sh single
+bash tests/operations/lab.sh upgrade
 bash tests/operations/lab.sh cluster
+bash tests/operations/lab.sh cluster-five
 ```
 
 The launcher pins a Debian 13 image and both release packages by digest.
@@ -51,8 +55,8 @@ Each guest gets a new disk overlay, host key and temporary credentials.
 The single guest extracts the distribution's exporter without enabling a
 default service. It uses the [mutual TLS example](../../deploy/monitoring/examples/node-exporter-web.yml)
 with temporary certificates and verifies the actual textfiles from systemd.
-The cluster exercise upgrades real packages, checks service invocation IDs
-and compares the three reports of the leader, term and applied index.
+Both cluster exercises upgrade real packages, check service invocation IDs
+and compare every report of the leader, term and applied index.
 
 Use the launcher only. The subordinate scripts intentionally interrupt
 services and damage **test copies** of backups in these guests. Never point

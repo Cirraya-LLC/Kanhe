@@ -4,10 +4,11 @@
 # Run only on a disposable Linux host. All test services bind to loopback.
 set -euo pipefail
 umask 077
-case "$1" in
-    single) machines=1 ;;
+case "${1:-}" in
+    single|upgrade) machines=1 ;;
     cluster) machines=3 ;;
-    *) echo 'Expected single or cluster' >&2; exit 2 ;;
+    cluster-five) machines=5 ;;
+    *) echo 'Expected single, upgrade, cluster or cluster-five' >&2; exit 2 ;;
 esac
 LAB=$(mktemp -d)
 export LAB
@@ -36,7 +37,7 @@ release=https://github.com/Cirraya-LLC/Kanhe/releases/download
 deb=kanhe_0.0.7_amd64.deb
 download "$release/v0.0.7-alpha/$deb" "$deb" \
     a75c6a3947fc8f1bd7c03e6ca8b4d221362ee2793eb900c8e70af4b2c4ffad75 sha256sum
-if (( machines > 1 )); then
+if [[ $1 != single ]]; then
     deb=kanhe_0.0.6_amd64.deb
     download "$release/v0.0.6-alpha/$deb" "$deb" \
         3c076d70ee0ab591cb1773ba2eec9ef66e23b2b636232387b533e3ce9a925b4c sha256sum
@@ -114,4 +115,8 @@ for ((i = 1; i <= machines; i++)); do
     ssh -F "$LAB/ssh_config" "vm$i" 'systemctl --version | head -1; python3 --version'
 done
 
-bash "tests/operations/$1.sh"
+if (( machines == 1 )); then
+    bash tests/operations/single.sh "$1"
+else
+    bash tests/operations/cluster.sh "$machines"
+fi

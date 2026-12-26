@@ -2,13 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Cirraya
 #
-# Destructive integration test for three fresh, disposable Debian 13 guests.
-# LAB contains ssh_config (root aliases vm1..vm3) and both official .debs.
+# Destructive integration test for three or five disposable Debian 13 guests.
+# LAB contains ssh_config (one root alias per guest) and both official .debs.
 # Each guest reaches the host at 10.0.2.2. Forward host loopback ports
 # 1808N -> guest N port 8080 and 1700N -> guest N port 1700N.
 set -euo pipefail
 umask 077
 : "${LAB:?set LAB to the private VM test directory}"
+voters=${1:?run through lab.sh}
+[[ $voters == 3 || $voters == 5 ]]
 LAB=$(cd "$LAB" && pwd -P)
 old="$LAB/kanhe_0.0.6_amd64.deb"
 new="$LAB/kanhe_0.0.7_amd64.deb"
@@ -49,7 +51,7 @@ wait_for_group() {
 # alone would miss an unnecessary restart.
 fingerprint() {
     local n
-    for ((n=${2:-1}; n<=3; n++)); do
+    for ((n=${2:-1}; n<=voters; n++)); do
         guest "$n" "bash -seu -- $1" <<'GUEST' || fail "unexpected package or service state on vm$n"
 test "$(dpkg-query -W kanhe | cut -f2)" = "$1"
 systemctl is-active --quiet kanhe
@@ -67,25 +69,25 @@ run_play() {
 # playbook locations and the guard's own sanitized errors, never module data.
 play_failure() {
     tail -n 35 "$LAB/$1.log" | awk '
-        match($0, /^(PLAY|TASK) \[[A-Za-z0-9 ,.-]+\]|^PLAY RECAP|^vm[123] +: [a-z0-9 =]+/) ||
-        match($0, /^(fatal|failed|ok|changed|skipping): \[vm[123]\]/) ||
+        match($0, /^(PLAY|TASK) \[[A-Za-z0-9 ,.-]+\]|^PLAY RECAP|^vm[1-5] +: [a-z0-9 =]+/) ||
+        match($0, /^(fatal|failed|ok|changed|skipping): \[vm[1-5]\]/) ||
         match($0, /[a-z_-]+\.yml:[0-9]+:[0-9]+/) {
             print substr($0, RSTART, RLENGTH)
         }
-        match($0, /(vm[123] returned )?Kanhe rollout blocked: [a-zA-Z0-9 ,.-]+/) {
+        match($0, /(vm[1-5] returned )?Kanhe rollout blocked: [a-zA-Z0-9 ,.-]+/) {
             print substr($0, RSTART, RLENGTH)
         }' >&2
     fail "$2"
 }
 
 test -r "$old" && test -r "$new" && test -r "$LAB/ssh_config" || fail "missing lab inputs"
-for n in 1 2 3; do
+for ((n=1; n<=voters; n++)); do
     guest "$n" 'if test -e /var/lib/kanhe || test -e /etc/kanhe || dpkg-query -W kanhe >/dev/null 2>&1; then exit 1; fi' ||
         fail "vm$n is not a fresh guest"
 done
 
 echo "Installing the previous release and founding the ledger"
-for n in 1 2 3; do
+for ((n=1; n<=voters; n++)); do
     copy "$old" "vm$n:/run/kanhe.deb"
     guest "$n" 'bash -seu' <<'GUEST'
 dpkg --install /run/kanhe.deb >/dev/null
@@ -111,7 +113,7 @@ kanhe cluster init --ledger ledger --id 1 --raft 10.0.2.2:17001 --api http://10.
 GUEST
 )
 
-for n in 1 2 3; do
+for ((n=1; n<=voters; n++)); do
     endpoint="--id $n --raft 10.0.2.2:1700$n --api http://10.0.2.2:1808$n"
     if (( n > 1 )); then
         # Join against the founder's loopback API. Transfer only the provisioned
@@ -144,12 +146,12 @@ GUEST
     echo "Ready with $n members, leader vm$leader"
 done
 
-jq -n --arg package "$new" --arg ledger "$ledger" '
+jq -n --arg package "$new" --arg ledger "$ledger" --argjson count "$voters" '
     {kanhe: {
         vars: {ansible_user: "root", ansible_python_interpreter: "/usr/bin/python3",
                kanhe_mode: "upgrade", kanhe_package: $package, kanhe_ledger_id: $ledger,
                kanhe_backup: "/root/before.khb"},
-        hosts: {vm1: {kanhe_member_id: 1}, vm2: {kanhe_member_id: 2}, vm3: {kanhe_member_id: 3}}
+        hosts: (reduce range(1; $count + 1) as $n ({}; .["vm\($n)"] = {kanhe_member_id: $n}))
     }}' >"$inventory"
 
 before=$(fingerprint 0.0.6)
@@ -158,6 +160,17 @@ if run_play partial --limit vm1; then
 fi
 grep -q 'Use the entire kanhe group' "$LAB/partial.log" ||
     play_failure partial "unexpected reason for refusing a subset"
+if (( voters == 5 )); then
+    # Even without --limit, a superficially valid three-host inventory
+    # must fail comparison against the five voters reported by the ledger.
+    jq 'del(.kanhe.hosts.vm4, .kanhe.hosts.vm5)' "$inventory" >"$LAB/majority.yml"
+    if inventory="$LAB/majority.yml" run_play majority; then
+        play_failure majority "accepted just a majority of the inventory"
+    fi
+    grep -q 'inventory must include each member exactly once' "$LAB/majority.log" ||
+        play_failure majority "expected the missing voters to block the rollout"
+    echo "PASS three healthy voters could not stand in for the complete group of five"
+fi
 run_play planned --check || play_failure planned "dry run failed"
 unchanged=$(fingerprint 0.0.6) && test "$before" = "$unchanged" ||
     play_failure planned "a partial inventory or dry run changed a member"
@@ -191,20 +204,20 @@ guest 1 'test "$(dpkg-query -W kanhe | cut -f2)" = 0.0.7 && ! systemctl is-activ
 unchanged=$(fingerprint 0.0.6 2) && test "$peers" = "$unchanged" ||
     play_failure interrupted "another voter changed after an interrupted restart"
 guest 1 'rm /run/systemd/system/kanhe.service.d/hold.conf && systemctl daemon-reload && systemctl start kanhe'
-wait_for_group 3 >/dev/null || play_failure interrupted "group did not recover"
+wait_for_group "$voters" >/dev/null || play_failure interrupted "group did not recover"
 recovered=$(guest 1 'systemctl show -p InvocationID --value kanhe')
-echo "PASS failed restart left both remaining voters running the previous release"
+echo "PASS failed restart left all $((voters - 1)) remaining voters running the previous release"
 
 run_play upgraded || play_failure upgraded "rolling upgrade failed"
 test "$recovered" = "$(guest 1 'systemctl show -p InvocationID --value kanhe')" ||
     play_failure upgraded "resuming restarted the recovered member"
 after=$(fingerprint 0.0.7) || play_failure upgraded "expected the new release on every node"
-wait_for_group 3 >/dev/null || play_failure upgraded "members failed to converge"
+wait_for_group "$voters" >/dev/null || play_failure upgraded "members failed to converge"
 echo "PASS all members upgraded and agreed on their leader, term and applied index"
 
 run_play repeated || play_failure repeated "second rollout failed"
-test "$(grep -Ec '^vm[123] +: .*changed=0 ' "$LAB/repeated.log")" = 3 ||
+test "$(grep -Ec '^vm[1-5] +: .*changed=0 ' "$LAB/repeated.log")" = "$voters" ||
     play_failure repeated "second rollout reported changes"
 unchanged=$(fingerprint 0.0.7) && test "$after" = "$unchanged" ||
     play_failure repeated "second rollout changed a service"
-echo "PASS repeated rollout reported changed=0 on all three members and restarted none"
+echo "PASS repeated rollout reported changed=0 on all $voters members and restarted none"

@@ -4,6 +4,8 @@
 # lab.sh supplies a fresh, isolated Debian guest and pinned artifacts.
 set -euo pipefail
 : "${LAB:?run through lab.sh}"
+drill=${1:?run through lab.sh}
+[[ $drill == single || $drill == upgrade ]]
 guest() { ssh -F "$LAB/ssh_config" vm1 "$@"; }
 diagnose() {
     # Restrict diagnostics to our own services and file metadata. No HTTP
@@ -47,13 +49,18 @@ kanhe:
     kanhe_package: $LAB/kanhe_0.0.7_amd64.deb
     kanhe_backup: /var/backups/current.khb
 EOF
-printf 'invalid package\n' > "$LAB/wrong.deb"
-refuse_play deploy -e "kanhe_package=$LAB/wrong.deb"
-play deploy --check
-guest '! command -v kanhe'
-repeat_play deploy
+if [[ $drill == single ]]; then
+    printf 'invalid package\n' > "$LAB/wrong.deb"
+    refuse_play deploy -e "kanhe_package=$LAB/wrong.deb"
+    play deploy --check
+    guest '! command -v kanhe'
+    repeat_play deploy
+    echo 'PASS bad digest, dry run, fresh install and repeat without activating a service'
+else
+    scp -q -F "$LAB/ssh_config" "$LAB/kanhe_0.0.6_amd64.deb" vm1:/run/kanhe.deb
+    guest 'dpkg --install /run/kanhe.deb >/dev/null'
+fi
 guest '! systemctl is-active --quiet kanhe.service && ! systemctl is-enabled --quiet kanhe.service'
-echo 'PASS bad digest, dry run, fresh install and repeat without activating a service'
 
 # Test material is created on the guest. Only the public ledger ID comes back.
 ledger=$(guest 'bash -se' <<'SH'
@@ -77,6 +84,62 @@ SH
 )
 id=$(jq -er '.ledger_id | select(test("^[0-9a-f]{64}$"))' <<< "$ledger")
 printf '    kanhe_ledger_id: "%s"\n' "$id" >> "$LAB/single.yml"
+
+if [[ $drill == upgrade ]]; then
+    # Keep one genuine signed backup that no longer covers the latest entry.
+    guest 'bash -se' <<'SH'
+umask 077
+cd /etc/kanhe
+export KANHE_LEDGER=/var/lib/kanhe/ledger
+kanhe record issue --as /root/root.key --type example.form/1 --field sequence=1 >/dev/null
+kanhe checkpoint create --log-key log.key >/dev/null
+kanhe backup create --log-key log.key --out /var/backups/latest.khb >/dev/null
+chmod 0400 /var/backups/latest.khb
+chown -R kanhe:kanhe "$KANHE_LEDGER"
+cat > serve.env <<'ENV'
+# Operator configuration to preserve across an upgrade
+KANHE_LEDGER=/var/lib/kanhe/ledger
+KANHE_SERVE_ARGS=--listen 127.0.0.1:8080 --log-key /etc/kanhe/log.key --checkpoint-interval 0
+ENV
+systemctl start kanhe
+apt-get -o Acquire::Retries=3 update -qq
+SH
+    play monitor -e kanhe_monitor_backup=/var/backups/current.khb
+    guest 'cd /var/lib/kanhe-monitor/metrics &&
+           grep -qx "kanhe_collect_success 1" kanhe.prom &&
+           ! grep -q "kanhe_validation_pending_entries" kanhe.prom &&
+           grep -qx "kanhe_backup_verify_success 1" kanhe-backup.prom'
+    before=$(guest 'systemctl show -p InvocationID --value kanhe')
+    config=$(guest 'sha256sum /etc/kanhe/serve.env')
+    refuse_play deploy -e kanhe_mode=upgrade
+    grep -q 'backup does not cover the live head' "$LAB/refused"
+    guest 'mv /var/backups/latest.khb /var/backups/current.khb'
+    play deploy -e kanhe_mode=upgrade --check
+    guest 'test "$(dpkg-query -W kanhe | cut -f2)" = 0.0.6'
+    [[ $before == "$(guest 'systemctl show -p InvocationID --value kanhe')" ]]
+    echo 'PASS a signed backup behind the ledger blocked an upgrade despite a healthy backup check'
+
+    play deploy -e kanhe_mode=upgrade
+    after=$(guest 'systemctl show -p InvocationID --value kanhe')
+    [[ -n $after && $after != "$before" ]]
+    play deploy -e kanhe_mode=upgrade
+    grep -Eq 'vm1 +: .*changed=0 +unreachable=0 +failed=0' "$LAB/last-run"
+    [[ $after == "$(guest 'systemctl show -p InvocationID --value kanhe')" ]]
+    [[ $config == "$(guest 'sha256sum /etc/kanhe/serve.env')" ]]
+    guest 'bash -se' <<'SH'
+test "$(dpkg-query -W kanhe | cut -f2)" = 0.0.7
+systemctl is-active --quiet kanhe-monitor-node.timer
+systemctl is-active --quiet kanhe-monitor-backup.timer
+systemctl start kanhe-monitor-node.service kanhe-monitor-backup.service
+cd /var/lib/kanhe-monitor/metrics
+grep -qx "kanhe_collect_success 1" kanhe.prom
+grep -qx "kanhe_validation_pending_entries 0" kanhe.prom
+grep -qx "kanhe_backup_verify_success 1" kanhe-backup.prom
+SH
+    echo 'PASS standalone upgrade preserved the custom configuration, both jobs and the new invocation on rerun'
+    exit 0
+fi
+
 start=(-e kanhe_mode=start -e '{"kanhe_configure":true}')
 play deploy "${start[@]}" --check
 guest '! systemctl is-active --quiet kanhe'
