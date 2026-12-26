@@ -68,21 +68,9 @@ void number(const Json& value, std::uint64_t low = 0, std::uint64_t high = max_i
 
 void date(const Json& value) {
     const auto& s = string(value);
-    if (s.empty()) {
-        return;
+    if (!s.empty()) {
+        static_cast<void>(project_day(s));
     }
-    auto digits = [&](std::size_t at, std::size_t count) {
-        int n = 0;
-        for (const char c : std::string_view(s).substr(at, count)) {
-            require(c >= '0' && c <= '9', "use YYYY-MM-DD for a date");
-            n = n * 10 + (c - '0');
-        }
-        return n;
-    };
-    require(s.size() == 10 && s[4] == '-' && s[7] == '-', "use YYYY-MM-DD for a date");
-    const int year = digits(0, 4);
-    const auto day = std::chrono::year{year} / digits(5, 2) / digits(8, 2);
-    require(year > 0 && day.ok(), "the calendar date does not exist");
 }
 
 const std::string& id(const Json& value, bool optional = false) {
@@ -290,6 +278,22 @@ void activity(const Json& entry, Ids& ids, const Tasks& tasks, bool personal) {
 }
 
 } // namespace
+
+std::chrono::sys_days project_day(std::string_view value) {
+    const auto digits = [&](std::size_t at, std::size_t count) {
+        int n = 0;
+        for (const char c : value.substr(at, count)) {
+            require(c >= '0' && c <= '9', "use YYYY-MM-DD for a date");
+            n = n * 10 + (c - '0');
+        }
+        return n;
+    };
+    require(value.size() == 10 && value[4] == '-' && value[7] == '-', "use YYYY-MM-DD for a date");
+    const int year = digits(0, 4);
+    const auto day = std::chrono::year{year} / digits(5, 2) / digits(8, 2);
+    require(year > 0 && day.ok(), "the calendar date does not exist");
+    return std::chrono::sys_days{day};
+}
 
 void validate_state(const Json& state) {
     fields(state, {"version", "projects", "notifications"});

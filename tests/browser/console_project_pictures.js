@@ -11,17 +11,40 @@ const { api } = require("./console_team");
 const labels = {
   en: ["July open day", "Confirm venue", "Check guest list", "Send invitations", "Prepare signs",
        "Please review the list and confirm you can take over.", "I can take over on Thursday.",
-       "Check the headcount before sending invitations."],
+       "Check the headcount before sending invitations.", "Volunteers", "Review the rota"],
   "zh-Hans-CN": ["7 月开放日", "确认场地", "复核名单", "发出邀请", "准备指示牌",
-      "请复核名单，并确认能否接手。", "可以，我周四接手。", "发出邀请前，请再核对一次人数。"],
+      "请复核名单，并确认能否接手。", "可以，我周四接手。", "发出邀请前，请再核对一次人数。", "志愿者", "核对值班表"],
   "zh-Hant-HK": ["七月開放日", "確認場地", "覆核名單", "發出邀請", "準備指示牌",
-      "請覆核名單，並確認能否接手。", "可以，我星期四接手。", "發出邀請前，請再核對一次人數。"],
+      "請覆核名單，並確認能否接手。", "可以，我星期四接手。", "發出邀請前，請再核對一次人數。", "義工", "核對當值表"],
 };
 
+async function capture(page, area, file) {
+  await page.evaluate(() => document.fonts.ready);
+  await area.scrollIntoViewIfNeeded();
+  const fits = await area.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    const body = node.closest("main").getBoundingClientRect();
+    return box.top >= body.top && box.bottom <= body.bottom && box.left >= body.left && box.right <= body.right;
+  });
+  assert.ok(fits, "The illustration must fit the console without clipping");
+  await area.screenshot({ path: file });
+}
+
 module.exports = async (owner, clara, kim, people, directory) => {
-  await owner.setViewportSize({ width: 1376, height: 996 });
-  await kim.setViewportSize({ width: 1240, height: 1060 });
-  for (const [language, [title, first, second, last, signs, note, response, offer]] of Object.entries(labels)) {
+  for (const page of [owner, kim]) {
+    await page.bringToFront();
+    await page.setViewportSize({ width: 1320, height: 1550 });
+    if (await page.locator("#expand").getAttribute("aria-pressed") !== "true") await page.locator("#expand").click();
+  }
+  for (const [language, words] of Object.entries(labels)) {
+    const [title, first, second, last, signs, note, response, offer, group, rota] = words;
+    // Use just this language's two projects for the weekly overview.
+    for (const old of (await api(owner, "projects")).data.projects) {
+      if (!old.archived) assert.equal((await api(owner, "projects", {
+        action: "archive_project", project: old.id, revision: old.revision,
+      })).status, 200);
+    }
+    const picture = (name) => path.join(directory, language, name + ".png");
     let revision, project;
     const change = async (page, action, fields) => {
       const input = project ? { project, revision, action, ...fields } : { action, ...fields };
@@ -55,8 +78,24 @@ module.exports = async (owner, clara, kim, people, directory) => {
       }
       if (page === owner) await page.locator("#project-view-board").click();
       else await page.locator("#project-accept").waitFor();
-      await page.evaluate(() => document.fonts.ready);
-      await page.locator("#projects").screenshot({ path: path.join(directory, language, name + ".png") });
+      await capture(page, page.locator("#projects"), picture(name));
+      if (page === owner) {
+        for (const view of ["calendar", "timeline"]) {
+          await page.locator("#project-view-" + view).click();
+          await capture(page, page.locator(".project-views"), picture(view));
+        }
+      }
     }
+    await owner.bringToFront();
+    project = "";
+    await change(owner, "create_project", { title: group });
+    await change(owner, "create_task", { title: rota, owner: people.Clara, due: "2027-07-09", estimate: 60 });
+    await owner.goto(new URL("#/projects", owner.url()).href);
+    await owner.locator("#project-schedule").click();
+    await owner.locator("#project-schedule-start").fill("2027-07-08");
+    await owner.locator("#project-schedule-capacity").fill("60");
+    await owner.locator("#project-schedule-apply").click();
+    await owner.locator('[data-date="2027-07-09"][data-over="4"]').waitFor();
+    await capture(owner, owner.locator("#project-schedule-panel"), picture("schedule"));
   }
 };

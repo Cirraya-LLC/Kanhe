@@ -5,6 +5,8 @@
 // the page's revision and permission checks, without a person's session.
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <print>
@@ -109,6 +111,22 @@ Data selection(const Args& args, const Data& view) {
     if (verb == "people" || verb == "notifications") {
         return view.at(verb);
     }
+    if (verb == "schedule") {
+        const auto capacity =
+            client::parse_number(args.get("capacity").value_or("480"), "--capacity");
+        if (capacity < 1 || capacity > 1440) {
+            throw UsageError{"--capacity must be 1 to 1440 minutes"};
+        }
+        try {
+            return console::project_schedule(view, args.need("start"),
+                                             static_cast<unsigned>(capacity));
+        } catch (const console::ProjectError& e) {
+            if (e.status == 400) {
+                throw UsageError{e.what()};
+            }
+            throw;
+        }
+    }
     if (group == "project" && verb == "list") {
         return project_list(view.at("projects"));
     }
@@ -138,6 +156,47 @@ Data selection(const Args& args, const Data& view) {
         return rows;
     }
     return comments;
+}
+
+void print_schedule(const Data& schedule) {
+    const auto& days = schedule.at("days");
+    const auto capacity = schedule.at("capacity").get<std::uint64_t>();
+    std::println("{} to {}  capacity {} min per person per day",
+                 days.front().get_ref<const std::string&>(),
+                 days.back().get_ref<const std::string&>(), capacity);
+    if (schedule.at("people").empty()) {
+        std::println("none");
+        return;
+    }
+    for (const auto& day : days) {
+        std::print(" {:>7}", std::string_view(day.get_ref<const std::string&>()).substr(5));
+    }
+    std::println("  Person / project / task");
+    auto totals = [](const Data& row) {
+        for (const auto& minutes : row.at("minutes")) {
+            std::print(" {:>7}", minutes.get<std::uint64_t>());
+        }
+    };
+    for (const auto& person : schedule.at("people")) {
+        const auto& id = text(person, "id");
+        totals(person);
+        std::println("  {}{}", id.empty() ? "unassigned" : id,
+                     person.at("former") == true ? " (former)" : "");
+        for (const auto& task : person.at("tasks")) {
+            totals(task);
+            std::println("    {} / {} ({})", task.at("name").dump(), task.at("title").dump(),
+                         text(task, "reason"));
+        }
+        if (!id.empty()) {
+            for (std::size_t i = 0; i < days.size(); ++i) {
+                const auto minutes = person.at("minutes").at(i).get<std::uint64_t>();
+                if (minutes > capacity) {
+                    std::println("  {} over capacity by {} min",
+                                 days.at(i).get_ref<const std::string&>(), minutes - capacity);
+                }
+            }
+        }
+    }
 }
 
 void print_task(const Data& task) {
@@ -304,6 +363,8 @@ int cmd_project_view(const Args& args) {
     const auto rows = selection(args, console::project_view(project_directory(args), std::nullopt));
     if (args.json()) {
         print_json(rows);
+    } else if (args.spec().path.back() == "schedule") {
+        print_schedule(rows);
     } else if (!rows.is_array()) {
         print_row(args, rows);
     } else if (rows.empty()) {

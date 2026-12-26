@@ -2,6 +2,7 @@
 // Copyright 2026 Cirraya
 
 #include <algorithm>
+#include <charconv>
 #include <cstddef>
 #include <functional>
 #include <map>
@@ -26,6 +27,26 @@ namespace {
 
 using Json = nlohmann::json;
 constexpr std::size_t queue_limit = 200;
+
+Json schedule_request(const http::Request& request, const Json& view) {
+    const auto start = request.query.find("start");
+    const auto limit = request.query.find("capacity");
+    if (start == request.query.end() ||
+        request.query.size() != (limit == request.query.end() ? 1U : 2U)) {
+        throw ProjectError(400, "invalid_argument",
+                           "provide a start date and optional daily capacity");
+    }
+    unsigned capacity = 480;
+    if (limit != request.query.end()) {
+        const auto& value = limit->second;
+        const auto* end = value.data() + value.size();
+        const auto parsed = std::from_chars(value.data(), end, capacity);
+        if (parsed.ec != std::errc{} || parsed.ptr != end) {
+            throw ProjectError(400, "invalid_argument", "capacity must be a number of minutes");
+        }
+    }
+    return project_schedule(view, start->second, capacity);
+}
 
 const std::string& field(const Json& row, const char* name) {
     return row.at(name).get_ref<const std::string&>();
@@ -126,18 +147,21 @@ http::Response Console::projects_route(const http::Request& request) const {
     const Signed& login = std::get<Signed>(who);
     const ProjectSession session{login.user, login.session.created};
     const bool work = request.path.ends_with("/work");
+    const bool schedule = request.path.ends_with("/schedule");
     try {
         if (request.method == "GET") {
             auto view = project_view(services_.directory, session);
             if (work) {
                 view = project_work(view);
+            } else if (schedule) {
+                view = schedule_request(request, view);
             }
             view["time"] = services_.clock->now();
             return json(200, view);
         }
-        if (work || request.method != "POST") {
+        if (work || schedule || request.method != "POST") {
             auto refused = error(405, "unsupported", "method not allowed");
-            refused.headers.emplace_back("Allow", work ? "GET" : "GET, POST");
+            refused.headers.emplace_back("Allow", work || schedule ? "GET" : "GET, POST");
             return refused;
         }
         if (request.body.size() > 128 * 1024) {

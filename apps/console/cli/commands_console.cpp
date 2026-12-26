@@ -289,6 +289,22 @@ std::vector<CommandSpec> console_commands() {
          {ledger_option},
          cmd_project_view,
          project_help},
+        {{"project", "schedule"},
+         "Show seven days of work per person across active projects",
+         "Projects",
+         "",
+         0,
+         0,
+         {ledger_option,
+          {"start", "YYYY-MM-DD", "First day of the schedule", true},
+          {"capacity", "MINUTES", "Daily minutes per person, 1 to 1440 (default 480)"}},
+         cmd_project_view,
+         "Read open tasks on this console. Remaining estimates are spread over the\n"
+         "calendar days from the later of the task start and --start through the due\n"
+         "date. A single date gets the whole estimate. Extra minutes go to earlier\n"
+         "days. Late tasks, undated tasks and tasks with no estimate left contribute\n"
+         "zero minutes. Unassigned work is shown separately without a capacity limit.\n"
+         "Use --json for full project and task IDs."},
         {{"project", "activity"},
          "Show recent activity in a project",
          "Projects",

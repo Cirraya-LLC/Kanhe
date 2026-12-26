@@ -149,6 +149,13 @@ constexpr unsigned char project_discussion_js[] = {
 #include "project-discussion.js.inc"
 #endif
 };
+constexpr unsigned char project_schedule_js[] = {
+#if KANHE_CONSOLE_EMBED
+#embed "../web/project-schedule.js"
+#else
+#include "project-schedule.js.inc"
+#endif
+};
 constexpr unsigned char catalog_en[] = {
 #if KANHE_CONSOLE_EMBED
 #embed "../web/i18n/en.json"
@@ -202,6 +209,7 @@ constexpr std::array files{
     File{"/console/projects.js", "text/javascript; charset=utf-8", projects_js},
     File{"/console/project-views.js", "text/javascript; charset=utf-8", project_views_js},
     File{"/console/project-discussion.js", "text/javascript; charset=utf-8", project_discussion_js},
+    File{"/console/project-schedule.js", "text/javascript; charset=utf-8", project_schedule_js},
     File{"/console/i18n/en.json", "application/json; charset=utf-8", catalog_en},
     File{"/console/i18n/zh-Hant-HK.json", "application/json; charset=utf-8", catalog_zh_Hant_HK},
     File{"/console/i18n/zh-Hans-CN.json", "application/json; charset=utf-8", catalog_zh_Hans_CN},
@@ -616,7 +624,8 @@ http::Response Console::route(const http::Request& request) const {
         return ready() ? certificates_route(request)
                        : error(503, "unavailable", "this console keeps no users or sessions");
     }
-    if (request.path == "/console/api/projects" || request.path == "/console/api/projects/work") {
+    if (request.path == "/console/api/projects" || request.path == "/console/api/projects/work" ||
+        request.path == "/console/api/projects/schedule") {
         return projects_route(request);
     }
     if (request.path == "/console/api/kinds") {

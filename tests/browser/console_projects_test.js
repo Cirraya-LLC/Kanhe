@@ -255,6 +255,47 @@ async function concurrentDependencies(owner, kim, project, task, original) {
   await owner.locator("#project-view-list").waitFor();
 }
 
+async function capacityPlan(owner, viewer, people, invitations) {
+  // The same person has work in two different projects on the same day.
+  const next = await api(owner, "projects", { action: "create_project", title: "Welcome pack" });
+  assert.equal(next.status, 200);
+  const extra = await api(owner, "projects", { action: "create_task", project: next.data.project,
+    revision: next.data.revision, title: "Review map", owner: people.Kim, estimate: 30, due: "2027-07-16" });
+  assert.equal(extra.status, 200);
+  const path = "projects/schedule?start=2027-07-13";
+  for (const invalid of ["projects/schedule", path + "&capacity=1.5", path + "&capacity=0",
+                         path + "&capacity=1441", path + "&unrelated=value"]) {
+    assert.equal((await api(viewer, invalid)).status, 400, invalid);
+  }
+  assert.equal((await api(owner, path, { action: "create_project", title: "No" })).status, 405);
+  const report = await api(viewer, path + "&capacity=60");
+  assert.equal(report.status, 200);
+  assert.equal(report.data.people.find((p) => p.id === people.Kim).minutes[3], 75);
+  const command = JSON.parse(cli("project", "schedule", "--start", "2027-07-13", "--capacity", "60", "--json"));
+  assert.deepEqual(command.people, report.data.people);
+  await open(owner);
+  await owner.locator("#project-schedule").click();
+  await owner.locator("#project-schedule-start").fill("2027-07-13");
+  await owner.locator("#project-schedule-capacity").fill("60");
+  await owner.locator("#project-schedule-apply").click();
+  const grid = owner.locator("#project-schedule-results");
+  const day = grid.locator('[data-person="' + people.Kim + '"] [data-date="2027-07-16"]');
+  await grid.locator('[data-minutes="75"][data-over="15"]').first().waitFor();
+  assert.equal(await day.getAttribute("data-over"), "15");
+  await narrow(owner, 320);
+  await owner.setViewportSize({ width: 1280, height: 840 });
+  assert.equal(await grid.locator('[data-task="' + invitations + '"]').count(), 1);
+  await grid.locator('[data-task="' + extra.data.task + '"] a').first().click();
+  await heading(owner, "Review map");
+  await editor(owner, "edit_task");
+  await control(owner, "owner").selectOption(people.Clara);
+  await submit(owner);
+  await open(owner);
+  await grid.locator('[data-person="' + people.Clara + '"] [data-minutes="30"]').first().waitFor();
+  assert.equal(await day.getAttribute("data-minutes"), "45");
+  assert.equal(await day.getAttribute("data-over"), null);
+}
+
 async function exercise(owner) {
   await owner.locator('#nav [data-route="people"]').click();
   const clara = await join(owner, "Clara");
@@ -290,6 +331,7 @@ async function exercise(owner) {
     await owner.setViewportSize({ width: 1280, height: 840 });
   }
   assert.equal(JSON.parse(cli("project", "show", project, "--json")).tasks.length, 5);
+  await capacityPlan(owner, viewer, people, last);
   if (process.env.KANHE_CONSOLE_CAPTURES) {
     await require("./console_project_pictures")(owner, clara, kim, people, process.env.KANHE_CONSOLE_CAPTURES);
   }

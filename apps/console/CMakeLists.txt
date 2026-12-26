@@ -9,7 +9,7 @@ add_library(kanhe_console src/console.cpp src/passkeys.cpp src/sessions.cpp src/
     src/access.cpp src/exchange.cpp src/instances.cpp src/parties.cpp src/things.cpp src/search.cpp src/rules.cpp src/witnessing.cpp src/relaying.cpp
     src/people.cpp src/permissions.cpp src/activity.cpp src/qr.cpp src/certificates.cpp src/certifying.cpp src/claiming.cpp src/automation.cpp
     src/backups.cpp src/storage.cpp src/provenance.cpp src/approvals.cpp src/long_term.cpp src/ranges.cpp
-    src/archives.cpp src/projects.cpp src/project_validation.cpp src/project_routes.cpp)
+    src/archives.cpp src/projects.cpp src/project_validation.cpp src/project_routes.cpp src/project_schedule.cpp)
 add_library(kanhe::console ALIAS kanhe_console)
 target_include_directories(kanhe_console PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_link_libraries(kanhe_console
@@ -22,7 +22,7 @@ kanhe_target_defaults(kanhe_console)
 # The page's files are compiled in with #embed where the compiler has it
 # (bo/ probes for it), and otherwise from byte lists CMake writes.
 set(web_files web/index.html web/console.css web/console.js web/work.js web/cases.js web/case-evidence.js
-    web/projects.js web/project-views.js web/project-discussion.js
+    web/projects.js web/project-views.js web/project-discussion.js web/project-schedule.js
     web/console.webmanifest web/kanhe.svg
     web/i18n/en.json web/i18n/zh-Hant-HK.json web/i18n/zh-Hans-CN.json)
 if(KANHE_HAVE_EMBED)

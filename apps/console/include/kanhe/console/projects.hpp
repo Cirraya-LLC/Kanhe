@@ -7,6 +7,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -35,6 +36,12 @@ struct ProjectError : std::runtime_error {
 /// The directory is state_directory(ledger). No ledger operation is performed.
 [[nodiscard]] nlohmann::json project_view(const std::filesystem::path& directory,
                                           const std::optional<ProjectSession>& session);
+
+/// Project the remaining work in a project_view over seven calendar days
+/// starting at YYYY-MM-DD. Show all minutes, including any above the daily
+/// capacity per person. A projection never reschedules or reassigns a task.
+[[nodiscard]] nlohmann::json project_schedule(const nlohmann::json& view, std::string_view start,
+                                              unsigned capacity);
 
 /// Apply one edit with the same directory lock as changes to console users.
 /// A project revision protects work being edited concurrently. A handover is

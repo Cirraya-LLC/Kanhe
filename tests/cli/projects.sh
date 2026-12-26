@@ -52,6 +52,9 @@ initial = run("status", program=kanhe)
 
 assert "--revision N" in run("task", "offer", "--help", raw=True)
 assert "--server" not in run("task", "edit", "--help", raw=True)
+schedule_help = run("project", "schedule", "--help", raw=True)
+assert "--start YYYY-MM-DD" in schedule_help and "--capacity MINUTES" in schedule_help
+assert "--server" not in schedule_help
 backup_help = run("backup", "create", "--help", program=kanhe, raw=True)
 assert "plain text even with --no-vault" in backup_help and "kanhe-console backup now" in backup_help
 options = run("help", "backup", "create", program=kanhe)[0]["options"]
@@ -59,6 +62,7 @@ assert "plain text" in next(o["help"] for o in options if o["name"] == "--consol
 for shell in ("bash", "zsh"):
     script = run("completion", shell, raw=True)
     assert "task cancel-offer" in script and "--mention" in script and "--revision" in script
+    assert "project schedule" in script and "--capacity" in script
 
 assert run("project", "list") == []
 people = {p["name"]: p["id"] for p in run("project", "people")}
@@ -179,5 +183,41 @@ run("task", "list", project, "--owner", "21:Al", status=1)
 change("task", "edit", first, "--owner", people["Alex"], status=1)
 change("task", "edit", first, "--owner", "Alex")
 assert run("task", "show", project, first)["owner"] == "23:Alex"
-print("Shared projects, task handovers, discussions and sealed restore passed.")
+
+# The window starts on leap day. One task has 55 minutes left and only a
+# deadline. The other project shares 7 minutes across two remaining days.
+change("task", "edit", second, "--owner", "Alex", "--estimate", "70", "--due", "2028-02-29")
+change("task", "log", second, "--minutes", "15")
+other = run("project", "create", "--title", "Meetings")["project"]
+prep = run("task", "create", other, "--revision", "1", "--title", "Plan",
+           "--owner", "Alex", "--start", "2028-02-28", "--due", "2028-03-01", "--estimate", "7")
+run("task", "create", other, "--revision", "2", "--title", "Set up",
+    "--due", "2028-03-01", "--estimate", "120")
+schedule = ("project", "schedule", "--start", "2028-02-29")
+week = run(*schedule)
+assert week["me"] == "@cli" and week["role"] == "cli"
+assert week["capacity"] == 480 and week["days"] == [
+    "2028-02-29", "2028-03-01", "2028-03-02", "2028-03-03", "2028-03-04", "2028-03-05", "2028-03-06"]
+rows = {person["id"]: person for person in week["people"]}
+assert rows["23:Alex"]["minutes"] == [59, 3, 0, 0, 0, 0, 0]
+assert rows[""]["minutes"] == [0, 120, 0, 0, 0, 0, 0]
+assert {(t["project"], t["id"]) for t in rows["23:Alex"]["tasks"]} == {
+    (project, second), (other, prep["task"])}
+report = run(*schedule, "--capacity", "55", raw=True)
+assert "2028-02-29 over capacity by 4 min" in report
+assert "unassigned" in report and report.count("over capacity") == 1
+assert run(*schedule, "--capacity", "1440")["capacity"] == 1440
+run("project", "schedule", status=1)
+run("project", "schedule", "--start", "2027-02-29", status=1)
+run("project", "schedule", "--start", "9999-12-31", status=1)
+for invalid in ("0", "-1", "1.5", "1441", "4294967297"):
+    run(*schedule, "--capacity", invalid, status=1)
+run("project", "archive", other, "--revision", "3")
+assert [t["id"] for row in run(*schedule)["people"] for t in row["tasks"]] == [second]
+next(u for u in data["users"] if u["name"] == "Alex")["created"] = 24
+users.write_text(json.dumps(data))
+rows = {person["id"]: person for person in run(*schedule)["people"]}
+assert rows["23:Alex"]["former"] and rows["23:Alex"]["minutes"][0] == 55
+assert not rows["24:Alex"]["tasks"]
+print("Shared projects, schedules, task handovers, discussions and sealed restore passed.")
 PY

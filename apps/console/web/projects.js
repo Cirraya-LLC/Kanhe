@@ -4,6 +4,7 @@
 // Shared planning is editable. Links open the existing screens where the
 // console checks authority and the user can review a separate signed action.
 import { activity, discussion, notifications, transfer } from "./project-discussion.js";
+import { teamSchedule } from "./project-schedule.js";
 import { finished, moveRestriction, priorities, progress, states, taskFlags, taskViews } from "./project-views.js";
 
 const key = /^[0-9a-f]{64}$/;
@@ -132,17 +133,26 @@ function index(ctx) {
     const list = el("ul", { class: "project-index" });
     const none = el("p", { class: "hint", role: "status" });
     const group = el("div", { class: "project-switch", role: "group", "aria-label": p("collection") });
-    const tabs = ["active", "archived"].map((key) => {
+    const plan = el("div");
+    const tabs = ["active", "schedule", "archived"].map((key) => {
         const tab = button(p(key), () => {
-            filters.archived = key === "archived";
+            filters.collection = key;
             render();
-        }, { id: `project-${key}` });
+        }, { id: `project-${key}`, "data-collection": key });
         group.append(tab);
         return tab;
     });
     function render() {
-        const archived = !!filters.archived;
-        tabs.forEach((tab, i) => tab.setAttribute("aria-pressed", String(i === Number(archived))));
+        const selected = filters.collection ?? "active";
+        const archived = selected === "archived";
+        tabs.forEach((tab) => tab.setAttribute("aria-pressed", String(tab.dataset.collection === selected)));
+        query.hidden = selected === "schedule";
+        if (query.hidden) {
+            list.hidden = none.hidden = true;
+            plan.replaceChildren(teamSchedule(ctx));
+            return;
+        }
+        plan.replaceChildren();
         filters.query = query.value;
         const word = query.value.trim().toLocaleLowerCase();
         const rows = data.projects.filter((row) => row.archived === archived &&
@@ -164,7 +174,7 @@ function index(ctx) {
         el("p", { class: "hint", text: p("shared") }),
         data.write ? notifications(ctx) : null,
         el("section", { class: "project-box", "aria-label": t("nav.projects") },
-            el("div", { class: "project-tools" }, group, query), list, none),
+            el("div", { class: "project-tools" }, group, query), list, none, plan),
     ];
 }
 
@@ -504,7 +514,7 @@ function edit(ctx, action, options = {}) {
             reloadOnClose = false;
             dialog.close();
             if (action === "create_project" || action === "create_task") {
-                if (action === "create_project") ctx.filters.archived = false;
+                if (action === "create_project") ctx.filters.collection = "active";
                 location.hash = href(result.project, result.task);
             } else {
                 await load(result.comment);

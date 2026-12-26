@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -34,6 +35,9 @@ inline constexpr std::uint64_t max_integer = (std::uint64_t{1} << 53) - 1;
 [[noreturn]] inline void missing(const char* message) {
     throw ProjectError(404, "not_found", message);
 }
+
+/// A required Gregorian date, independent of the machine's time zone.
+[[nodiscard]] std::chrono::sys_days project_day(std::string_view value);
 
 /// Check only the supplied fields before copying anything out of an input.
 /// The check on the resulting state also sees untouched dates, dependencies,

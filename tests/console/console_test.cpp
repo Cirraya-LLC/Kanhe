@@ -45,6 +45,7 @@
 #include <kanhe/console/keystore.hpp>
 #include <kanhe/console/kinds.hpp>
 #include <kanhe/console/people.hpp>
+#include <kanhe/console/projects.hpp>
 #include <kanhe/console/sessions.hpp>
 #include <kanhe/console/settings.hpp>
 #include <kanhe/console/setup.hpp>
@@ -4221,6 +4222,159 @@ TEST_CASE("discussion respects thread boundaries and private read markers", "[co
     for (const auto& event : console::read_activity(team.w.state, 30)) {
         CHECK(event.detail.dump().find("sentence") == std::string::npos);
     }
+}
+
+TEST_CASE("schedules require a complete seven-day window and a daily capacity",
+          "[console][projects]") {
+    ProjectTeam team;
+    const auto view = team.view(team.viewer);
+    const auto invalid = [&](std::string_view start, unsigned capacity) {
+        INFO(start);
+        INFO(capacity);
+        try {
+            static_cast<void>(console::project_schedule(view, start, capacity));
+            FAIL("accepted an invalid schedule");
+        } catch (const console::ProjectError& e) {
+            CHECK(e.status == 400);
+            CHECK(e.code == "invalid_argument");
+        }
+    };
+    for (const auto* date : {"", "0000-01-01", "2026-02-29", "2100-02-29", "2028-02-3",
+                             "2028/02/03", "2028-02-29Z", "9999-12-26"}) {
+        invalid(date, 480);
+    }
+    invalid("2028-02-29", 0);
+    invalid("2028-02-29", 1441);
+    CHECK(console::project_schedule(view, "0001-01-01", 1)["days"][0] == "0001-01-01");
+    const auto last = console::project_schedule(view, "9999-12-25", 1440);
+    CHECK(last["days"][6] == "9999-12-31");
+    CHECK(last["me"] == view["me"]);
+    CHECK(last["role"] == "viewer");
+    CHECK(last["capacity"] == 1440);
+    REQUIRE(last["people"].size() == 3);
+    for (const auto& person : last["people"]) {
+        CHECK(person["tasks"].empty());
+        CHECK(person["minutes"] == nlohmann::json::array({0, 0, 0, 0, 0, 0, 0}));
+    }
+}
+
+TEST_CASE("a schedule spreads remaining work across projects, even past the last visible day",
+          "[console][projects]") {
+    using Json = nlohmann::json;
+    ProjectTeam team;
+    team.create();
+    const auto first = team.project;
+    const auto& user = team.manager;
+    const auto task = team.post(user, {{"action", "create_task"},
+                                       {"title", "Prepare"},
+                                       {"owner", team.ali},
+                                       {"status", "doing"},
+                                       {"estimate", 105},
+                                       {"start", "2028-02-20"},
+                                       {"due", "2028-03-01"}})
+                          .at("task");
+    team.post(user, {{"action", "log_time"}, {"task", task}, {"minutes", 4}});
+    team.post(team.author, {{"action", "offer"}, {"task", task}, {"to", team.jo}});
+    for (const auto* closed : {"done", "cancelled"}) {
+        team.post(user, {{"action", "create_task"},
+                         {"title", "Closed"},
+                         {"status", closed},
+                         {"owner", team.ali},
+                         {"due", "2028-02-29"},
+                         {"estimate", 11}});
+    }
+    team.post(user, {{"action", "create_project"}, {"title", "Second"}});
+    const auto second = team.project;
+    team.post(user, {{"action", "create_task"},
+                     {"title", "Deliver"},
+                     {"owner", team.ali},
+                     {"due", "2028-02-29"},
+                     {"estimate", 500}});
+    team.post(user, {{"action", "create_task"},
+                     {"title", "Start"},
+                     {"owner", team.ali},
+                     {"start", "2028-03-01"},
+                     {"estimate", 27}});
+    team.post(user, {{"action", "create_task"},
+                     {"title", "Review"},
+                     {"status", "blocked"},
+                     {"owner", team.ali},
+                     {"start", "2028-03-04"},
+                     {"due", "2028-03-08"},
+                     {"estimate", 16}});
+    team.post(user, {{"action", "create_task"}, {"title", "Later"}, {"start", "2028-03-06"}});
+    team.create();
+    team.post(user, {{"action", "create_task"}, {"title", "Old"}, {"owner", team.ali}});
+    team.post(user, {{"action", "archive_project"}});
+    const auto view = team.view(team.author);
+    const auto report = console::project_schedule(view, "2028-02-28", 480);
+    CHECK(report["days"] == Json::array({"2028-02-28", "2028-02-29", "2028-03-01", "2028-03-02",
+                                         "2028-03-03", "2028-03-04", "2028-03-05"}));
+    REQUIRE(report["people"].size() == 3);
+    const auto& ali = report["people"][0];
+    CHECK(ali["id"] == team.ali);
+    CHECK(ali["minutes"] == Json::array({34, 534, 60, 0, 0, 4, 3}));
+    const auto& tasks = ali["tasks"];
+    REQUIRE(tasks.size() == 4);
+    CHECK(tasks[0]["project"] == first);
+    CHECK(tasks[0]["id"] == task);
+    CHECK(tasks[0]["reason"] == "planned");
+    CHECK(tasks[0]["minutes"] == Json::array({34, 34, 33, 0, 0, 0, 0}));
+    CHECK(tasks[3]["project"] == second);
+    CHECK(tasks[3]["name"] == "Second");
+    CHECK(tasks[3]["title"] == "Review");
+    CHECK(tasks[3]["minutes"] == Json::array({0, 0, 0, 0, 0, 4, 3}));
+    CHECK(report["people"][1]["id"] == team.jo);
+    CHECK(report["people"][1]["tasks"].empty());
+    CHECK(view == team.view(team.author));
+}
+
+TEST_CASE("a schedule separates unassigned work, old accounts and tasks without usable estimates",
+          "[console][projects]") {
+    using Json = nlohmann::json;
+    ProjectTeam team;
+    team.create();
+    const auto& user = team.manager;
+    team.post(user, {{"action", "create_task"},
+                     {"title", "Past"},
+                     {"owner", team.jo},
+                     {"due", "2028-02-27"},
+                     {"estimate", 100}});
+    team.post(user, {{"action", "create_task"}, {"title", "No date"}, {"estimate", 50}});
+    const auto spent = team.post(user, {{"action", "create_task"},
+                                        {"title", "Revisit"},
+                                        {"due", "2028-03-01"},
+                                        {"estimate", 10}})
+                           .at("task");
+    team.post(user, {{"action", "log_time"}, {"task", spent}, {"minutes", 11}});
+    team.post(user, {{"action", "create_task"},
+                     {"title", "Long"},
+                     {"start", "0001-01-01"},
+                     {"due", "9999-12-31"},
+                     {"estimate", 2}});
+    auto users = console::load_people(team.w.state);
+    team.w.clock.advance(1);
+    users.find("Jo")->created = team.w.clock.now();
+    console::save_people(team.w.state, users);
+    const auto report = console::project_schedule(team.view(user), "2028-02-28", 480);
+    const auto& rows = report["people"];
+    REQUIRE(rows.size() == 5);
+    CHECK(rows[1]["name"] == "Jo");
+    CHECK(rows[1]["id"] != team.jo);
+    CHECK(rows[1]["former"] == false);
+    CHECK(rows[1]["tasks"].empty());
+    CHECK(rows[3]["id"] == team.jo);
+    CHECK(rows[3]["name"] == "Jo");
+    CHECK(rows[3]["former"] == true);
+    CHECK(rows[3]["tasks"][0]["reason"] == "late");
+    CHECK(rows[3]["minutes"] == Json::array({0, 0, 0, 0, 0, 0, 0}));
+    CHECK(rows[4]["id"] == "");
+    CHECK(rows[4]["name"] == "");
+    CHECK(rows[4]["former"] == false);
+    REQUIRE(rows[4]["tasks"].size() == 3);
+    CHECK(rows[4]["tasks"][0]["reason"] == "undated");
+    CHECK(rows[4]["tasks"][1]["reason"] == "unestimated");
+    CHECK(rows[4]["minutes"] == Json::array({1, 1, 0, 0, 0, 0, 0}));
 }
 
 TEST_CASE("a damaged project file cannot silently become an empty workspace",
