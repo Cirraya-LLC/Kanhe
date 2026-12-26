@@ -1,0 +1,18 @@
+{
+  "sheet": 1,
+  "kind": "document",
+  "type": "example.buyer.order/1",
+  "name": "Purchase order",
+  "description": "Record the agreed quantity, unit price in minor units and account alias.",
+  "fields": [
+    {"name": "reference", "private": false, "required": true},
+    {"name": "case_ref", "private": false, "required": true},
+    {"name": "supplier", "required": true},
+    {"name": "beneficiary", "required": true},
+    {"name": "item", "required": true},
+    {"name": "quantity", "type": "number", "required": true},
+    {"name": "unit_price", "type": "number", "required": true},
+    {"name": "currency", "required": true}
+  ],
+  "files": "none"
+}

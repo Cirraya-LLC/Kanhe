@@ -378,6 +378,9 @@ set_tests_properties(console_end_to_end certificates_end_to_end search_end_to_en
 if(TARGET kanhe_bo)
     add_test(NAME bo_end_to_end
         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/cli/bo.sh $<TARGET_FILE:kanhe>)
+    add_test(NAME procurement_console_rules
+        COMMAND $<TARGET_FILE:bo> test ${PROJECT_SOURCE_DIR}/examples/procure-to-pay/console.bo)
+    set_tests_properties(procurement_console_rules PROPERTIES LABELS bo)
     # The examples library (examples/), so every example keeps working; their
     # contracts are written in Bo. A camera lent between two people.
     add_test(NAME demo_lending

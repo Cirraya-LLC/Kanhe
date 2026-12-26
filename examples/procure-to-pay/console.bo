@@ -1,0 +1,236 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+#
+# One line, received in two batches. Use a case reference at creation.
+# The buyer checks the documents off ledger. Only their ids and the
+# terms shown to the signers belong here. Keep account details private.
+bo 1
+contract PurchaseCase
+parties we
+
+thing Payable
+  order_record text
+  invoice_record text
+  pieces number
+  unit_cost CNY
+  clerk person
+  checker person
+  operator person
+  directors list person at most 3
+  first_record text = ""
+  balance_record text = ""
+  verification_record text = ""
+  instruction_record text = ""
+  delivered number = 0
+  received_value CNY = CNY 0
+  # Before the first count the outstanding quantity has not been measured.
+  remaining number = -1
+  next_action text = "receive_first"
+  next_role text = "clerk"
+  receipt_id text = ""
+
+# An approval requirement normally keeps a proposal before running the
+# body. Guard it by the entry state so an early proposal is refused too.
+# Defaults are overridable at creation. Check all of them before proceeding.
+can receive_first by we with units number, delivery_record text
+  registered requires 1 approval by clerk in person within 7 days
+  requires not order_record = "" and not invoice_record = ""
+  requires not order_record = invoice_record
+  requires pieces > 1 and unit_cost > 0 and unit_cost * pieces > 0
+  requires not clerk = checker and not clerk = operator and not checker = operator
+  requires count of directors >= 2
+  each candidate in directors
+    requires not candidate = clerk and not candidate = checker and not candidate = operator
+  requires first_record = "" and balance_record = ""
+  requires verification_record = "" and instruction_record = "" and receipt_id = ""
+  requires delivered = 0 and received_value = CNY 0 and remaining = -1
+  requires next_action = "receive_first" and next_role = "clerk"
+  requires units > 0 and units < pieces
+  requires not delivery_record = "" and not delivery_record = order_record
+  requires not delivery_record = invoice_record
+  first_record = delivery_record
+  delivered = units
+  received_value = unit_cost * units
+  remaining = pieces - units
+  next_action = "receive_balance"
+  registered -> awaiting_balance
+
+can receive_balance by we with units number, delivery_record text
+  awaiting_balance requires 1 approval by clerk in person within 7 days
+  requires units = remaining and units > 0
+  requires not delivery_record = "" and not delivery_record = order_record
+  requires not delivery_record = invoice_record and not delivery_record = first_record
+  balance_record = delivery_record
+  delivered = delivered + units
+  received_value = unit_cost * pieces
+  remaining = 0
+  next_action = "confirm_account"
+  next_role = "checker"
+  awaiting_balance -> awaiting_check
+
+can confirm_account by we with check_record text
+  awaiting_check requires 1 approval by checker in person within 7 days
+  requires not check_record = "" and not check_record = order_record and not check_record = invoice_record
+  requires not check_record = first_record and not check_record = balance_record
+  verification_record = check_record
+  next_action = "disburse"
+  next_role = "operator"
+  awaiting_check -> ready_to_release
+
+# The operator proposes one exact instruction. Two other people must
+# approve that same instruction before a single request leaves the rules.
+can disburse by we with match_record text
+  ready_to_release requires 1 approval by operator in person within 7 days
+  ready_to_release requires 2 approvals by directors in person within 7 days
+  requires delivered = pieces and remaining = 0 and received_value = unit_cost * pieces
+  requires not verification_record = ""
+  requires not match_record = "" and not match_record = order_record and not match_record = invoice_record
+  requires not match_record = first_record and not match_record = balance_record and not match_record = verification_record
+  instruction_record = match_record
+  next_action = ""
+  next_role = ""
+  ready_to_release -> processing
+  request settle_invoice with instruction = match_record, invoice_id = invoice_record, verification = verification_record, total = unit_cost * pieces within 1 day
+
+when settle_invoice done
+  if result = ""
+    next_action = "close_exception"
+    next_role = "operator"
+    -> review
+  otherwise
+    receipt_id = result
+    next_action = "reconcile"
+    next_role = "operator"
+    -> ready_to_reconcile
+
+when settle_invoice fails
+  next_action = "close_exception"
+  next_role = "operator"
+  -> review
+
+# A missing receipt is an open exception. Only after an investigation
+# may the operator close it as such. This path never requests payment and
+# cannot assert reconciliation. The signed call links the separate report.
+can close_exception by we with exception_record text
+  review requires 1 approval by operator in person within 7 days
+  requires receipt_id = "" and not exception_record = ""
+  requires not exception_record = order_record and not exception_record = invoice_record
+  requires not exception_record = first_record and not exception_record = balance_record
+  requires not exception_record = verification_record and not exception_record = instruction_record
+  next_action = ""
+  next_role = ""
+  review -> closed_as_exception
+
+# Keep processing non-final while the request is open. With no signed
+# reply there is no receipt to compare and this action must fail.
+can reconcile by we with reference_id text
+  ready_to_reconcile requires 1 approval by operator in person within 7 days
+  requires not receipt_id = "" and reference_id = receipt_id
+  next_action = ""
+  next_role = ""
+  processing, ready_to_reconcile -> reconciled
+
+test "two arrivals, an independent check, two approvals and one receipt"
+  we create with order_record = "po", invoice_record = "inv", pieces = 100, unit_cost = CNY 5_000, clerk = kai, checker = cam, operator = jo, directors = (alice, bob)
+  we disburse with match_record = "report" by jo in person -> refused
+  we receive_first with units = 100, delivery_record = "one" by kai in person -> refused
+  we receive_first with units = 90, delivery_record = "one" by kai in person -> awaiting_balance, delivered = 90, remaining = 10, received_value = CNY 450_000
+  we receive_first with units = 5, delivery_record = "other" by kai in person -> refused
+  we receive_balance with units = 10, delivery_record = "one" by kai in person -> refused
+  we receive_balance with units = 11, delivery_record = "two" by kai in person -> refused
+  we confirm_account with check_record = "checked" by cam in person -> refused
+  we receive_balance with units = 10, delivery_record = "two" by kai in person -> awaiting_check, delivered = 100, remaining = 0, received_value = CNY 500_000
+  we disburse with match_record = "report" by jo in person -> refused
+  we confirm_account with check_record = "checked" by cam in person -> ready_to_release
+  we disburse with match_record = "report" by jo in person -> pending approval
+  we approve by cam in person -> refused
+  we approve by alice in person -> pending approval
+  we approve by alice in person -> refused
+  we approve by bob -> refused
+  we approve by bob in person -> processing
+  we disburse with match_record = "report" by jo in person -> refused
+  we reconcile with reference_id = "" by jo in person -> refused
+  executor settle_invoice done with result = "SIM-1" -> ready_to_reconcile, receipt_id = "SIM-1"
+  we reconcile with reference_id = "other" by jo in person -> refused
+  we reconcile with reference_id = "SIM-1" by jo in person -> reconciled, next_action = ""
+  we reconcile with reference_id = "SIM-1" by jo in person -> refused
+
+test "only the new round counts when a proposal lapses"
+  we create with order_record = "po", invoice_record = "inv", pieces = 2, unit_cost = CNY 1, clerk = kai, checker = cam, operator = jo, directors = (alice, bob) at 2027-01-01
+  we receive_first with units = 1, delivery_record = "one" by kai in person
+  we receive_balance with units = 1, delivery_record = "two" by kai in person
+  we confirm_account with check_record = "checked" by cam in person
+  we disburse with match_record = "report" by jo in person -> pending approval
+  we approve by alice in person -> pending approval
+  we approve by bob in person at 2027-01-09 -> refused "bo:lapsed disburse"
+  we disburse with match_record = "report" by jo in person at 2027-01-09 -> pending approval
+  we approve by bob in person -> pending approval
+  we approve by alice in person -> processing
+
+test "a proposal cannot replace the clerk or independent checker"
+  we create with order_record = "po", invoice_record = "inv", pieces = 2, unit_cost = CNY 1, clerk = kai, checker = cam, operator = jo, directors = (alice, bob, charlie)
+  we receive_first with units = 1, delivery_record = "one" by jo in person -> pending approval
+  we approve by cam in person -> refused
+  we approve by kai in person -> awaiting_balance
+  we receive_balance with units = 1, delivery_record = "two" by kai in person
+  we confirm_account with check_record = "checked" by kai in person -> pending approval
+  we approve by jo in person -> refused
+  we approve by cam in person -> ready_to_release
+  we disburse with match_record = "report" by alice in person -> pending approval
+  we approve by charlie in person -> pending approval
+  we approve by jo in person -> processing
+  executor settle_invoice done -> review, receipt_id = "", next_action = "close_exception", next_role = "operator"
+  we reconcile with reference_id = "SIM-1" by jo in person -> refused
+  we close_exception with exception_record = "report" by jo in person -> refused
+  we close_exception with exception_record = "investigation" by jo in person -> closed_as_exception, receipt_id = ""
+
+test "a lost request must be reviewed after expiry"
+  we create with order_record = "po", invoice_record = "inv", pieces = 2, unit_cost = CNY 1, clerk = kai, checker = cam, operator = jo, directors = (alice, bob) at 2027-01-01
+  we receive_first with units = 1, delivery_record = "one" by kai in person
+  we receive_balance with units = 1, delivery_record = "two" by kai in person
+  we confirm_account with check_record = "checked" by cam in person
+  we disburse with match_record = "report" by jo in person
+  we approve by alice in person
+  we approve by bob in person -> processing
+  keeper settle_invoice expires at 2027-01-03 -> review, next_action = "close_exception", next_role = "operator"
+  we disburse with match_record = "report" by jo in person -> refused
+  we close_exception with exception_record = "investigation" by jo in person -> closed_as_exception
+
+test "a refusal stays open for investigation and cannot be paid again"
+  we create with order_record = "po", invoice_record = "inv", pieces = 2, unit_cost = CNY 1, clerk = kai, checker = cam, operator = jo, directors = (alice, bob)
+  we receive_first with units = 1, delivery_record = "one" by kai in person
+  we receive_balance with units = 1, delivery_record = "two" by kai in person
+  we confirm_account with check_record = "checked" by cam in person
+  we disburse with match_record = "report" by jo in person
+  we approve by alice in person
+  we approve by bob in person -> processing
+  we close_exception with exception_record = "early" by jo in person -> refused
+  executor settle_invoice fails with reason = "rejected" -> review, next_action = "close_exception", next_role = "operator"
+  we disburse with match_record = "report" by jo in person -> refused
+  we reconcile with reference_id = "other" by jo in person -> refused
+  we close_exception with exception_record = "" by jo in person -> refused
+  we close_exception with exception_record = "investigation" by jo in person -> closed_as_exception, next_action = "", next_role = ""
+  we close_exception with exception_record = "other" by jo in person -> refused
+
+test "a preloaded receipt cannot close a new case"
+  we create with order_record = "po", invoice_record = "inv", pieces = 2, unit_cost = CNY 1, clerk = kai, checker = cam, operator = jo, directors = (alice, bob), receipt_id = "forged"
+  we reconcile with reference_id = "forged" by jo in person -> refused
+  we receive_first with units = 1, delivery_record = "one" by kai in person -> refused
+
+test "the checker cannot also receive the goods"
+  we create with order_record = "po", invoice_record = "inv", pieces = 2, unit_cost = CNY 1, clerk = kai, checker = kai, operator = jo, directors = (alice, bob)
+  we receive_first with units = 1, delivery_record = "one" by kai in person -> refused
+
+test "the checker cannot also approve the instruction"
+  we create with order_record = "po", invoice_record = "inv", pieces = 2, unit_cost = CNY 1, clerk = kai, checker = cam, operator = jo, directors = (alice, cam)
+  we receive_first with units = 1, delivery_record = "one" by kai in person -> refused
+
+test "listing one director twice cannot fill the approval quorum"
+  we create with order_record = "po", invoice_record = "inv", pieces = 2, unit_cost = CNY 1, clerk = kai, checker = cam, operator = jo, directors = (alice, alice)
+  we receive_first with units = 1, delivery_record = "one" by kai in person
+  we receive_balance with units = 1, delivery_record = "two" by kai in person
+  we confirm_account with check_record = "checked" by cam in person
+  we disburse with match_record = "report" by jo in person -> pending approval
+  we approve by alice in person -> pending approval
+  we approve by alice in person -> refused
+  we approve by bob in person -> refused

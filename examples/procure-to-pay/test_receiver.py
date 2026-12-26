@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Cirraya
 
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -28,6 +29,35 @@ class ReceiverTest(unittest.TestCase):
         self.assertEqual(sum(created for _, created in outcomes), 1)
         self.assertEqual(len({receipt for receipt, _ in outcomes}), 1)
         self.assertEqual(receiver.lookup(self.db, "AP-1"), (self.request["id"], outcomes[0][0]))
+
+    def test_recovery_requires_the_original_committed_instruction(self):
+        self.assertIsNone(receiver.replay(self.db, self.request))
+        receipt, _ = receiver.perform(self.db, self.request)
+        self.assertEqual(receiver.replay(self.db, dict(self.request, attempt=9)), receipt)
+        self.assertIsNone(receiver.replay(self.db, dict(self.request, id="b" * 64)))
+        changes = [dict(home="other"), dict(contract="other"), dict(instance="other"),
+                   dict(kind="other"), dict(reply="other"), dict(id="bad")]
+        changes += [dict(params=dict(self.params, **{field: "other"})) for field in self.params]
+        for change in changes:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                receiver.replay(self.db, dict(self.request, **change))
+        self.assertEqual(receiver.lookup(self.db, "AP-1"), (self.request["id"], receipt))
+
+    def test_operator_copy_is_derived_from_the_receiver_and_excludes_private_terms(self):
+        directory = self.db.parent / "receipts"
+        request = self.request["id"]
+        with self.assertRaises(ValueError):
+            receiver.export_receipt(self.db, directory, request)
+        receipt, _ = receiver.perform(self.db, self.request)
+        output = receiver.export_receipt(self.db, directory, request)
+        self.assertEqual(output.name, receipt + ".json")
+        expected = dict(simulation=True, case="AP-1", currency="CNY", amount_fen=50,
+                        receipt=receipt, request=request)
+        self.assertEqual(json.loads(output.read_text()), expected)
+        output.unlink()
+        receiver.export_receipt(self.db, directory, request)
+        self.assertEqual(json.loads(output.read_text()), expected)
+        self.assertEqual(receiver.lookup(self.db, "AP-1"), (request, receipt))
 
     def test_another_request_or_instance_cannot_pay_the_same_obligation(self):
         receipt, _ = receiver.perform(self.db, self.request)

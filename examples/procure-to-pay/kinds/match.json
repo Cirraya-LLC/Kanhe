@@ -1,0 +1,19 @@
+{
+  "sheet": 1,
+  "kind": "document",
+  "type": "example.buyer.match/1",
+  "name": "Match report",
+  "description": "Use the references on the two deliveries and the account check. Enter the total amount in minor units.",
+  "fields": [
+    {"name": "reference", "private": false, "required": true},
+    {"name": "case_ref", "private": false, "required": true},
+    {"name": "order", "required": true},
+    {"name": "invoice", "required": true},
+    {"name": "verification", "required": true},
+    {"name": "first", "required": true},
+    {"name": "balance", "required": true},
+    {"name": "amount", "type": "number", "required": true},
+    {"name": "currency", "required": true}
+  ],
+  "files": "none"
+}

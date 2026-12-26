@@ -1,0 +1,14 @@
+{
+  "sheet": 1,
+  "kind": "document",
+  "type": "example.buyer.check/1",
+  "name": "Account check",
+  "description": "Record an independent check of the beneficiary against the invoice reference.",
+  "fields": [
+    {"name": "reference", "private": false, "required": true},
+    {"name": "case_ref", "private": false, "required": true},
+    {"name": "invoice", "required": true},
+    {"name": "beneficiary", "required": true}
+  ],
+  "files": "none"
+}

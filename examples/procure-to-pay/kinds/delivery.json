@@ -1,0 +1,15 @@
+{
+  "sheet": 1,
+  "kind": "document",
+  "type": "example.buyer.delivery/1",
+  "name": "Delivery",
+  "description": "Use a distinct delivery reference for each batch of goods.",
+  "fields": [
+    {"name": "reference", "private": false, "required": true},
+    {"name": "case_ref", "private": false, "required": true},
+    {"name": "order", "required": true},
+    {"name": "item", "required": true},
+    {"name": "quantity", "type": "number", "required": true}
+  ],
+  "files": "none"
+}

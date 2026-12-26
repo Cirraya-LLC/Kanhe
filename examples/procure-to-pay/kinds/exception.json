@@ -1,0 +1,14 @@
+{
+  "sheet": 1,
+  "kind": "document",
+  "type": "example.buyer.exception/1",
+  "name": "Exception report",
+  "description": "After an investigation, record the request and outcome. Keep unresolved cases open. Closing an exception cannot authorize another payment.",
+  "fields": [
+    {"name": "reference", "private": false, "required": true},
+    {"name": "case_ref", "private": false, "required": true},
+    {"name": "request", "required": true},
+    {"name": "findings", "required": true}
+  ],
+  "files": "none"
+}
