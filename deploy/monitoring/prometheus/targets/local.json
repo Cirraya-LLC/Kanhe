@@ -1,0 +1,6 @@
+[
+  {
+    "targets": ["exporter:9100"],
+    "labels": {"cluster": "local", "instance": "node-1", "topology": "single"}
+  }
+]

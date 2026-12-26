@@ -1,0 +1,268 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+
+# One group keeps the recording rules and their consumers in evaluation order.
+groups:
+  - name: kanhe
+    rules:
+      # A stopped timer can leave valid-looking gauges in a textfile forever.
+      - record: kanhe:sample_ready
+        expr: |
+          (
+            (up{job="kanhe"} == 1)
+            and (kanhe_collect_success{job="kanhe"} == 1)
+            and (time() - kanhe_collect_timestamp_seconds{job="kanhe"} < 120)
+            and (time() - kanhe_collect_timestamp_seconds{job="kanhe"} >= -30)
+            and kanhe_ledger_usable{job="kanhe"}
+            unless (node_textfile_scrape_error{job="kanhe"} != 0)
+          ) or up{job="kanhe"} * 0
+
+      # A failed collection says nothing about whether the files validate.
+      - record: kanhe:ledger_state
+        expr: |
+          (kanhe_ledger_usable{job="kanhe"} and (kanhe:sample_ready == 1))
+          or (up{job="kanhe"} * 0 - 1)
+
+      - record: kanhe:backup_ok
+        expr: |
+          (
+            (up{job="kanhe"} == 1)
+            and (kanhe_backup_verify_success{job="kanhe"} == 1)
+            and (time() - kanhe_backup_check_timestamp_seconds{job="kanhe"} < 26 * 3600)
+            and (time() - kanhe_backup_check_timestamp_seconds{job="kanhe"} >= -30)
+            and (time() - kanhe_backup_verified_timestamp_seconds{job="kanhe"} < 26 * 3600)
+            and (time() - kanhe_backup_verified_timestamp_seconds{job="kanhe"} >= -30)
+            and (kanhe_backup_verified_timestamp_seconds{job="kanhe"} <= kanhe_backup_check_timestamp_seconds{job="kanhe"} + 30)
+            unless (node_textfile_scrape_error{job="kanhe"} != 0)
+          ) or 0 * (
+            up{job="kanhe",backup="required"}
+            or kanhe_backup_verify_success{job="kanhe"}
+            or kanhe_backup_check_timestamp_seconds{job="kanhe"}
+            or kanhe_backup_verified_timestamp_seconds{job="kanhe"}
+          )
+
+      # Every target must have a stable cluster and instance label. Count only
+      # fresh, complete observations. They cannot prove communication between peers.
+      - record: kanhe:raft_observer
+        expr: |
+          (kanhe:sample_ready == 1)
+          and (kanhe_cluster_members{job="kanhe"} > 0)
+          and kanhe_cluster_term{job="kanhe"}
+          and kanhe_cluster_leader_known{job="kanhe"}
+          and kanhe_cluster_is_leader{job="kanhe"}
+          and kanhe_cluster_committed{job="kanhe"}
+          and kanhe_cluster_applied{job="kanhe"}
+
+      - record: kanhe:raft_size
+        expr: |
+          max by (job, cluster) (kanhe_cluster_members{job="kanhe"} and kanhe:raft_observer)
+          or count by (job, cluster) (up{job="kanhe",topology="raft"})
+
+      - record: kanhe:raft_seen
+        expr: |
+          count by (job, cluster) (kanhe:raft_observer)
+          or 0 * kanhe:raft_size
+
+      - record: kanhe:raft_leaders
+        expr: |
+          sum by (job, cluster) (kanhe_cluster_is_leader{job="kanhe"} and kanhe:raft_observer)
+          or 0 * kanhe:raft_size
+
+      # Comparing to the highest observed commit also catches a follower whose
+      # local commit and applied positions stopped advancing together.
+      - record: kanhe:raft_apply_lag
+        expr: |
+          clamp_min(
+            max by (job, cluster) (kanhe_cluster_committed{job="kanhe"} and kanhe:raft_observer)
+            - on (job, cluster) group_right()
+            (kanhe_cluster_applied{job="kanhe"} and kanhe:raft_observer), 0
+          )
+
+      # If an address or label points at the wrong role, lag is unknown.
+      - record: kanhe:role_mismatch
+        expr: |
+          (kanhe:sample_ready{topology=~"single|primary|replica"} == 1)
+          unless (
+            ((kanhe_is_replica{job="kanhe",topology=~"single|primary"} == 0)
+             or (kanhe_is_replica{job="kanhe",topology="replica"} == 1))
+            unless kanhe_cluster_members{job="kanhe"}
+          )
+
+      # A non-Raft replica only has to follow the primary's signed checkpoints.
+      - record: kanhe:primary_checkpoint
+        expr: |
+          max by (job, cluster) (
+            kanhe_checkpoint_tree_size{job="kanhe",topology="primary"} and (kanhe:ledger_state == 1)
+            unless kanhe:role_mismatch
+          ) and (count by (job, cluster) (up{job="kanhe",topology="primary"}) == 1)
+
+      - record: kanhe:replica_lag
+        expr: |
+          clamp_min(
+            kanhe:primary_checkpoint
+            - on (job, cluster) group_right()
+            (kanhe_log_entries{job="kanhe",topology="replica"} and (kanhe:ledger_state == 1)
+             unless kanhe:role_mismatch), 0
+          )
+
+      # Status codes appear only after their first occurrence. All counters
+      # belong to one process and reset together. Record a zero baseline on
+      # healthy samples so a first burst is visible to rate and increase.
+      - record: kanhe:http_responses_total
+        expr: |
+          (sum without (code) (kanhe_http_responses_total{job="kanhe"})
+           or 0 * kanhe:sample_ready) and (kanhe:sample_ready == 1)
+
+      - record: kanhe:http_5xx_total
+        expr: |
+          (sum without (code) (kanhe_http_responses_total{job="kanhe",code=~"5.."})
+           or 0 * kanhe:sample_ready) and (kanhe:sample_ready == 1)
+
+      - alert: KanheNoTargets
+        expr: absent(up{job="kanhe"})
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "No Kanhe targets in the scrape inventory"}
+
+      - alert: KanheExporterDown
+        expr: up{job="kanhe"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "The node exporter cannot be reached or scraped"}
+
+      # /healthz can still report failure after the node has stopped serving
+      # authenticated identity and ledger metrics. Do not attribute a cause.
+      - record: kanhe:explicit_failure
+        expr: |
+          (up{job="kanhe"} == 1)
+          and (kanhe_node_unusable{job="kanhe"} == 1)
+          and (time() - kanhe_collect_timestamp_seconds{job="kanhe"} < 120)
+          and (time() - kanhe_collect_timestamp_seconds{job="kanhe"} >= -30)
+
+      - alert: KanheNodeUnusable
+        expr: kanhe:explicit_failure == 1
+        labels: {severity: critical}
+        annotations: {summary: "The local API reports an unusable node. Check its journal and cluster state"}
+
+      - alert: KanheCollectionFailed
+        expr: (up{job="kanhe"} == 1) and (kanhe:sample_ready == 0) unless kanhe:explicit_failure
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "Check the local timer, credentials, textfiles and clock"}
+
+      - alert: KanheLedgerUnusable
+        expr: kanhe:ledger_state == 0
+        labels: {severity: critical}
+        annotations: {summary: "Ledger validation failed. Check the node before resuming writes"}
+
+      - alert: KanheBackupNeedsReview
+        expr: (kanhe:backup_ok == 0) and (up{job="kanhe"} == 1)
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Expected a successful backup check and a backup less than 26 hours old"}
+
+      - alert: KanheCheckpointStalled
+        expr: |
+          (kanhe_unchecked_entries{job="kanhe"} > 0)
+          and (changes(kanhe_checkpoint_tree_size{job="kanhe"}[10m]) == 0)
+          and (kanhe:sample_ready == 1)
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Entries are waiting and the checkpoint has stopped advancing"}
+
+      - alert: KanheValidationBehind
+        expr: (kanhe_validation_pending_entries{job="kanhe"} > 0) and (kanhe:sample_ready == 1)
+        for: 15m
+        labels: {severity: warning}
+        annotations: {summary: "The node still has entries awaiting validation"}
+
+      - alert: KanheRoleMismatch
+        expr: kanhe:role_mismatch == 1
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Check the configured topology against the role reported by the node"}
+
+      - alert: KanheReplicaSourceMissing
+        expr: |
+          count by (job, cluster) (up{job="kanhe",topology="replica"})
+          unless kanhe:primary_checkpoint
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Replica lag needs exactly one primary with a fresh usable checkpoint"}
+
+      - alert: KanheReplicaBehind
+        expr: kanhe:replica_lag > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: "The replica trails the primary's checkpoint"}
+
+      - alert: KanheRaftObservationGap
+        expr: kanhe:raft_seen * 2 <= kanhe:raft_size
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "Cannot observe a majority of Raft members. Check each member directly"}
+
+      - alert: KanheRaftInventoryMismatch
+        expr: |
+          (kanhe:raft_size unless count by (job, cluster) (up{job="kanhe",topology="raft"}))
+          or kanhe:raft_size != count by (job, cluster) (up{job="kanhe",topology="raft"})
+          or kanhe:raft_size != min by (job, cluster) (kanhe_cluster_members{job="kanhe"} and kanhe:raft_observer)
+          or count by (job, cluster) (
+            (kanhe:sample_ready{topology="raft"} == 1) unless kanhe:raft_observer
+          )
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Check the configured Raft targets and reported membership sizes"}
+
+      - alert: KanheRaftLeadershipUnclear
+        expr: |
+          (kanhe:raft_seen * 2 > kanhe:raft_size) and (
+            kanhe:raft_leaders != 1
+            or min by (job, cluster) (kanhe_cluster_leader_known{job="kanhe"} and kanhe:raft_observer) == 0
+            or max by (job, cluster) (kanhe_cluster_term{job="kanhe"} and kanhe:raft_observer)
+            != min by (job, cluster) (kanhe_cluster_term{job="kanhe"} and kanhe:raft_observer)
+          )
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "Members report an unexpected leader count, unknown leader or different terms"}
+
+      - alert: KanheRaftMemberBehind
+        expr: kanhe:raft_apply_lag > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Applied position trails the highest observed Raft commit"}
+
+      - alert: KanheHttpErrors
+        expr: |
+          (increase(kanhe:http_5xx_total[5m]) >= 5) and (kanhe:sample_ready == 1)
+        labels: {severity: warning}
+        annotations: {summary: "Repeated HTTP server errors in the last five minutes"}
+
+      - alert: KanheWitnessRequestsFailed
+        expr: |
+          (increase(kanhe_network_cosignatures_total{job="kanhe",outcome="failed"}[15m]) >= 3)
+          and on (job, cluster, instance) (kanhe:sample_ready == 1)
+        labels: {severity: warning}
+        annotations: {summary: "Repeated witness request failures. Check actual signature coverage separately"}
+
+      - alert: KanheHostCpuBusy
+        expr: |
+          avg by (job, cluster, instance) (
+            rate(node_cpu_seconds_total{job="kanhe",mode="idle"}[5m])
+            and node_cpu_seconds_total{job="kanhe",mode="idle"}
+          ) < 0.1
+        for: 15m
+        labels: {severity: warning}
+        annotations: {summary: "CPU has less than ten percent idle time"}
+
+      - alert: KanheHostMemoryLow
+        expr: node_memory_MemAvailable_bytes{job="kanhe"} / node_memory_MemTotal_bytes{job="kanhe"} < 0.1
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: "Less than ten percent of host memory is available"}
+
+      - alert: KanheHostRootSpaceLow
+        expr: node_filesystem_avail_bytes{job="kanhe",mountpoint="/"} / node_filesystem_size_bytes{job="kanhe",mountpoint="/"} < 0.1
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: "Less than ten percent of the host root filesystem is available"}

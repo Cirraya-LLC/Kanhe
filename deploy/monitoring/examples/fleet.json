@@ -1,0 +1,14 @@
+[
+  {
+    "targets": ["first.example.org:9100"],
+    "labels": {"cluster": "east", "instance": "node-1", "topology": "raft", "backup": "required"}
+  },
+  {
+    "targets": ["second.example.org:9100"],
+    "labels": {"cluster": "east", "instance": "node-2", "topology": "raft"}
+  },
+  {
+    "targets": ["third.example.org:9100"],
+    "labels": {"cluster": "east", "instance": "node-3", "topology": "raft"}
+  }
+]

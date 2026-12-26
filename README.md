@@ -1021,6 +1021,12 @@ Operations: `GET /healthz`, Prometheus metrics at `GET /metrics`, an access log 
 stderr, automatic checkpoints (`--checkpoint-interval`), and graceful shutdown on SIGTERM. The
 `Dockerfile` builds a small image that runs as a non-root user with the ledger in `/data`.
 
+**Operating a server.** The optional [monitoring guide](deploy/monitoring/README.md)
+connects local checks to Prometheus and a provisioned Grafana dashboard. Ledger read
+tokens stay on their nodes. The [Ansible guide](deploy/ansible/README.md) covers a
+first Debian installation and a rolling upgrade with signed backup checks. Both
+work independently of the desktop and the browser verifier.
+
 **A web console.** `kanhe-console run` serves the ledger with a web console beside its API,
 for one person on their computer or a company on its server: setting a ledger up, signing people
 in with passkeys, documents and their proof, rules written and deployed, things under them,

@@ -1,0 +1,430 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+
+rule_files: [../prometheus/rules.yml]
+evaluation_interval: 30s
+
+tests:
+  - name: Explicit health failures expire and do not establish ledger identity
+    interval: 30s
+    input_series:
+      - {series: 'up{job="kanhe",cluster="local",instance="a"}', values: '1x8'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="local",instance="a"}', values: '0x8'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="local",instance="a"}', values: '0x8'}
+      - {series: 'kanhe_node_unusable{job="kanhe",cluster="local",instance="a"}', values: '1x8'}
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: KanheNodeUnusable
+        exp_alerts:
+          - exp_labels: {job: kanhe, cluster: local, instance: a, severity: critical}
+            exp_annotations: {summary: "The local API reports an unusable node. Check its journal and cluster state"}
+      - {eval_time: 1m, alertname: KanheLedgerUnusable, exp_alerts: []}
+      - {eval_time: 1m, alertname: KanheCollectionFailed, exp_alerts: []}
+      - {eval_time: 2m, alertname: KanheNodeUnusable, exp_alerts: []}
+      - eval_time: 3m
+        alertname: KanheCollectionFailed
+        exp_alerts:
+          - exp_labels: {job: kanhe, cluster: local, instance: a, severity: warning}
+            exp_annotations: {summary: "Check the local timer, credentials, textfiles and clock"}
+
+  - name: An empty inventory stays visible
+    interval: 30s
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: KanheNoTargets
+        exp_alerts:
+          - exp_labels: {job: "kanhe", severity: "critical"}
+            exp_annotations: {summary: "No Kanhe targets in the scrape inventory"}
+
+  - name: An exporter can be up while the local timer has stopped or the textfile is invalid
+    interval: 30s
+    input_series:
+      - {series: 'up{job="kanhe",cluster="local",instance="a"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="local",instance="a"}', values: '1x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="local",instance="a"}', values: '0x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="local",instance="a"}', values: '1x40'}
+      - {series: 'up{job="kanhe",cluster="local",instance="b"}', values: '0x40'}
+      - {series: 'up{job="kanhe",cluster="local",instance="c"}', values: '1x40'}
+      - {series: 'up{job="kanhe",cluster="local",instance="d"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="local",instance="d"}', values: '1x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="local",instance="d"}', values: '0+30x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="local",instance="d"}', values: '1x40'}
+      - {series: 'node_textfile_scrape_error{job="kanhe",cluster="local",instance="d"}', values: '1x40'}
+      - {series: 'up{job="kanhe",cluster="local",instance="e"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="local",instance="e"}', values: '1x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="local",instance="e"}', values: '0+30x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="local",instance="e"}', values: '0x40'}
+      - {series: 'up{job="kanhe",cluster="local",instance="f"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="local",instance="f"}', values: '1x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="local",instance="f"}', values: '1800x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="local",instance="f"}', values: '1x40'}
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: KanheCollectionFailed
+        exp_alerts:
+          - exp_labels: {job: "kanhe", cluster: "local", instance: "a", severity: "warning"}
+            exp_annotations: {summary: "Check the local timer, credentials, textfiles and clock"}
+          - exp_labels: {job: "kanhe", cluster: "local", instance: "c", severity: "warning"}
+            exp_annotations: {summary: "Check the local timer, credentials, textfiles and clock"}
+          - exp_labels: {job: "kanhe", cluster: "local", instance: "d", severity: "warning"}
+            exp_annotations: {summary: "Check the local timer, credentials, textfiles and clock"}
+          - exp_labels: {job: "kanhe", cluster: "local", instance: "f", severity: "warning"}
+            exp_annotations: {summary: "Check the local timer, credentials, textfiles and clock"}
+      - eval_time: 3m
+        alertname: KanheExporterDown
+        exp_alerts:
+          - exp_labels: {job: "kanhe", cluster: "local", instance: "b", severity: "critical"}
+            exp_annotations: {summary: "The node exporter cannot be reached or scraped"}
+      - eval_time: 3m
+        alertname: KanheLedgerUnusable
+        exp_alerts:
+          - exp_labels: {job: "kanhe", cluster: "local", instance: "e", severity: "critical"}
+            exp_annotations: {summary: "Ledger validation failed. Check the node before resuming writes"}
+    promql_expr_test:
+      - eval_time: 2m
+        expr: kanhe:ledger_state
+        exp_samples:
+          - {labels: 'kanhe:ledger_state{job="kanhe",cluster="local",instance="a"}', value: -1}
+          - {labels: 'kanhe:ledger_state{job="kanhe",cluster="local",instance="b"}', value: -1}
+          - {labels: 'kanhe:ledger_state{job="kanhe",cluster="local",instance="c"}', value: -1}
+          - {labels: 'kanhe:ledger_state{job="kanhe",cluster="local",instance="d"}', value: -1}
+          - {labels: 'kanhe:ledger_state{job="kanhe",cluster="local",instance="e"}', value: 0}
+          - {labels: 'kanhe:ledger_state{job="kanhe",cluster="local",instance="f"}', value: -1}
+
+  - name: Old checkpoints on idle nodes and active checkpoint progress do not page
+    interval: 30s
+    input_series:
+      - {series: 'up{job="kanhe",cluster="local",instance="a"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="local",instance="a"}', values: '1x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="local",instance="a"}', values: '0+30x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="local",instance="a"}', values: '1x40'}
+      - {series: 'kanhe_unchecked_entries{job="kanhe",cluster="local",instance="a"}', values: '1x40'}
+      - {series: 'kanhe_checkpoint_tree_size{job="kanhe",cluster="local",instance="a"}', values: '100x40'}
+      - {series: 'kanhe_validation_pending_entries{job="kanhe",cluster="local",instance="a"}', values: '20x40'}
+      - {series: 'up{job="kanhe",cluster="local",instance="b"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="local",instance="b"}', values: '1x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="local",instance="b"}', values: '0+30x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="local",instance="b"}', values: '1x40'}
+      - {series: 'kanhe_unchecked_entries{job="kanhe",cluster="local",instance="b"}', values: '0x40'}
+      - {series: 'kanhe_checkpoint_tree_size{job="kanhe",cluster="local",instance="b"}', values: '100x40'}
+      - {series: 'up{job="kanhe",cluster="local",instance="c"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="local",instance="c"}', values: '1x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="local",instance="c"}', values: '0+30x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="local",instance="c"}', values: '1x40'}
+      - {series: 'kanhe_unchecked_entries{job="kanhe",cluster="local",instance="c"}', values: '1x40'}
+      - {series: 'kanhe_checkpoint_tree_size{job="kanhe",cluster="local",instance="c"}', values: '0+1x40'}
+      - {series: 'up{job="kanhe",cluster="local",instance="d"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="local",instance="d"}', values: '0x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="local",instance="d"}', values: '0+30x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="local",instance="d"}', values: '1x40'}
+      - {series: 'kanhe_unchecked_entries{job="kanhe",cluster="local",instance="d"}', values: '1x40'}
+      - {series: 'kanhe_checkpoint_tree_size{job="kanhe",cluster="local",instance="d"}', values: '100x40'}
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: KanheCheckpointStalled
+        exp_alerts:
+          - exp_labels: {job: "kanhe", cluster: "local", instance: "a", severity: "warning"}
+            exp_annotations: {summary: "Entries are waiting and the checkpoint has stopped advancing"}
+      - eval_time: 16m
+        alertname: KanheValidationBehind
+        exp_alerts:
+          - exp_labels: {job: "kanhe", cluster: "local", instance: "a", severity: "warning"}
+            exp_annotations: {summary: "The node still has entries awaiting validation"}
+      - eval_time: 16m
+        alertname: KanheBackupNeedsReview
+        exp_alerts: []
+
+  - name: Replication follows only the signed tree of the matching primary
+    interval: 30s
+    input_series:
+      - {series: 'up{job="kanhe",cluster="blue",instance="src",topology="primary"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="blue",instance="src",topology="primary"}', values: '1x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="blue",instance="src",topology="primary"}', values: '0+30x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="blue",instance="src",topology="primary"}', values: '1x40'}
+      - {series: 'kanhe_is_replica{job="kanhe",cluster="blue",instance="src",topology="primary"}', values: '0x40'}
+      - {series: 'kanhe_log_entries{job="kanhe",cluster="blue",instance="src",topology="primary"}', values: '120x40'}
+      - {series: 'kanhe_checkpoint_tree_size{job="kanhe",cluster="blue",instance="src",topology="primary"}', values: '110x40'}
+      - {series: 'up{job="kanhe",cluster="blue",instance="copy",topology="replica"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="blue",instance="copy",topology="replica"}', values: '1x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="blue",instance="copy",topology="replica"}', values: '0+30x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="blue",instance="copy",topology="replica"}', values: '1x40'}
+      - {series: 'kanhe_is_replica{job="kanhe",cluster="blue",instance="copy",topology="replica"}', values: '1x40'}
+      - {series: 'kanhe_log_entries{job="kanhe",cluster="blue",instance="copy",topology="replica"}', values: '110x40'}
+      - {series: 'up{job="kanhe",cluster="gold",instance="src",topology="primary"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="gold",instance="src",topology="primary"}', values: '1x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="gold",instance="src",topology="primary"}', values: '0+30x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="gold",instance="src",topology="primary"}', values: '1x40'}
+      - {series: 'kanhe_is_replica{job="kanhe",cluster="gold",instance="src",topology="primary"}', values: '0x40'}
+      - {series: 'kanhe_checkpoint_tree_size{job="kanhe",cluster="gold",instance="src",topology="primary"}', values: '300x40'}
+      - {series: 'up{job="kanhe",cluster="gold",instance="copy",topology="replica"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="gold",instance="copy",topology="replica"}', values: '1x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="gold",instance="copy",topology="replica"}', values: '0+30x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="gold",instance="copy",topology="replica"}', values: '1x40'}
+      - {series: 'kanhe_is_replica{job="kanhe",cluster="gold",instance="copy",topology="replica"}', values: '1x40'}
+      - {series: 'kanhe_log_entries{job="kanhe",cluster="gold",instance="copy",topology="replica"}', values: '280x40'}
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: KanheReplicaBehind
+        exp_alerts:
+          - exp_labels: {job: "kanhe", cluster: "gold", instance: "copy", topology: "replica", severity: "warning"}
+            exp_annotations: {summary: "The replica trails the primary's checkpoint"}
+    promql_expr_test:
+      - eval_time: 11m
+        expr: kanhe:replica_lag
+        exp_samples:
+          - {labels: 'kanhe:replica_lag{job="kanhe",cluster="blue",instance="copy",topology="replica"}', value: 0}
+          - {labels: 'kanhe:replica_lag{job="kanhe",cluster="gold",instance="copy",topology="replica"}', value: 20}
+
+  - name: Reversed primary and replica targets cannot produce a healthy zero
+    interval: 30s
+    input_series:
+      - {series: 'up{job="kanhe",cluster="a",instance="west",topology="primary"}', values: '1x10'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="a",instance="west",topology="primary"}', values: '1x10'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="a",instance="west",topology="primary"}', values: '0+30x10'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="a",instance="west",topology="primary"}', values: '1x10'}
+      - {series: 'kanhe_is_replica{job="kanhe",cluster="a",instance="west",topology="primary"}', values: '1x10'}
+      - {series: 'kanhe_checkpoint_tree_size{job="kanhe",cluster="a",instance="west",topology="primary"}', values: '100x10'}
+      - {series: 'up{job="kanhe",cluster="a",instance="east",topology="replica"}', values: '1x10'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="a",instance="east",topology="replica"}', values: '1x10'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="a",instance="east",topology="replica"}', values: '0+30x10'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="a",instance="east",topology="replica"}', values: '1x10'}
+      - {series: 'kanhe_is_replica{job="kanhe",cluster="a",instance="east",topology="replica"}', values: '0x10'}
+      - {series: 'kanhe_log_entries{job="kanhe",cluster="a",instance="east",topology="replica"}', values: '120x10'}
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: KanheRoleMismatch
+        exp_alerts:
+          - exp_labels: {job: kanhe, cluster: a, instance: west, topology: primary, severity: warning}
+            exp_annotations: {summary: "Check the configured topology against the role reported by the node"}
+          - exp_labels: {job: kanhe, cluster: a, instance: east, topology: replica, severity: warning}
+            exp_annotations: {summary: "Check the configured topology against the role reported by the node"}
+    promql_expr_test:
+      - {eval_time: 3m, expr: 'kanhe:replica_lag', exp_samples: []}
+
+  - name: Missing and duplicate primaries leave lag unknown
+    interval: 30s
+    input_series:
+      - {series: 'up{job="kanhe",cluster="blue",instance="a",topology="replica"}', values: '1x8'}
+      - {series: 'up{job="kanhe",cluster="gold",instance="a",topology="replica"}', values: '1x8'}
+      - {series: 'up{job="kanhe",cluster="gold",instance="b",topology="primary"}', values: '1x8'}
+      - {series: 'up{job="kanhe",cluster="gold",instance="c",topology="primary"}', values: '0x8'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="gold",instance="b",topology="primary"}', values: '1x8'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="gold",instance="b",topology="primary"}', values: '0+30x8'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="gold",instance="b",topology="primary"}', values: '1x8'}
+      - {series: 'kanhe_is_replica{job="kanhe",cluster="gold",instance="b",topology="primary"}', values: '0x8'}
+      - {series: 'kanhe_checkpoint_tree_size{job="kanhe",cluster="gold",instance="b",topology="primary"}', values: '100x8'}
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: KanheReplicaSourceMissing
+        exp_alerts:
+          - exp_labels: {job: "kanhe", cluster: "blue", severity: "warning"}
+            exp_annotations: {summary: "Replica lag needs exactly one primary with a fresh usable checkpoint"}
+          - exp_labels: {job: "kanhe", cluster: "gold", severity: "warning"}
+            exp_annotations: {summary: "Replica lag needs exactly one primary with a fresh usable checkpoint"}
+    promql_expr_test:
+      - eval_time: 3m
+        expr: kanhe:primary_checkpoint
+        exp_samples: []
+
+  - name: Isolated followers, leadership disagreement and incomplete observations stay scoped to each cluster
+    interval: 30s
+    input_series:
+      - {series: 'up{job="kanhe",cluster="red",instance="a",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="red",instance="a",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="red",instance="a",topology="raft"}', values: '0+30x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="red",instance="a",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_cluster_members{job="kanhe",cluster="red",instance="a",topology="raft"}', values: '3x40'}
+      - {series: 'kanhe_cluster_term{job="kanhe",cluster="red",instance="a",topology="raft"}', values: '8x40'}
+      - {series: 'kanhe_cluster_leader_known{job="kanhe",cluster="red",instance="a",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_cluster_is_leader{job="kanhe",cluster="red",instance="a",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_cluster_committed{job="kanhe",cluster="red",instance="a",topology="raft"}', values: '101x40'}
+      - {series: 'kanhe_cluster_applied{job="kanhe",cluster="red",instance="a",topology="raft"}', values: '101x40'}
+      - {series: 'up{job="kanhe",cluster="red",instance="b",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="red",instance="b",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="red",instance="b",topology="raft"}', values: '0+30x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="red",instance="b",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_cluster_members{job="kanhe",cluster="red",instance="b",topology="raft"}', values: '3x40'}
+      - {series: 'kanhe_cluster_term{job="kanhe",cluster="red",instance="b",topology="raft"}', values: '7x40'}
+      - {series: 'kanhe_cluster_leader_known{job="kanhe",cluster="red",instance="b",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_cluster_is_leader{job="kanhe",cluster="red",instance="b",topology="raft"}', values: '0x40'}
+      - {series: 'kanhe_cluster_committed{job="kanhe",cluster="red",instance="b",topology="raft"}', values: '94x40'}
+      - {series: 'kanhe_cluster_applied{job="kanhe",cluster="red",instance="b",topology="raft"}', values: '94x40'}
+      - {series: 'up{job="kanhe",cluster="red",instance="c",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="red",instance="c",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="red",instance="c",topology="raft"}', values: '0x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="red",instance="c",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_cluster_members{job="kanhe",cluster="red",instance="c",topology="raft"}', values: '3x40'}
+      - {series: 'kanhe_cluster_term{job="kanhe",cluster="red",instance="c",topology="raft"}', values: '8x40'}
+      - {series: 'kanhe_cluster_leader_known{job="kanhe",cluster="red",instance="c",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_cluster_is_leader{job="kanhe",cluster="red",instance="c",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_cluster_committed{job="kanhe",cluster="red",instance="c",topology="raft"}', values: '101x40'}
+      - {series: 'kanhe_cluster_applied{job="kanhe",cluster="red",instance="c",topology="raft"}', values: '101x40'}
+      - {series: 'up{job="kanhe",cluster="blue",instance="a",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="blue",instance="a",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="blue",instance="a",topology="raft"}', values: '0+30x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="blue",instance="a",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_cluster_members{job="kanhe",cluster="blue",instance="a",topology="raft"}', values: '3x40'}
+      - {series: 'kanhe_cluster_term{job="kanhe",cluster="blue",instance="a",topology="raft"}', values: '8x40'}
+      - {series: 'kanhe_cluster_leader_known{job="kanhe",cluster="blue",instance="a",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_cluster_is_leader{job="kanhe",cluster="blue",instance="a",topology="raft"}', values: '1x40'}
+      - {series: 'kanhe_cluster_committed{job="kanhe",cluster="blue",instance="a",topology="raft"}', values: '500x40'}
+      - {series: 'kanhe_cluster_applied{job="kanhe",cluster="blue",instance="a",topology="raft"}', values: '500x40'}
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: KanheRaftObservationGap
+        exp_alerts:
+          - exp_labels: {job: "kanhe", cluster: "blue", severity: "critical"}
+            exp_annotations: {summary: "Cannot observe a majority of Raft members. Check each member directly"}
+      - eval_time: 8m
+        alertname: KanheRaftLeadershipUnclear
+        exp_alerts:
+          - exp_labels: {job: "kanhe", cluster: "red", severity: "critical"}
+            exp_annotations: {summary: "Members report an unexpected leader count, unknown leader or different terms"}
+      - eval_time: 8m
+        alertname: KanheRaftInventoryMismatch
+        exp_alerts:
+          - exp_labels: {job: "kanhe", cluster: "blue", severity: "warning"}
+            exp_annotations: {summary: "Check the configured Raft targets and reported membership sizes"}
+      - eval_time: 8m
+        alertname: KanheRaftMemberBehind
+        exp_alerts:
+          - exp_labels: {job: "kanhe", cluster: "red", instance: "b", topology: "raft", severity: "warning"}
+            exp_annotations: {summary: "Applied position trails the highest observed Raft commit"}
+    promql_expr_test:
+      - eval_time: 8m
+        expr: kanhe:raft_apply_lag
+        exp_samples:
+          - {labels: 'kanhe:raft_apply_lag{job="kanhe",cluster="red",instance="a",topology="raft"}', value: 0}
+          - {labels: 'kanhe:raft_apply_lag{job="kanhe",cluster="red",instance="b",topology="raft"}', value: 7}
+          - {labels: 'kanhe:raft_apply_lag{job="kanhe",cluster="blue",instance="a",topology="raft"}', value: 0}
+      - eval_time: 8m
+        expr: kanhe:raft_seen
+        exp_samples:
+          - {labels: 'kanhe:raft_seen{job="kanhe",cluster="red"}', value: 2}
+          - {labels: 'kanhe:raft_seen{job="kanhe",cluster="blue"}', value: 1}
+
+  - name: A failed backup check, missing required check and absent optional check are distinct
+    interval: 30s
+    input_series:
+      - {series: 'up{job="kanhe",cluster="local",instance="a"}', values: '1x40'}
+      - {series: 'kanhe_backup_verify_success{job="kanhe",cluster="local",instance="a"}', values: '1x40'}
+      - {series: 'kanhe_backup_check_timestamp_seconds{job="kanhe",cluster="local",instance="a"}', values: '30x40'}
+      - {series: 'kanhe_backup_verified_timestamp_seconds{job="kanhe",cluster="local",instance="a"}', values: '20x40'}
+      - {series: 'up{job="kanhe",cluster="local",instance="b"}', values: '1x40'}
+      - {series: 'kanhe_backup_verify_success{job="kanhe",cluster="local",instance="b"}', values: '0x40'}
+      - {series: 'kanhe_backup_check_timestamp_seconds{job="kanhe",cluster="local",instance="b"}', values: '30x40'}
+      - {series: 'up{job="kanhe",cluster="local",instance="c"}', values: '1x40'}
+      - {series: 'up{job="kanhe",cluster="local",instance="d"}', values: '1x40'}
+      - {series: 'kanhe_backup_verify_success{job="kanhe",cluster="local",instance="d"}', values: '1x40'}
+      - {series: 'kanhe_backup_check_timestamp_seconds{job="kanhe",cluster="local",instance="d"}', values: '30x40'}
+      - {series: 'up{job="kanhe",cluster="local",instance="e",topology="single",backup="required"}', values: '1x40'}
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: KanheBackupNeedsReview
+        exp_alerts:
+          - exp_labels: {job: "kanhe", cluster: "local", instance: "b", severity: "warning"}
+            exp_annotations: {summary: "Expected a successful backup check and a backup less than 26 hours old"}
+          - exp_labels: {job: "kanhe", cluster: "local", instance: "d", severity: "warning"}
+            exp_annotations: {summary: "Expected a successful backup check and a backup less than 26 hours old"}
+          - exp_labels: {job: "kanhe", cluster: "local", instance: "e", topology: "single", backup: "required", severity: "warning"}
+            exp_annotations: {summary: "Expected a successful backup check and a backup less than 26 hours old"}
+    promql_expr_test:
+      - eval_time: 6m
+        expr: kanhe:backup_ok
+        exp_samples:
+          - {labels: 'kanhe:backup_ok{job="kanhe",cluster="local",instance="a"}', value: 1}
+          - {labels: 'kanhe:backup_ok{job="kanhe",cluster="local",instance="b"}', value: 0}
+          - {labels: 'kanhe:backup_ok{job="kanhe",cluster="local",instance="d"}', value: 0}
+          - {labels: 'kanhe:backup_ok{job="kanhe",cluster="local",instance="e",topology="single",backup="required"}', value: 0}
+
+  - name: Rechecking an old backup cannot refresh its signed creation time
+    interval: 1m
+    input_series:
+      - {series: 'up{job="kanhe",cluster="local",instance="a"}', values: '1x1566'}
+      - {series: 'kanhe_backup_verify_success{job="kanhe",cluster="local",instance="a"}', values: '1x1566'}
+      - {series: 'kanhe_backup_check_timestamp_seconds{job="kanhe",cluster="local",instance="a"}', values: '0+60x1566'}
+      - {series: 'kanhe_backup_verified_timestamp_seconds{job="kanhe",cluster="local",instance="a"}', values: '0x1566'}
+    alert_rule_test:
+      - eval_time: 26h5m
+        alertname: KanheBackupNeedsReview
+        exp_alerts:
+          - exp_labels: {job: "kanhe", cluster: "local", instance: "a", severity: "warning"}
+            exp_annotations: {summary: "Expected a successful backup check and a backup less than 26 hours old"}
+
+  - name: The first server error burst starts from zero and a restart clears the counter
+    interval: 30s
+    input_series:
+      - {series: 'up{job="kanhe",cluster="local",instance="a"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="local",instance="a"}', values: '1x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="local",instance="a"}', values: '0+30x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="local",instance="a"}', values: '1x40'}
+      - {series: 'kanhe_http_responses_total{job="kanhe",cluster="local",instance="a",code="503"}', values: '_ _ _ 6x13 stale'}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: KanheHttpErrors, exp_alerts: []}
+      - eval_time: 2m
+        alertname: KanheHttpErrors
+        exp_alerts:
+          - exp_labels: {job: kanhe, cluster: local, instance: a, severity: warning}
+            exp_annotations: {summary: "Repeated HTTP server errors in the last five minutes"}
+      - {eval_time: 9m, alertname: KanheHttpErrors, exp_alerts: []}
+    promql_expr_test:
+      - eval_time: 9m
+        expr: kanhe:http_5xx_total
+        exp_samples:
+          - {labels: 'kanhe:http_5xx_total{job="kanhe",cluster="local",instance="a"}', value: 0}
+
+  - name: HTTP and witness failures count only fresh nodes and server errors
+    interval: 30s
+    input_series:
+      - {series: 'up{job="kanhe",cluster="local",instance="a"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="local",instance="a"}', values: '1x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="local",instance="a"}', values: '0+30x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="local",instance="a"}', values: '1x40'}
+      - {series: 'kanhe_http_responses_total{job="kanhe",cluster="local",instance="a",code="503"}', values: '0+1x40'}
+      - {series: 'kanhe_network_cosignatures_total{job="kanhe",cluster="local",instance="a",outcome="failed"}', values: '0+1x40'}
+      - {series: 'up{job="kanhe",cluster="local",instance="b"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="local",instance="b"}', values: '1x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="local",instance="b"}', values: '0+30x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="local",instance="b"}', values: '1x40'}
+      - {series: 'kanhe_http_responses_total{job="kanhe",cluster="local",instance="b",code="403"}', values: '0+30x40'}
+      - {series: 'up{job="kanhe",cluster="local",instance="c"}', values: '1x40'}
+      - {series: 'kanhe_collect_success{job="kanhe",cluster="local",instance="c"}', values: '0x40'}
+      - {series: 'kanhe_collect_timestamp_seconds{job="kanhe",cluster="local",instance="c"}', values: '0+30x40'}
+      - {series: 'kanhe_ledger_usable{job="kanhe",cluster="local",instance="c"}', values: '1x40'}
+      - {series: 'kanhe_network_cosignatures_total{job="kanhe",cluster="local",instance="c",outcome="failed"}', values: '0+8x40'}
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: KanheHttpErrors
+        exp_alerts:
+          - exp_labels: {job: "kanhe", cluster: "local", instance: "a", severity: "warning"}
+            exp_annotations: {summary: "Repeated HTTP server errors in the last five minutes"}
+      - eval_time: 6m
+        alertname: KanheWitnessRequestsFailed
+        exp_alerts:
+          - exp_labels: {job: "kanhe", cluster: "local", instance: "a", outcome: "failed", severity: "warning"}
+            exp_annotations: {summary: "Repeated witness request failures. Check actual signature coverage separately"}
+
+  - name: Pressure on the host is independent of the ledger
+    interval: 30s
+    input_series:
+      - {series: 'node_cpu_seconds_total{job="kanhe",cluster="local",instance="a",mode="idle"}', values: '0+1x40'}
+      - {series: 'node_memory_MemAvailable_bytes{job="kanhe",cluster="local",instance="a"}', values: '3x40'}
+      - {series: 'node_memory_MemTotal_bytes{job="kanhe",cluster="local",instance="a"}', values: '100x40'}
+      - {series: 'node_filesystem_avail_bytes{job="kanhe",cluster="local",instance="a",mountpoint="/"}', values: '5x40'}
+      - {series: 'node_filesystem_size_bytes{job="kanhe",cluster="local",instance="a",mountpoint="/"}', values: '100x40'}
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: KanheHostCpuBusy
+        exp_alerts:
+          - exp_labels: {job: "kanhe", cluster: "local", instance: "a", severity: "warning"}
+            exp_annotations: {summary: "CPU has less than ten percent idle time"}
+      - eval_time: 16m
+        alertname: KanheHostMemoryLow
+        exp_alerts:
+          - exp_labels: {job: "kanhe", cluster: "local", instance: "a", severity: "warning"}
+            exp_annotations: {summary: "Less than ten percent of host memory is available"}
+      - eval_time: 16m
+        alertname: KanheHostRootSpaceLow
+        exp_alerts:
+          - exp_labels: {job: "kanhe", cluster: "local", instance: "a", mountpoint: "/", severity: "warning"}
+            exp_annotations: {summary: "Less than ten percent of the host root filesystem is available"}

@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+
+global:
+  scrape_interval: 30s
+  scrape_timeout: 10s
+  evaluation_interval: 30s
+
+storage:
+  tsdb:
+    retention:
+      time: 7d
+      size: 1GB
+
+rule_files: [rules.yml]
+
+scrape_configs:
+  - job_name: kanhe
+    follow_redirects: false
+    honor_timestamps: false
+    body_size_limit: 16MB
+    sample_limit: 20000
+    file_sd_configs:
+      - files: [targets/*.json]
+
+    # For a remote fleet, replace the local targets and enable mutual TLS.
+    # scheme: https
+    # tls_config:
+    #   ca_file: /etc/kanhe-monitor/tls/servers.pem
+    #   cert_file: /etc/kanhe-monitor/tls/client.pem
+    #   key_file: /etc/kanhe-monitor/tls/client.key
+
+    # The host exporter can have many unrelated collectors. Keep only numeric
+    # series and labels used here, excluding non-root filesystems and paths.
+    metric_relabel_configs:
+      - source_labels: [__name__, mode]
+        regex: 'kanhe_(collect_success|collect_timestamp_seconds|node_unusable|is_replica|ledger_usable|log_entries|checkpoint_tree_size|checkpoint_timestamp_seconds|unchecked_entries|validation_pending_entries|cluster_(members|leader_known|is_leader|term|committed|applied)|backup_(verified_timestamp_seconds|verify_success|check_timestamp_seconds)|(statements|http_responses|keeper_calls|timestamps|network_cosignatures|auto_checkpoints)_total);|node_(memory_(MemTotal|MemAvailable)_bytes|filesystem_(avail|size)_bytes|textfile_scrape_error);|node_cpu_seconds_total;idle'
+        action: keep
+      - source_labels: [__name__, mountpoint]
+        regex: 'node_filesystem_.+;/.+'
+        action: drop
+      - regex: '__name__|job|instance|cluster|topology|backup|cpu|mode|mountpoint|device|fstype|code|result|outcome|kind'
+        action: labelkeep

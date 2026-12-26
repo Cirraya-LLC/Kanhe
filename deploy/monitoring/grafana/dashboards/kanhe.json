@@ -1,0 +1,650 @@
+{
+  "uid": "kanhe-nodes",
+  "title": "Kanhe  /  Node monitor",
+  "description": "Freshness, ledger checks and resource use by node. Choose one ledger and one node. Alerts and Raft counts cover that ledger.",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "style": "dark",
+  "timezone": "browser",
+  "tags": ["kanhe"],
+  "refresh": "30s",
+  "time": {"from": "now-6h", "to": "now"},
+  "timepicker": {"refresh_intervals": ["30s", "1m", "5m", "15m"]},
+  "templating": {
+    "list": [
+      {
+        "name": "cluster",
+        "label": "Cluster",
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+        "query": {"query": "label_values(up{job=\"kanhe\"}, cluster)", "refId": "StandardVariableQuery"},
+        "definition": "label_values(up{job=\"kanhe\"}, cluster)",
+        "refresh": 1,
+        "sort": 1,
+        "multi": false,
+        "includeAll": false,
+        "options": []
+      },
+      {
+        "name": "instance",
+        "label": "Node",
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+        "query": {
+          "query": "label_values(up{job=\"kanhe\",cluster=\"$cluster\"}, instance)",
+          "refId": "StandardVariableQuery"
+        },
+        "definition": "label_values(up{job=\"kanhe\",cluster=\"$cluster\"}, instance)",
+        "refresh": 1,
+        "sort": 1,
+        "multi": false,
+        "includeAll": false,
+        "options": []
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Exporter",
+      "description": "Prometheus can scrape the configured target. A reachable exporter can still serve an old file.",
+      "gridPos": {"x": 0, "y": 0, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "up{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"}",
+          "legendFormat": "Exporter",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "UNKNOWN",
+          "color": {"mode": "fixed", "fixedColor": "#A6ABB2"},
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {"text": "OFFLINE", "color": "#EE9680", "index": 0},
+                "1": {"text": "REACHABLE", "color": "#97BDD9", "index": 1}
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {"values": false, "calcs": ["last"], "fields": ""},
+        "orientation": "horizontal",
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "text": {"valueSize": 25}
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Local sample",
+      "description": "Checks the last attempt, textfile errors and clock skew. A sample expires after two minutes.",
+      "gridPos": {"x": 6, "y": 0, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "kanhe:sample_ready{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"}",
+          "legendFormat": "Local sample",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "UNKNOWN",
+          "color": {"mode": "fixed", "fixedColor": "#A6ABB2"},
+          "mappings": [
+            {
+              "type": "value",
+              "options": {"0": {"text": "REVIEW", "color": "#E8B965", "index": 0}, "1": {"text": "CURRENT", "color": "#8CC8B5", "index": 1}}
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {"values": false, "calcs": ["last"], "fields": ""},
+        "orientation": "horizontal",
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "text": {"valueSize": 25}
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Ledger files",
+      "description": "The last fresh report from the node. Background validation progress appears below.",
+      "gridPos": {"x": 12, "y": 0, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "kanhe:ledger_state{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"}",
+          "legendFormat": "Ledger files",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "UNKNOWN",
+          "color": {"mode": "fixed", "fixedColor": "#A6ABB2"},
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {"text": "FAILED", "color": "#EE9680", "index": 0},
+                "1": {"text": "USABLE", "color": "#8CC8B5", "index": 1},
+                "-1": {"text": "UNKNOWN", "color": "#A6ABB2", "index": 2}
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {"values": false, "calcs": ["last"], "fields": ""},
+        "orientation": "horizontal",
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "text": {"valueSize": 25}
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Backup check",
+      "description": "Checks the signed creation time and the local verification attempt. A restore drill remains essential.",
+      "gridPos": {"x": 18, "y": 0, "w": 6, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "(kanhe:backup_ok{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"} and (up{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"} == 1)) or (up{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"} - 2)",
+          "legendFormat": "Backup check",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "UNKNOWN",
+          "color": {"mode": "fixed", "fixedColor": "#A6ABB2"},
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {"text": "REVIEW", "color": "#E8B965", "index": 0},
+                "1": {"text": "VERIFIED", "color": "#8CC8B5", "index": 1},
+                "-2": {"text": "UNKNOWN", "color": "#A6ABB2", "index": 2},
+                "-1": {"text": "UNTRACKED", "color": "#A6ABB2", "index": 3}
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {"values": false, "calcs": ["last"], "fields": ""},
+        "orientation": "horizontal",
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "text": {"valueSize": 25}
+      }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Firing alerts  /  $cluster",
+      "description": "This list covers the selected cluster. Check the Prometheus Alerts page for pending alerts and missing inventory.",
+      "gridPos": {"x": 0, "y": 4, "w": 24, "h": 5},
+      "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "ALERTS{job=\"kanhe\",cluster=\"$cluster\",alertstate=\"firing\"} or on (job, cluster) label_replace(min by (job, cluster) (kanhe:sample_ready{job=\"kanhe\",cluster=\"$cluster\"}) == 1, \"alertname\", \"No firing alerts\", \"cluster\", \".+\")",
+          "legendFormat": "Firing",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true,
+              "__name__": true,
+              "alertstate": true,
+              "job": true,
+              "cluster": true,
+              "topology": true,
+              "backup": true,
+              "device": true,
+              "fstype": true,
+              "mountpoint": true,
+              "outcome": true
+            },
+            "indexByName": {"severity": 0, "instance": 1, "alertname": 2},
+            "renameByName": {"severity": "Priority", "instance": "Node", "alertname": "Alert"}
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {"custom": {"align": "left"}, "noValue": "Cluster"},
+        "overrides": [
+          {"matcher": {"id": "byName", "options": "Priority"}, "properties": [{"id": "custom.width", "value": 120}]},
+          {"matcher": {"id": "byName", "options": "Node"}, "properties": [{"id": "custom.width", "value": 200}]}
+        ]
+      },
+      "options": {"showHeader": true, "cellHeight": "sm", "sortBy": [{"displayName": "Priority", "desc": false}]}
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Entries waiting  /  $instance",
+      "description": "Signed checkpoint coverage and background validation are independent. A gap means no fresh sample.",
+      "gridPos": {"x": 0, "y": 9, "w": 12, "h": 7},
+      "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "kanhe_unchecked_entries{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"} and (kanhe:sample_ready{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"} == 1)",
+          "legendFormat": "No checkpoint",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        },
+        {
+          "refId": "B",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "kanhe_validation_pending_entries{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"} and (kanhe:sample_ready{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"} == 1)",
+          "legendFormat": "Validation pending",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "color": {"mode": "palette-classic"},
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "fillOpacity": 4,
+            "spanNulls": false,
+            "showPoints": "never",
+            "axisBorderShow": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "No checkpoint"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "#E8B965"}}]
+          },
+          {
+            "matcher": {"id": "byName", "options": "Validation pending"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "#97BDD9"}}]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": []},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Replication lag  /  $instance",
+      "description": "Raft uses the largest observed commit. A read replica follows the signed tree of its primary. Standalone nodes have neither series.",
+      "gridPos": {"x": 12, "y": 9, "w": 12, "h": 7},
+      "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "kanhe:raft_apply_lag{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"}",
+          "legendFormat": "Raft positions",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        },
+        {
+          "refId": "B",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "kanhe:replica_lag{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"}",
+          "legendFormat": "Replica entries",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "color": {"mode": "palette-classic"},
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "fillOpacity": 4,
+            "spanNulls": false,
+            "showPoints": "never",
+            "axisBorderShow": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "Raft positions"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "#E3D8B3"}}]
+          },
+          {
+            "matcher": {"id": "byName", "options": "Replica entries"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "#97BDD9"}}]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": []},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "HTTP responses per minute  /  $instance",
+      "description": "Five-minute rolling rates. A missing code series means no recent samples for that code.",
+      "gridPos": {"x": 0, "y": 16, "w": 12, "h": 7},
+      "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "60 * sum(rate(kanhe:http_responses_total{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"}[5m]) and on (job, cluster, instance) (kanhe:sample_ready{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"} == 1))",
+          "legendFormat": "All responses",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        },
+        {
+          "refId": "B",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "60 * sum(rate(kanhe:http_5xx_total{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"}[5m]) and on (job, cluster, instance) (kanhe:sample_ready{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"} == 1))",
+          "legendFormat": "Server errors",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "color": {"mode": "palette-classic"},
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "fillOpacity": 4,
+            "spanNulls": false,
+            "showPoints": "never",
+            "axisBorderShow": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "All responses"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "#8CC8B5"}}]
+          },
+          {
+            "matcher": {"id": "byName", "options": "Server errors"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "#EE9680"}}]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": []},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Network witnesses  /  $instance",
+      "description": "Estimated requests in the last fifteen minutes. Counts alone cannot establish signature coverage.",
+      "gridPos": {"x": 12, "y": 16, "w": 12, "h": 7},
+      "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "increase(kanhe_network_cosignatures_total{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\",outcome=\"kept\"}[15m]) and on (job, cluster, instance) (kanhe:sample_ready{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"} == 1)",
+          "legendFormat": "Kept",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        },
+        {
+          "refId": "B",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "increase(kanhe_network_cosignatures_total{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\",outcome=\"failed\"}[15m]) and on (job, cluster, instance) (kanhe:sample_ready{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"} == 1)",
+          "legendFormat": "Failed",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "color": {"mode": "palette-classic"},
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "fillOpacity": 4,
+            "spanNulls": false,
+            "showPoints": "never",
+            "axisBorderShow": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "Kept"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "#97BDD9"}}]
+          },
+          {
+            "matcher": {"id": "byName", "options": "Failed"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "#EE9680"}}]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": []},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Host usage  /  $instance",
+      "description": "Requires the host CPU, memory and filesystem collectors. The isolated textfile exercise has no access to host usage.",
+      "gridPos": {"x": 0, "y": 23, "w": 12, "h": 7},
+      "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "100 * (1 - avg(rate(node_cpu_seconds_total{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\",mode=\"idle\"}[5m]) and node_cpu_seconds_total{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\",mode=\"idle\"}))",
+          "legendFormat": "CPU busy",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        },
+        {
+          "refId": "B",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "100 * (1 - node_memory_MemAvailable_bytes{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"} / node_memory_MemTotal_bytes{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\"})",
+          "legendFormat": "Memory used",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        },
+        {
+          "refId": "C",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "100 * (1 - node_filesystem_avail_bytes{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\",mountpoint=\"/\"} / node_filesystem_size_bytes{job=\"kanhe\",cluster=\"$cluster\",instance=\"$instance\",mountpoint=\"/\"})",
+          "legendFormat": "Root filesystem used",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "color": {"mode": "palette-classic"},
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "fillOpacity": 4,
+            "spanNulls": false,
+            "showPoints": "never",
+            "axisBorderShow": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "CPU busy"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "#8CC8B5"}}]
+          },
+          {
+            "matcher": {"id": "byName", "options": "Memory used"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "#E8B965"}}]
+          },
+          {
+            "matcher": {"id": "byName", "options": "Root filesystem used"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "#97BDD9"}}]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": []},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Raft observations  /  $cluster",
+      "description": "Expected size comes from fresh reports or the configured target count. Scrapes alone cannot establish quorum.",
+      "gridPos": {"x": 12, "y": 23, "w": 12, "h": 7},
+      "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "kanhe:raft_size{job=\"kanhe\",cluster=\"$cluster\"}",
+          "legendFormat": "Members",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        },
+        {
+          "refId": "B",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "kanhe:raft_seen{job=\"kanhe\",cluster=\"$cluster\"}",
+          "legendFormat": "Observed",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        },
+        {
+          "refId": "C",
+          "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
+          "expr": "kanhe:raft_leaders{job=\"kanhe\",cluster=\"$cluster\"}",
+          "legendFormat": "Reporting leadership",
+          "instant": false,
+          "range": true,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "color": {"mode": "palette-classic"},
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "fillOpacity": 4,
+            "spanNulls": false,
+            "showPoints": "never",
+            "axisBorderShow": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byName", "options": "Members"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "#E3D8B3"}}]
+          },
+          {
+            "matcher": {"id": "byName", "options": "Observed"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "#97BDD9"}}]
+          },
+          {
+            "matcher": {"id": "byName", "options": "Reporting leadership"},
+            "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "#8CC8B5"}}]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": []},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      }
+    }
+  ]
+}
