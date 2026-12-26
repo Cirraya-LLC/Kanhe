@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+---
+- name: Read platform facts without collecting environment variables
+  ansible.builtin.setup:
+    gather_subset: ['!all', '!min', architecture, distribution, service_mgr]
+
+- name: Require a Debian 13 amd64 systemd host
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Debian'
+      - ansible_facts.distribution_major_version == '13'
+      - ansible_facts.architecture == 'x86_64'
+      - ansible_facts.service_mgr == 'systemd'
+
+- name: Read installed package states, versions and architectures
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/dpkg-query
+      - --show
+      - '--showformat=${Status} ${Version} ${Architecture}'
+      - "{{ item }}"
+    expand_argument_vars: false
+  loop: [kanhe, kanhe-console, libssl3t64, ca-certificates]
+  register: _kanhe_packages
+  check_mode: false
+  changed_when: false
+  failed_when: _kanhe_packages.rc not in [0, 1]
+
+- name: Refuse a held or incomplete server, incompatible release or console installation
+  ansible.builtin.assert:
+    that:
+      - >-
+        (_server.rc == 1 and kanhe_mode == 'install') or
+        _server.stdout == 'install ok installed ' ~ _kanhe_version ~ ' amd64' or
+        (kanhe_mode == 'upgrade' and _server.stdout == 'install ok installed ' ~ _kanhe_previous ~ ' amd64')
+      - _kanhe_packages.results[1].rc == 1
+      - _kanhe_packages.results[2].stdout is match('^(install|hold) ok installed [^ ]+ amd64$')
+      - _kanhe_packages.results[3].stdout is match('^(install|hold) ok installed ')
+  vars:
+    _server: "{{ _kanhe_packages.results[0] }}"
+
+- name: Check the server's OpenSSL dependency before unpacking anything
+  ansible.builtin.command:
+    argv: [/usr/bin/dpkg, --compare-versions, "{{ _kanhe_packages.results[2].stdout.split()[3] }}", ge, '3.5']
+  check_mode: false
+  changed_when: false
+
+- name: Record the version the API must report
+  ansible.builtin.set_fact:
+    _kanhe_installed: "{{ _server.stdout.split()[3] if _server.rc == 0 else '' }}"
+  vars:
+    _server: "{{ _kanhe_packages.results[0] }}"
+
+- name: Require the local binary to match the package database
+  ansible.builtin.command:
+    argv: [/usr/bin/kanhe, version, --json]
+  check_mode: false
+  changed_when: false
+  register: _kanhe_binary
+  failed_when: _kanhe_binary.rc != 0 or (_kanhe_binary.stdout | from_json).version != _kanhe_installed
+  when: _kanhe_installed != ''
+
+- name: Inspect the service configuration without transferring its contents
+  ansible.builtin.stat:
+    path: /etc/kanhe/serve.env
+    checksum_algorithm: sha256
+    get_mime: false
+  register: _kanhe_env
+  no_log: true
+
+- name: Reject a redirected or missing installed service configuration
+  ansible.builtin.assert:
+    that:
+      - >-
+        (not _kanhe_env.stat.exists and kanhe_mode == 'install' and _kanhe_packages.results[0].rc == 1) or
+        (_kanhe_env.stat.isreg | default(false) and _kanhe_env.stat.uid | default(-1) == 0)
+
+- name: Check the service, identity and local credential paths
+  when: kanhe_mode != 'install'
+  block:
+    - name: Require an explicit ledger and one member ID per Raft server
+      ansible.builtin.assert:
+        that:
+          - kanhe_ledger_id is string and kanhe_ledger_id is match('^[0-9a-f]{64}$')
+          - (kanhe_member_id is defined) == (groups.kanhe | length > 1)
+          - kanhe_mode != 'upgrade' or (kanhe_backup is string and kanhe_backup.startswith('/'))
+          - kanhe_configure | default(false) is boolean
+          - kanhe_mode == 'start' or not (kanhe_configure | default(false))
+
+    - name: Read service state without listing process arguments
+      ansible.builtin.command:
+        argv: [/usr/bin/systemctl, is-active, kanhe.service]
+      register: _kanhe_service
+      failed_when: >-
+        _kanhe_service.stdout != 'active' and
+        (kanhe_mode != 'start' or _kanhe_service.stdout != 'inactive')
+      check_mode: false
+      changed_when: false
+
+    - name: Check the local token file without reading it
+      ansible.builtin.stat:
+        path: "{{ kanhe_token_file | default('/etc/kanhe/ops.token') }}"
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: _kanhe_token
+
+    - name: Require a private root-owned token
+      ansible.builtin.assert:
+        that:
+          - _kanhe_token.stat.isreg | default(false)
+          - _kanhe_token.stat.path.startswith('/')
+          - _kanhe_token.stat.uid == 0
+          - _kanhe_token.stat.mode in ['0400', '0600']
+
+    - name: Build the host-local probe command
+      ansible.builtin.set_fact:
+        _kanhe_probe_args: >-
+          {{ ['--url', kanhe_url | default('http://127.0.0.1:8080'),
+              '--token-file', _kanhe_token.stat.path, '--ledger-id', kanhe_ledger_id]
+             + (['--member-id', kanhe_member_id | string] if kanhe_member_id is defined else [])
+             + (['--ca-file', kanhe_ca_file] if kanhe_ca_file is defined else []) }}
+        _kanhe_backup_args: >-
+          {{ ['--backup', kanhe_backup, '--max-backup-age', kanhe_max_backup_age | default(86400) | string]
+             if kanhe_mode == 'upgrade' else [] }}

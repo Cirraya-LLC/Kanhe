@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+---
+kanhe:
+  hosts:
+    ledger:
+      ansible_host: 192.0.2.10
+  vars:
+    kanhe_mode: install
+    kanhe_package: /srv/releases/kanhe_0.0.7_amd64.deb
+    # Fill in the verified ledger identity before start or upgrade.
+    kanhe_ledger_id: "replace-with-the-64-character-lowercase-ledger-id"
+    kanhe_url: http://127.0.0.1:8080
+    kanhe_token_file: /etc/kanhe/ops.token
+    # Required only for upgrade. This path is on the server.
+    kanhe_backup: /var/backups/kanhe/current.khb

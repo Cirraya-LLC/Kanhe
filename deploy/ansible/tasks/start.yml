@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+---
+- name: Identify the package default and the optional loopback configuration
+  ansible.builtin.set_fact:
+    _kanhe_factory_hash: >-
+      {{ lookup('ansible.builtin.file', playbook_dir ~ '/../../tools/package/linux/serve.env',
+                rstrip=false) | hash('sha256') }}
+    _kanhe_loopback_hash: >-
+      {{ lookup('ansible.builtin.file', playbook_dir ~ '/files/serve.env',
+                rstrip=false) | hash('sha256') }}
+
+- name: Check the pre-provisioned ledger for the loopback configuration
+  when: kanhe_configure | default(false)
+  block:
+    - name: Inspect only local file metadata
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      loop:
+        - /var/lib/kanhe/ledger/statements
+        - /etc/kanhe/log.key
+      register: _kanhe_files
+
+    - name: Require an existing ledger and restricted service key
+      ansible.builtin.assert:
+        that:
+          - _ledger.isreg | default(false) and _ledger.size > 0
+          - _ledger.pw_name == 'kanhe'
+          - _key.isreg | default(false) and _key.size > 0
+          - >-
+            (_key.pw_name == 'kanhe' and _key.mode in ['0400', '0600']) or
+            (_key.uid == 0 and _key.gr_name == 'kanhe' and _key.mode in ['0440', '0640'])
+          - kanhe_url | default('http://127.0.0.1:8080') == 'http://127.0.0.1:8080'
+          - kanhe_ca_file is not defined
+      vars:
+        _ledger: "{{ _kanhe_files.results[0].stat }}"
+        _key: "{{ _kanhe_files.results[1].stat }}"
+
+    - name: Protect existing and active configurations
+      ansible.builtin.assert:
+        that:
+          - >-
+            _kanhe_env.stat.checksum == _kanhe_loopback_hash or
+            (_kanhe_service.stdout == 'inactive' and _kanhe_env.stat.checksum == _kanhe_factory_hash)
+        fail_msg: Keep the existing configuration with kanhe_configure set to false.
+
+    - name: Verify the stopped ledger as the service user before changing the environment or starting it
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -IB
+          - "{{ _kanhe_scratch.path }}/guard.py"
+          - stopped
+          - --ledger-id
+          - "{{ kanhe_ledger_id }}"
+        expand_argument_vars: false
+      changed_when: false
+      when: _kanhe_service.stdout == 'inactive' and not ansible_check_mode
+
+    - name: Configure a first loopback start only over the untouched package default
+      ansible.builtin.copy:
+        src: serve.env
+        dest: /etc/kanhe/serve.env
+        owner: root
+        group: kanhe
+        mode: '0640'
+      when: _kanhe_env.stat.checksum == _kanhe_factory_hash
+      diff: false
+      no_log: true
+
+- name: Require an operator configuration or an explicit loopback first start
+  ansible.builtin.assert:
+    that:
+      - kanhe_configure | default(false) or _kanhe_env.stat.checksum != _kanhe_factory_hash
+
+- name: Show a pending service start
+  ansible.builtin.debug:
+    msg: The inactive service would start. Readiness can only be checked after startup.
+  changed_when: true
+  when: ansible_check_mode and _kanhe_service.stdout == 'inactive'
+
+# Avoid collecting systemd's full environment in a module result.
+- name: Start the existing ledger without changing the boot policy
+  ansible.builtin.command:
+    argv: [/usr/bin/systemctl, start, kanhe.service]
+  register: _kanhe_started
+  changed_when: true
+  when: not ansible_check_mode and _kanhe_service.stdout == 'inactive'

@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+---
+# The linear strategy gives every observation a barrier before the comparison.
+# Retry the entire group after a restart so samples cannot span two elections.
+- name: Collect one synchronized group observation
+  when: not _kanhe_after or not _kanhe_ready
+  vars:
+    _kanhe_all_replied: >-
+      {{ groups.kanhe | map('extract', hostvars, ['_kanhe_sample', 'rc']) | unique | list == [0] }}
+    _kanhe_accepted: "{{ _kanhe_all_replied and _kanhe_gate.rc | default(1) == 0 }}"
+  block:
+    # Collect every result before failing the whole group. A transient probe
+    # failure while the service starts must not abort the retry on other hosts.
+    - name: Verify the local node and optionally its signed backup
+      ansible.builtin.command:
+        argv: >-
+          {{ ['/usr/bin/python3', '-I', '-B', _kanhe_scratch.path ~ '/guard.py', 'probe',
+              '--version', _kanhe_installed] + _kanhe_probe_args
+             + ([] if _kanhe_after else _kanhe_backup_args) }}
+        expand_argument_vars: false
+      register: _kanhe_sample
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    - name: Require one consistent ledger, membership and commit position
+      ansible.builtin.command:
+        argv: >-
+          {{ [ansible_playbook_python, '-I', '-B', playbook_dir ~ '/files/guard.py', 'check']
+             + (['--version', _kanhe_version] if _kanhe_after else [])
+             + (['--target', hostvars[_kanhe_target].kanhe_member_id | string]
+                if _kanhe_after and groups.kanhe | length > 1 else []) }}
+        stdin: >-
+          {{ {'current': groups.kanhe | map('extract', hostvars, ['_kanhe_sample', 'stdout'])
+                         | map('from_json') | list,
+              'baseline': _kanhe_baseline | default([])} | to_json }}
+        expand_argument_vars: false
+      run_once: true
+      delegate_to: localhost
+      become: false
+      register: _kanhe_gate
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      when: _kanhe_all_replied
+
+    - name: Reject the whole group on any preflight or final observation failure
+      ansible.builtin.assert:
+        that: _kanhe_accepted
+        fail_msg: >-
+          {% for name in groups.kanhe if hostvars[name]._kanhe_sample.rc != 0 %}
+          {{ name }} returned {{ hostvars[name]._kanhe_sample.stderr | default('no probe result') }}
+          {% endfor %}
+          {{ _kanhe_gate.stderr | default('Group observation incomplete.') }}
+      when: _kanhe_final
+
+    - name: Record the last consistent state to detect regression
+      ansible.builtin.set_fact:
+        _kanhe_baseline: >-
+          {{ groups.kanhe | map('extract', hostvars, ['_kanhe_sample', 'stdout'])
+             | map('from_json') | list }}
+      when: _kanhe_accepted
+
+    - name: Wait for startup, election and catch-up
+      ansible.builtin.pause:
+        seconds: 3
+      when: _kanhe_after and not _kanhe_final and not _kanhe_accepted
+
+    - name: Record whether the observation passed
+      ansible.builtin.set_fact:
+        _kanhe_ready: "{{ _kanhe_accepted }}"

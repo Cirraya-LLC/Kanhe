@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+---
+# Advance only after checking the tagged workflow, provenance and upgrade path.
+_kanhe_version: "0.0.7"
+_kanhe_previous: "0.0.6"
+_kanhe_sha256: a75c6a3947fc8f1bd7c03e6ca8b4d221362ee2793eb900c8e70af4b2c4ffad75

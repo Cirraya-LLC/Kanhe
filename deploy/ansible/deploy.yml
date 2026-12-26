@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+---
+- name: Verify the complete Kanhe inventory before changing any server
+  hosts: kanhe
+  strategy: linear
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  vars_files: [release.yml]
+  tasks:
+    - name: Require one complete inventory and one operation
+      ansible.builtin.assert:
+        that:
+          - ansible_version.full is version('2.18', '>=')
+          - (ansible_play_hosts_all | sort) == (groups.kanhe | sort)
+          - kanhe_mode in ['install', 'start', 'upgrade']
+          - (groups.kanhe | map('extract', hostvars, 'kanhe_mode') | unique | length) == 1
+          - kanhe_mode == 'install' or (groups.kanhe | length) == 1 or
+            (kanhe_mode == 'upgrade' and (groups.kanhe | length) in [3, 5])
+        fail_msg: Use the entire kanhe group with a single operation. Never limit a rollout.
+
+    - name: Require one absolute controller package path for the group
+      ansible.builtin.assert:
+        that:
+          - kanhe_package is string and kanhe_package.startswith('/')
+          - (groups.kanhe | map('extract', hostvars, 'kanhe_package') | unique | length) == 1
+      when: kanhe_mode != 'start'
+
+    - name: Inspect the controller's offline package once
+      ansible.builtin.stat:
+        path: "{{ kanhe_package }}"
+        checksum_algorithm: sha256
+        get_mime: false
+      become: false
+      delegate_to: localhost
+      run_once: true
+      register: _kanhe_artifact
+      when: kanhe_mode != 'start'
+
+    - name: Require the pinned distribution for every host
+      ansible.builtin.assert:
+        that:
+          - _kanhe_artifact.stat.isreg | default(false)
+          - _kanhe_artifact.stat.checksum == _kanhe_sha256
+      when: kanhe_mode != 'start'
+
+    - name: Check prerequisites and installed versions
+      ansible.builtin.import_tasks: tasks/preflight.yml
+
+    # Keep all hosts in the linear play for parallel, synchronized observations.
+    # Exactly one host is allowed to mutate its package or service per iteration.
+    - name: Deploy in inventory order
+      block:
+        - name: Stage read-only checks even during a dry run
+          ansible.builtin.import_tasks: tasks/stage.yml
+          when: kanhe_mode != 'install'
+
+        - name: Verify and apply one member before advancing
+          ansible.builtin.include_tasks: tasks/member.yml
+          loop: "{{ groups.kanhe }}"
+          loop_control:
+            loop_var: _kanhe_target
+      always:
+        - name: Remove the temporary checks
+          ansible.builtin.file:
+            path: "{{ _kanhe_scratch.path }}"
+            state: absent
+          when: _kanhe_scratch.path is defined
+          check_mode: false
+          changed_when: false

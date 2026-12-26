@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+---
+kanhe:
+  vars:
+    kanhe_mode: upgrade
+    kanhe_package: /srv/releases/kanhe_0.0.7_amd64.deb
+    kanhe_ledger_id: "replace-with-the-64-character-lowercase-ledger-id"
+    kanhe_token_file: /etc/kanhe/ops.token
+    kanhe_ca_file: /etc/kanhe/ca.pem
+    kanhe_backup: /var/backups/kanhe/current.khb
+    kanhe_max_backup_age: 86400
+  # Use a distinct address and the existing Raft identity of each member.
+  hosts:
+    east:
+      ansible_host: 192.0.2.11
+      kanhe_member_id: 1
+      kanhe_url: https://east.example.org:8443
+    west:
+      ansible_host: 192.0.2.12
+      kanhe_member_id: 2
+      kanhe_url: https://west.example.org:8443
+    north:
+      ansible_host: 192.0.2.13
+      kanhe_member_id: 3
+      kanhe_url: https://north.example.org:8443

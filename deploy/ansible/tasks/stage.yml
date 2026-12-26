@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+---
+- name: Allocate a private directory under root-owned /run
+  ansible.builtin.tempfile:
+    path: /run
+    state: directory
+    prefix: kanhe-probe-
+  register: _kanhe_scratch
+  check_mode: false
+  changed_when: false
+
+- name: Copy only the read-only probe code into the temporary directory
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ _kanhe_scratch.path }}/{{ item | basename }}"
+    owner: root
+    group: root
+    mode: '0600'
+  loop:
+    - "{{ playbook_dir }}/files/guard.py"
+    - "{{ playbook_dir }}/../node_probe.py"
+  check_mode: false
+  changed_when: false
+  diff: false

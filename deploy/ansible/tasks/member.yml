@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+---
+- name: Decide which package changes are required before touching this member
+  ansible.builtin.set_fact:
+    _kanhe_change: "{{ hostvars[_kanhe_target]._kanhe_installed != _kanhe_version }}"
+
+- name: Verify all live members and their backups before the next package change
+  ansible.builtin.include_tasks: observe.yml
+  vars:
+    _kanhe_after: false
+    _kanhe_final: true
+  # A dry run or a fully current group needs only one backup replay per voter.
+  when:
+    - kanhe_mode == 'upgrade'
+    - _kanhe_target == groups.kanhe[0] or (_kanhe_change and not ansible_check_mode)
+
+- name: Refuse to advance without a successful group preflight
+  ansible.builtin.assert:
+    that: _kanhe_ready
+  when: kanhe_mode == 'upgrade'
+
+- name: Apply only the current target's package
+  ansible.builtin.include_tasks: package.yml
+  when: kanhe_mode != 'start' and inventory_hostname == _kanhe_target and _kanhe_change
+
+- name: Restart only the upgraded service
+  ansible.builtin.command:
+    argv: [/usr/bin/systemctl, restart, kanhe.service]
+  changed_when: true
+  when:
+    - kanhe_mode == 'upgrade' and _kanhe_change and not ansible_check_mode
+    - inventory_hostname == _kanhe_target
+
+- name: Start a prepared standalone ledger
+  ansible.builtin.include_tasks: start.yml
+  when: kanhe_mode == 'start'
+
+- name: Confirm readiness before advancing
+  when: >-
+    (kanhe_mode == 'upgrade' and _kanhe_change and not ansible_check_mode) or
+    (kanhe_mode == 'start' and (not ansible_check_mode or _kanhe_service.stdout == 'active'))
+  block:
+    - name: Await a consistent group observation
+      ansible.builtin.set_fact:
+        _kanhe_ready: false
+
+    - name: Retry the entire observation after a start or election
+      ansible.builtin.include_tasks: observe.yml
+      vars:
+        _kanhe_after: true
+        _kanhe_final: "{{ _kanhe_round == 10 }}"
+      loop: "{{ range(1, 11) | list }}"
+      loop_control:
+        loop_var: _kanhe_round
+
+    - name: Refuse to advance without a successful group check
+      ansible.builtin.assert:
+        that: _kanhe_ready
+  rescue:
+    - name: Stop only a standalone service first started by this play
+      ansible.builtin.command:
+        argv: [/usr/bin/systemctl, stop, kanhe.service]
+      changed_when: true
+      when: kanhe_mode == 'start' and _kanhe_started is changed
+
+    - name: Halt without changing another server or restoring any data
+      ansible.builtin.fail:
+        msg: "Readiness failed after {{ _kanhe_target }}. Inspect the service and ledger before resuming."
