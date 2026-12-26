@@ -187,7 +187,7 @@ void print_schedule(const Data& schedule) {
             std::println("    {} / {} ({})", task.at("name").dump(), task.at("title").dump(),
                          text(task, "reason"));
         }
-        if (!id.empty()) {
+        if (!id.empty() && person.at("former") == false) {
             for (std::size_t i = 0; i < days.size(); ++i) {
                 const auto minutes = person.at("minutes").at(i).get<std::uint64_t>();
                 if (minutes > capacity) {

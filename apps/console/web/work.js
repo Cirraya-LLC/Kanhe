@@ -186,7 +186,8 @@ function projectWork(data, { t, who }) {
         };
     });
     if (data.unread) {
-        items.push({
+        // Keep the inbox reachable even with a full project backlog.
+        items.unshift({
             id: data.latest, key: "notifications", title: t("work.unread", { n: data.unread }),
             group: "mine", owner: who.user, stage: t("project.notifications"), note: t("work.inApp"),
             href: "#/projects", action: t("project.notifications"),
@@ -459,7 +460,10 @@ export function workQueue(area, context) {
             compact.options[views.indexOf(name)].textContent = button.textContent;
         }
         compact.value = selectedView;
-        visible = candidates.filter((item) => matches(selectedView, item)).sort(compareWork);
+        visible = candidates.filter((item) => matches(selectedView, item));
+        // The project source already ranks incoming handovers and urgent
+        // tasks before taking the first 200. Preserve that order on its own.
+        if (source.value !== "projects") visible.sort(compareWork);
         empty.hidden = !!visible.length;
         split.hidden = !visible.length;
         const hadFocus = rowList.contains(document.activeElement);

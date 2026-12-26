@@ -4224,6 +4224,59 @@ TEST_CASE("discussion respects thread boundaries and private read markers", "[co
     }
 }
 
+TEST_CASE("a discussion update cannot leave only some of its recipients notified",
+          "[console][projects]") {
+    using Json = nlohmann::json;
+    ProjectTeam team;
+    team.create();
+    team.post(team.manager, {{"action", "comment"}, {"text", "Initial discussion"}});
+    const auto file = team.w.state / "projects.json";
+    auto state = Json::parse(kanhe::client::read_file(file));
+    auto& project = state["projects"][0];
+    auto& comments = project["comments"];
+    auto entry = comments.at(0);
+    const Json post{
+        {"action", "comment"}, {"text", "Check this"}, {"mentions", {team.ali, team.jo}}};
+
+    SECTION("the workspace is one byte short even after expiring older history") {
+        // Measure the actual edit with both notices and only its newest event.
+        team.post(team.manager, post);
+        auto minimum = Json::parse(kanhe::client::read_file(file));
+        REQUIRE(minimum["notifications"].size() == 2);
+        auto& events = minimum["projects"][0]["events"];
+        events.erase(events.begin() + 1, events.end());
+        team.revision = project["revision"];
+
+        // The final newline takes the encoded file one byte over the ordinary budget.
+        constexpr std::size_t budget = 8 * 1024 * 1024 - 128 * 1024;
+        const auto padding = budget - minimum.dump().size();
+        entry["text"] = std::string(4096, 'x');
+        const auto width = entry.dump().size() + 1; // Include the comma.
+        for (std::size_t i = 0; i < padding / width; ++i) {
+            entry["id"] = std::format("{:064x}", i + 1);
+            comments.push_back(entry);
+        }
+        project["description"] = std::string(padding % width, 'x');
+    }
+    SECTION("the discussion alone has more recipients than the shared inbox allows") {
+        auto users = console::load_people(team.w.state);
+        for (unsigned i = 1; i <= 2048; ++i) {
+            const auto name = std::format("Participant{}", i);
+            users.users.push_back({name, console::Role::member, i, {}, {}, {}});
+            entry["id"] = std::format("{:064x}", i);
+            entry["author"] = std::format("{}:{}", i, name);
+            comments.push_back(entry);
+        }
+        console::save_people(team.w.state, users);
+    }
+    kanhe::client::write_file(file, kanhe::as_bytes(state.dump()), true);
+    CHECK(team.post(team.manager, post, 409)["error"]["code"] == "limit");
+
+    // An administrator can still withdraw an old comment in either case.
+    team.post(team.manager, {{"action", "remove_comment"}, {"comment", comments[1]["id"]}});
+    CHECK(team.view(team.manager)["projects"][0]["comments"][1]["removed"] == true);
+}
+
 TEST_CASE("schedules require a complete seven-day window and a daily capacity",
           "[console][projects]") {
     ProjectTeam team;
@@ -4375,6 +4428,53 @@ TEST_CASE("a schedule separates unassigned work, old accounts and tasks without 
     CHECK(rows[4]["tasks"][0]["reason"] == "undated");
     CHECK(rows[4]["tasks"][1]["reason"] == "unestimated");
     CHECK(rows[4]["minutes"] == Json::array({1, 1, 0, 0, 0, 0, 0}));
+}
+
+TEST_CASE("a long backlog keeps handovers and urgent work at the top of the queue",
+          "[console][projects]") {
+    using Json = nlohmann::json;
+    ProjectTeam team;
+    team.create();
+    team.post(team.manager, {{"action", "create_task"}, {"title", "Routine"}});
+    const auto transfer = team.post(team.manager, {{"action", "create_task"},
+                                                   {"title", "Review"},
+                                                   {"owner", team.ali},
+                                                   {"description", "Review the full design"}})
+                              .at("task");
+    team.post(team.author, {{"action", "offer"},
+                            {"task", transfer},
+                            {"to", team.jo},
+                            {"note", "Read the shared draft"}});
+    const auto urgent =
+        team.post(team.manager,
+                  {{"action", "create_task"}, {"title", "Repair"}, {"priority", "urgent"}})
+            .at("task");
+
+    // Seed a long prefix in one write, keeping the actual handover and notices.
+    const auto file = team.w.state / "projects.json";
+    auto state = Json::parse(kanhe::client::read_file(file));
+    auto& tasks = state.at("projects").at(0).at("tasks");
+    auto backlog = Json::array();
+    for (unsigned i = 0; i < 201; ++i) {
+        auto copy = tasks.at(0);
+        copy["id"] = std::format("{:064x}", i + 1);
+        backlog.push_back(std::move(copy));
+    }
+    tasks.insert(tasks.begin(), backlog.begin(), backlog.end());
+    kanhe::client::write_file(file, kanhe::as_bytes(state.dump()), true);
+
+    const auto reply = team.w.get(team.path + "/work", team.other);
+    REQUIRE(reply.status == 200);
+    const auto queue = json_of(reply);
+    CHECK(queue.at("complete") == false);
+    const auto& items = queue.at("items");
+    REQUIRE(items.size() == 200);
+    CHECK(items[0]["id"] == transfer);
+    CHECK(items[0]["incoming"] == true);
+    CHECK(items[1]["id"] == urgent);
+    CHECK_FALSE(items[0].contains("description"));
+    CHECK(body(reply).find("Read the shared draft") == std::string::npos);
+    CHECK(team.view(team.other)["projects"][0]["tasks"].size() == 204);
 }
 
 TEST_CASE("a damaged project file cannot silently become an empty workspace",

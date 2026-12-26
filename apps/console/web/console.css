@@ -441,7 +441,7 @@ main > form:not(.search, .rules-form) { max-width: 46rem; }
 :is(.error, .notice) > :last-child { margin-bottom: 0; }
 .problem { margin: 0.25rem 0; font-weight: 600; }
 .problem.warning { color: var(--muted); }
-.notice + .page-head { margin-top: 1.25rem; }
+.notice:not([hidden]) + .page-head { margin-top: 1.25rem; }
 #keys-locked { font-weight: 600; }
 ul.approvals { list-style: none; margin: 0; padding: 0; }
 .events li, ul.ranges li { margin: 0.5rem 0; }
@@ -994,7 +994,11 @@ td a { display: inline-block; padding-block: 0.45rem; }
 .project-timeline > div:first-child { background: var(--subtle); font-size: 0.8125rem; }
 .project-timeline > div:first-child > span { display: flex; flex-wrap: wrap; justify-content: space-between; }
 .project-timeline small { display: block; }
-.project-timeline svg { width: 100%; height: 0.75rem; background: var(--face); fill: var(--accent); }
+.project-timeline svg { width: 100%; height: 1.25rem; background: var(--face); fill: var(--accent); }
+.project-timeline .tick { vector-effect: non-scaling-stroke; stroke: var(--line); }
+.project-timeline .today { vector-effect: non-scaling-stroke; stroke: var(--danger); stroke-width: 2; }
+.project-timeline .milestone { stroke: var(--surface); stroke-width: 1; }
+.project-timeline [data-status="done"] svg { fill: var(--secondary); }
 .project-timeline [data-status="blocked"] svg { fill: var(--ochre); }
 .project-timeline [data-status="cancelled"] svg { fill: var(--muted); }
 

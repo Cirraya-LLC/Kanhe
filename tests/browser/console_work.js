@@ -173,6 +173,22 @@ async function checkProjectWork(page, data) {
   await future.click();
   assert.equal(await work.locator(".work-preview a.button").getAttribute("href"), `#/projects/${id(20)}/${id(23)}`);
   await work.getByRole("button", { name: "Reset" }).click();
+  // The combined queue ranks blockers first, but the dedicated project
+  // source preserves the service's handover and priority order.
+  data.projects.items = [
+    { ...offered, id: id(24), title: "Undated" },
+    { ...task, id: id(22), title: "Expedite", priority: "urgent" },
+    { ...task, id: id(27), title: "Waiting", status: "blocked" },
+  ];
+  data.projects.unread = 2;
+  data.projects.latest = id(28);
+  await refresh(page);
+  assert.match(await rows(page).first().innerText(), /Waiting/);
+  await work.getByLabel("Source", { exact: true }).selectOption("projects");
+  assert.deepEqual(await rows(page).locator(".work-description strong").allTextContents(), [
+    "Unread project updates · 2", "Open day · Undated", "Open day · Expedite", "Open day · Waiting",
+  ]);
+  await work.getByRole("button", { name: "Reset" }).click();
   data.projects = empty().projects;
   await refresh(page);
   await work.getByText(emptyText).waitFor();

@@ -114,7 +114,8 @@ Json load(const fs::path& directory) {
     }
 }
 
-void save(const fs::path& directory, Json& state, const Json& command) {
+void save(const fs::path& directory, Json& state, const Json& command,
+          std::size_t new_notifications) {
     // Check the merged result, not just the patch. A change to one task
     // can invalidate the prerequisites of a different one.
     validate_state(state);
@@ -133,17 +134,19 @@ void save(const fs::path& directory, Json& state, const Json& command) {
                  : std::clamp<std::uintmax_t>(previous, max_bytes - 128 * 1024, max_bytes);
     auto encoded = state.dump() + "\n";
     while (encoded.size() > budget) {
-        auto shorten = [](Json& list) {
-            if (list.size() <= 1) {
+        auto shorten = [](Json& list, std::size_t keep) {
+            if (list.size() <= keep) {
                 return false;
             }
-            list.erase(list.begin() + static_cast<Json::difference_type>(list.size() / 2),
-                       list.end());
+            const auto cut = std::max(keep, list.size() / 2);
+            list.erase(list.begin() + static_cast<Json::difference_type>(cut), list.end());
             return true;
         };
-        bool changed = shorten(state["notifications"]);
+        // All recipients of this edit are at the front. If they cannot
+        // fit together, reject the edit instead of dropping some recipients.
+        bool changed = shorten(state["notifications"], std::max<std::size_t>(1, new_notifications));
         for (auto& project : state["projects"]) {
-            changed = shorten(project["events"]) || changed;
+            changed = shorten(project["events"], 1) || changed;
         }
         require_space(changed);
         encoded = state.dump() + "\n";
@@ -195,6 +198,8 @@ public:
     Edit(const Team& team, const Json& command, protocol::Timestamp at, ledger::Entropy& entropy)
         : team_(team), cmd_(command), action_(str(command, "action")), now_(at), entropy_(entropy) {
     }
+
+    std::size_t new_notifications() const { return recipients_.size(); }
 
     Json apply(Json& state) {
         if (action_ == "read") {
@@ -463,6 +468,11 @@ private:
             participants(task);
             task["updated"] = now_;
         }
+        // A retraction must still be possible in a very large discussion.
+        // Notify the author and people responsible for this work directly.
+        if (action_ == "remove_comment") {
+            return;
+        }
         for (const auto& other : comments) {
             if (other.at("task") == task_ && !other.at("removed").get<bool>()) {
                 notify(str(other, "author"));
@@ -511,12 +521,10 @@ private:
         if (recipients_.empty()) {
             return;
         }
+        require_space(recipients_.size() <= max_notifications);
         Json latest = Json::array();
         std::map<std::string, std::size_t> counts;
         for (const auto& [to, why] : recipients_) {
-            if (latest.size() == max_notifications) {
-                break;
-            }
             latest.push_back(Json{{"id", next_id()},
                                   {"task", task_},
                                   {"action", why},
@@ -574,9 +582,10 @@ nlohmann::json change_project(const fs::path& directory,
     allowed(team.write, "viewers may read projects but cannot change them");
     auto state = load(directory);
     const auto now = clock.now();
-    const auto result = Edit(team, command, now, entropy).apply(state);
+    Edit edit(team, command, now, entropy);
+    const auto result = edit.apply(state);
     const auto& action = str(command, "action");
-    save(directory, state, command);
+    save(directory, state, command, edit.new_notifications());
     if (action != "read") {
         record_activity(directory, {now, session ? session->user : std::string(cli),
                                     "projects." + action, result});

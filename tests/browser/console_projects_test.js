@@ -95,9 +95,26 @@ async function views(page, first, second, last) {
       for (const id of [first, second, last]) await row(page, id).first().waitFor();
       if (view === "calendar") {
         assert.equal(await page.locator('[data-date="2027-07-14"] [data-task="' + second + '"]').count(), 1);
+      } else if (view === "timeline") {
+        assert.equal(await page.locator(".project-timeline [data-task]").first().getAttribute("data-task"), first);
+        assert.equal(await row(page, last).locator("svg .milestone").count(), 1);
+        assert.equal(await row(page, last).locator('a[href$="/' + second + '"]').count(), 1);
       }
     }
   }
+  // Find a task outside the displayed month, then browse away deliberately.
+  await page.locator("#project-view-calendar").click();
+  const month = page.locator('#project-results input[type="month"]');
+  await button(page, "Next month").click();
+  assert.equal(await month.inputValue(), "2027-08");
+  await page.locator("#project-search").fill("guest");
+  assert.equal(await month.inputValue(), "2027-07");
+  assert.equal(await row(page, second).count(), 1);
+  await button(page, "Next month").click();
+  await page.locator("#project-view-list").click();
+  await page.locator("#project-view-calendar").click();
+  assert.equal(await month.inputValue(), "2027-08");
+  await page.locator("#project-search").fill("");
   await page.locator("#project-view-board").click();
   await page.locator("#project-filter-focus").selectOption("waiting");
   assert.equal(await row(page, last).count(), 1);
@@ -119,6 +136,13 @@ async function views(page, first, second, last) {
   assert.equal(await control(page, "status").locator('option[value="done"]').isDisabled(), true);
   await page.keyboard.press("Escape");
   await row(page, second).locator(".project-move").press("Enter");
+  // Cancel and reopen in the same frame, before a queued close event fires.
+  const editors = await row(page, second).locator(".project-move").evaluate((move) => {
+    document.querySelector('#project-editor .actions button[type="button"]').click();
+    move.click();
+    return document.querySelectorAll("#project-editor").length;
+  });
+  assert.equal(editors, 1);
   await control(page, "status").selectOption("doing");
   await submit(page);
   await page.locator('[data-status="doing"] [data-task="' + second + '"]').waitFor();
@@ -172,10 +196,23 @@ async function handover(owner, clara, kim, project, task, to) {
   await kim.locator(".work-refresh:enabled").waitFor();
   assert.equal(await kim.locator(".work-row:focus").count(), 1);
   await open(kim);
+  // A direct queue action should reveal messages even after closing the
+  // inbox to work on the team schedule.
+  await kim.locator("#project-notifications[open] summary").click();
+  await kim.locator("#project-schedule").click();
+  await kim.locator('#nav [data-route="home"]').click();
+  await kim.locator(".work-refresh:enabled").waitFor();
+  await kim.locator(".work-filters input[type=search]").fill("Unread project updates");
+  await kim.locator(".work-row").filter({ hasText: "Unread project updates" }).press("Enter");
+  await kim.locator("#project-notifications[open]:focus").waitFor();
+  assert.equal(await kim.locator("#project-schedule-panel").count(), 1);
   // A new mention races with clearing the messages shown on the page.
   const revision = (await snapshot(clara)).projects[0].revision;
   assert.equal((await api(clara, "projects", { action: "comment", project, revision,
     text: "Please check the venue too.", mentions: [to] })).status, 200);
+  await kim.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await kim.locator("#project-updates").waitFor();
+  assert.doesNotMatch(await kim.locator("#project-updates").innerText(), /null/);
   const oldInbox = await kim.locator("#project-notifications").elementHandle();
   await kim.locator("#project-read-all").click();
   await oldInbox.waitForElementState("hidden");

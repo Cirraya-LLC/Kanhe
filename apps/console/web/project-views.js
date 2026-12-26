@@ -199,35 +199,64 @@ function workload(ctx, tasks) {
     return el("div", { class: "project-workload" }, rows);
 }
 
-// Align every bar to the same interval. A lone start or due date is a point,
-// not an inferred duration. The task name and dates remain visible as text.
+// Each scheduled day has the same width, including both endpoints.
+// A single date occupies one day. A milestone marks the end of a task.
 function timeline(ctx, tasks) {
-    const { el, p, link, schedule, date } = ctx;
+    const { el, p, link, schedule, date, byId, person, today } = ctx;
     const dates = tasks.flatMap((task) => [task.start, task.due]).filter(Boolean).sort();
-    if (!dates.length) return el("p", { class: "hint", text: p("emptySchedule") });
+    if (!dates.length) return el("div", {}, el("p", { class: "hint", text: p("emptySchedule") }), list(ctx, tasks));
     const first = day(dates[0]);
-    const span = day(dates.at(-1)) - first;
-    const position = (str) => span === 0 ? 500 : Math.round((day(str) - first) * 986 / span);
+    const start = (task) => task.start || task.due;
+    const offset = (value) => (day(value) - first) / 86400000;
+    const count = offset(dates.at(-1)) + 1;
+    const x = (i) => Math.round(i * 1000 / count);
+    const mark = (name, attrs) => {
+        const node = document.createElementNS("http://www.w3.org/2000/svg", name);
+        for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+        return node;
+    };
     const bar = (task) => {
-        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-        svg.setAttribute("viewBox", "0 0 1000 12");
-        svg.setAttribute("preserveAspectRatio", "none");
-        svg.setAttribute("aria-hidden", "true");
-        if (anchor(task)) {
-            const rect = document.createElementNS(svg.namespaceURI, "rect");
-            const x = position(task.start || task.due);
-            rect.setAttribute("x", x);
-            rect.setAttribute("width", 14 + position(anchor(task)) - x);
-            rect.setAttribute("height", "12");
-            svg.append(rect);
+        const svg = mark("svg", { viewBox: "0 0 1000 20", preserveAspectRatio: "none", "aria-hidden": "true" });
+        if (!anchor(task)) return svg;
+        const end = offset(anchor(task));
+        const left = Math.min(997, x(offset(start(task))));
+        if (count > 1) {
+            // Short ranges use weekly ticks. Keep large timelines bounded.
+            const step = Math.ceil(count / 70) * 7;
+            for (let i = step; i < count; i += step) {
+                svg.append(mark("path", { d: `M${x(i)} 0v20`, class: "tick" }));
+            }
+        }
+        if (!task.milestone || start(task) !== anchor(task)) {
+            svg.append(mark("rect", { x: left, y: 4, width: Math.max(3, x(end + 1) - left), height: 12 }));
+        }
+        if (task.milestone) {
+            const mid = Math.max(12, Math.min(988, x(end + 0.5)));
+            svg.append(mark("path", { d: `M${mid} 0l12 10 -12 10 -12 -10Z`, class: "milestone" }));
+        }
+        if (dates[0] <= today && today <= dates.at(-1)) {
+            svg.append(mark("path", { d: `M${x(offset(today) + 0.5)} 0v20`, class: "today" }));
         }
         return svg;
     };
+    const row = (task) => {
+        const deps = task.depends.map((id) => byId.get(id));
+        return el("div", { "data-task": task.id, "data-status": task.status },
+            el("span", {}, link(task),
+                el("small", { text: [person(task.owner), p(`status.${task.status}`),
+                    task.milestone ? p("milestone") : ""].filter(Boolean).join(" · ") }),
+                el("small", { text: schedule(task) }),
+                deps.length ? el("small", {}, p("depends"), " → ",
+                    deps.map((dep, i) => el("span", {}, i ? ", " : "", link(dep)))) : null),
+            bar(task));
+    };
+    const ordered = [...tasks].sort((a, b) => (start(a) || "z").localeCompare(start(b) || "z"));
     return el("div", { class: "project-timeline" },
         el("div", {}, el("strong", { text: p("task") }),
-            el("span", {}, date(dates[0]), el("span", { text: date(dates.at(-1)) }))),
-        tasks.map((task) => el("div", { "data-task": task.id, "data-status": task.status },
-            el("span", {}, link(task), el("small", { text: schedule(task) })), bar(task))));
+            el("span", {}, date(dates[0]), dates[0] <= today && today <= dates.at(-1) ?
+                el("span", { text: p("today") + " · " + date(today) }) : null,
+                count > 1 ? el("span", { text: date(dates.at(-1)) }) : null)),
+        ordered.map(row));
 }
 
 const views = { list, board, calendar, timeline, workload };
@@ -271,7 +300,9 @@ export function taskViews(ctx) {
         const mode = filters.view ?? "list";
         for (const tab of tabs.children) tab.setAttribute("aria-pressed", String(tab.dataset.view === mode));
         const word = query.value.trim().toLocaleLowerCase();
-        Object.assign(filters, { query: query.value, owner: owner.value, status: status.value, focus: focus.value });
+        const values = { query: query.value, owner: owner.value, status: status.value, focus: focus.value };
+        const changed = Object.keys(values).some((key) => filters[key] !== values[key]);
+        Object.assign(filters, values);
         const assignee = owner.value === "free" ? "" : owner.value === "me" ? data.me : owner.value;
         const matches = (task) => {
             if (owner.value && task.owner !== assignee) return false;
@@ -290,6 +321,12 @@ export function taskViews(ctx) {
         const shown = tasks.filter(matches).sort((a, b) =>
             Number(finished(a)) - Number(finished(b)) || (anchor(a) || "9999-99-99").localeCompare(anchor(b) || "9999-99-99") ||
             priorities.indexOf(b.priority) - priorities.indexOf(a.priority) || a.title.localeCompare(b.title));
+        // Follow a match after filtering, but respect deliberate month changes
+        // when returning from a task or switching between views.
+        if (changed && filters.month && !shown.some((task) => anchor(task).startsWith(filters.month))) {
+            const match = shown.find(anchor);
+            if (match) filters.month = anchor(match).slice(0, 7);
+        }
         reset.hidden = !word && !owner.value && !status.value && !focus.value;
         counter.textContent = p("shown", { n: shown.length, total: tasks.length });
         results.replaceChildren(shown.length ? views[mode](ctx, shown)

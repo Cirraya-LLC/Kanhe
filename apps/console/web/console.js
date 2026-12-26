@@ -8138,6 +8138,7 @@ async function route() {
         await (thing ? thingScreen(thing[1])
             : project ? projectsPage({
                 api, t, el, icon, timeText, show, language: state.language, who: state.who,
+                inboxTarget: workTarget("projects/notifications"),
                 current: () => visit === navigation && projectToken === stored(sessionStorage, SESSION),
                 expired: expiredSession,
                 roleChanged() {

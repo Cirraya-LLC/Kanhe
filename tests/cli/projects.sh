@@ -219,5 +219,6 @@ users.write_text(json.dumps(data))
 rows = {person["id"]: person for person in run(*schedule)["people"]}
 assert rows["23:Alex"]["former"] and rows["23:Alex"]["minutes"][0] == 55
 assert not rows["24:Alex"]["tasks"]
+assert "over capacity" not in run(*schedule, "--capacity", "30", raw=True)
 print("Shared projects, schedules, task handovers, discussions and sealed restore passed.")
 PY

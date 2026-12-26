@@ -3,7 +3,7 @@
 
 // Shared planning is editable. Links open the existing screens where the
 // console checks authority and the user can review a separate signed action.
-import { activity, discussion, notifications, transfer } from "./project-discussion.js";
+import { activity, discussion, notifications, transfer, watchInbox } from "./project-discussion.js";
 import { teamSchedule } from "./project-schedule.js";
 import { finished, moveRestriction, priorities, progress, states, taskFlags, taskViews } from "./project-views.js";
 
@@ -112,6 +112,7 @@ export async function projectsPage(context, projectId, taskId) {
             const ctx = { ...context, p, button, refresh, home, date, schedule, minutes, href, load, data, project,
                 task, byId, person, writable, canEdit, blocked, link, title, today, filters, editor, action, move, read };
             screen = el("div", { id: "projects" }, project ? details(ctx) : index(ctx));
+            watchInbox(ctx, screen);
             show(screen);
             if (comment) document.getElementById(`project-comment-${comment}`)?.focus();
         } catch (error) {
@@ -415,7 +416,7 @@ function edit(ctx, action, options = {}) {
     const notice = el("div");
     const save = el("button", { type: "submit", class: "primary",
         text: action.startsWith("edit_") || action.startsWith("create_") ? t("settings.save") : title });
-    const cancel = button(t("approve.cancel"), () => dialog.close());
+    const cancel = button(t("approve.cancel"), dismiss);
     const subtitle = task?.title ?? (action === "create_project" ? "" : project.title);
     const form = el("form", { id: "project-editor", autocomplete: "off", novalidate: true },
         heading, subtitle ? el("strong", { text: subtitle }) : null,
@@ -429,9 +430,16 @@ function edit(ctx, action, options = {}) {
     let reloadOnClose = false;
     let busy = false;
     const active = () => current() && dialog.open && dialog.isConnected;
+    function dismiss() {
+        // Native close events run on a later frame. Release the field IDs
+        // now so a fast second edit cannot address the previous form.
+        dialog.close();
+        dialog.remove();
+        if (reloadOnClose && current()) load();
+    }
     const refresh = () => {
         reloadOnClose = true;
-        dialog.close();
+        dismiss();
     };
     const failed = (text, control) => {
         const alert = el("div", { class: "error", role: "alert", tabindex: -1 }, el("p", { text }), control);
@@ -492,7 +500,7 @@ function edit(ctx, action, options = {}) {
                 }
             }
             if (claim) patch.owner = data.me;
-            if (!Object.keys(patch).length) return dialog.close();
+            if (!Object.keys(patch).length) return dismiss();
             // A mentions-only change still needs the text from this revision.
             if (action === "edit_comment") patch.text ??= reviewed.text;
         }
@@ -512,7 +520,7 @@ function edit(ctx, action, options = {}) {
                 throw new Error("Incomplete project confirmation");
             }
             reloadOnClose = false;
-            dialog.close();
+            dismiss();
             if (action === "create_project" || action === "create_task") {
                 if (action === "create_project") ctx.filters.collection = "active";
                 location.hash = href(result.project, result.task);
@@ -554,11 +562,10 @@ function edit(ctx, action, options = {}) {
             }
         }
     });
-    dialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
-    dialog.addEventListener("close", () => {
-        dialog.remove();
-        if (reloadOnClose && current()) load();
-    }, { once: true });
+    dialog.addEventListener("cancel", (event) => {
+        event.preventDefault();
+        if (!busy) dismiss();
+    });
     document.getElementById("projects").append(dialog);
     dialog.showModal();
 }

@@ -7,6 +7,41 @@ function eventText({ p, person }, item) {
     return p(`event.${item.action}`, { name: person(item.actor) });
 }
 
+// Returning to a shared workspace can reveal new messages. Avoid a timer:
+// background reads would continually extend the session's idle deadline.
+const inboxChecks = new WeakMap();
+window.addEventListener("focus", () => inboxChecks.get(document.getElementById("projects"))?.());
+
+export function watchInbox(ctx, screen) {
+    const { data, el, api, current, expired, t, button, load } = ctx;
+    if (!data.write) return;
+    const latest = data.notifications.find((item) => !item.read)?.id ?? "";
+    const notice = el("div", { id: "project-updates", class: "notice", role: "status", hidden: true });
+    screen.prepend(notice);
+    let pending = false;
+    const active = () => current() && screen.isConnected && !screen.inert;
+    inboxChecks.set(screen, async () => {
+        if (!active() || pending || document.hidden) return;
+        pending = true;
+        try {
+            const next = await api("GET", "projects/work");
+            if (!active()) return;
+            if (next.role !== data.role) return ctx.roleChanged();
+            notice.hidden = !next.unread || next.latest === latest;
+            if (!notice.hidden) {
+                notice.replaceChildren(el("span", { text: t("work.unread", { n: next.unread }) }), " ",
+                    button(t("work.refresh"), () => load()));
+                if (ctx.project) notice.append(" ", ctx.home());
+            }
+        } catch (error) {
+            if (active() && error.status === 401) expired();
+            // A temporary outage must leave the current page and editor intact.
+        } finally {
+            pending = false;
+        }
+    });
+}
+
 export function notifications(ctx) {
     const { el, p, button, data, timeText, read, href, filters } = ctx;
     const projects = new Map(data.projects.map((project) => [project.id, project]));
@@ -22,7 +57,7 @@ export function notifications(ctx) {
             !item.read && data.write ? button(p("read"), () => read(item.id)) : null);
     });
     const panel = el("details", { id: "project-notifications", class: "project-box",
-        open: filters.notifications ?? unread > 0 },
+        "data-work-item": ctx.inboxTarget, open: ctx.inboxTarget || (filters.notifications ?? unread > 0) },
         el("summary", {}, p("notifications"), el("span", { text: p("unread", { n: unread }) })),
         unread && data.write ? button(p("readAll"), () => read("all"), { id: "project-read-all" }) : null,
         items.length ? el("ul", { class: "project-feed" }, items)
