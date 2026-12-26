@@ -85,7 +85,7 @@ without reloading the page.
 
 ### Work queue
 
-Choose **Mine** to see what you can review for approval. **Team** includes requests
+Choose **Mine** to see your assigned case steps and approvals. **Team** includes requests
 for the organization's consent, documents to share or collect, and automation that
 needs attention. **Waiting** includes approvals you sent, requests to other parties
 and open executor requests. **Urgent** cuts across those views, showing blocked
@@ -101,12 +101,84 @@ the sources again and returns to the item if it is still open. The selected view
 and source survive a reload in this tab. The search text and selection stay in
 memory until reload or sign-out.
 
-Expand the check time to see each source's status. **Refresh** checks all four.
+Expand the check time to see each source's status. **Refresh** checks all five.
 If a party is unreachable, a request cannot be verified or a scan is incomplete,
 an empty list cannot tell you that all work is done. **Retry** reads just that
 source. It never submits an approval, grants access or answers a request. An
 overdue request can still have succeeded outside the ledger. Check the external
 result before attempting it again.
+
+### Cases
+
+A case is an instance of deployed rules with a public reference on its signed
+creation. The [purchase walkthrough](../../examples/procure-to-pay/README.md#run-a-case-in-the-console)
+provides a working template, a diagram, six forms and a local simulator.
+Use a current source build for this walkthrough. The 0.0.7 alpha packages
+predate the case screen.
+
+1. In **Rules**, choose the creation link under a deployment. Enter a short
+   **Case reference** safe for everyone on the ledger to read. Select documents
+   by their public numbers and people by name. Use the identifier beside a
+   duplicate name to tell people apart. Check the terms before signing.
+2. In **Home → Work queue**, choose **Cases** and search by reference. Press
+   Enter to open a row. A pending approval or request appears once in the
+   combined list. Its case stays accessible in **Cases**. A reference is a
+   label and can repeat. Every link and action uses the full instance ID.
+3. Check the next step, responsible person, amounts, linked documents and
+   **Signed history**. The action button moves keyboard focus to the current
+   form or approval. For an action that takes a document, **Register a document**
+   carries the case reference into a compatible form. Return after signing and
+   select the new document. Registration by itself never advances the case.
+4. Review the destination, latest entry and arguments at confirmation. The
+   console checks the version again when preparing the call. With the browser
+   verifier installed, it also checks selected people, document IDs, a
+   reconciliation reference and the exact proposal against the signing bytes.
+   Always review the displayed amounts and units yourself. If somebody
+   acted first, refresh and review the changed state before trying again.
+   Compare any returned receipt to the independent record before reconciling.
+5. Completed cases leave the queue. Search the rules view in **Things** by
+   exact reference to reopen one. The queue reads up to 100 open cases and
+   warns when more exist or the index is behind. Direct links and the other
+   sources remain usable if the index is offline.
+
+**Evidence files.** Choose **Review proof files** to see the field names you
+can disclose. All boxes start clear, including after a refresh. Check the
+intended recipient and every field. Original files stay out of this export.
+A revoked or replaced document, or one without a matching public `case_ref`,
+can contribute public evidence only. A missing or broken link prevents a
+complete export. Check the signed history before proceeding.
+Save each proof separately or, where the browser offers it, use
+**Save to empty folder**. All files must match one
+reviewed checkpoint. If collection stops or the ledger changes, discard the
+partial set and start in a fresh directory. An administrator can refresh an
+older checkpoint by collecting a new set. **Share proof** still saves just
+the instance history. A recipient should verify each file against an independently
+obtained ledger ID and compare the checkpoint sizes and roots.
+
+**Access.** In **People**, select the document kinds and deployments a member
+needs, then choose individual actions or enter one function name per line.
+Review the scope before signing. Under the selected rules, `approve` lets the
+member submit a vote. The contract decides whether that vote counts. Narrower
+grants do not remove earlier permissions. Review and withdraw broader grants
+separately. Case links give no additional access to private fields.
+
+**Writing a template.** Any referenced instance is searchable. A guided Bo
+template can expose public fields `next_action` and `next_role`. The latter
+names a person or person-list field. Empty names suspend the guided step
+while an external request is open. `remaining` can show a nonnegative count.
+`receipt_id` after a successful answer can prefill a `reference_id` input
+for review. Use `*_record` or `*_records` for full document IDs. Explicit
+links in signed arguments and current state supply the document list.
+For a required `X_record`, a public `case_ref` and a kind named `*.X/1`
+let the picker narrow suggestions. A shared label alone never attaches
+a document. Check every condition in the rules and in the receiving
+application. Display hints do not enforce authorization or matching.
+
+The CLI uses the same data. For example, use `kanhe-index search instances
+--reference AP-1 --json` for an exact lookup, then `kanhe contract instance ID
+--json` to inspect an instance. The [contract commands](../../README.md#command-line)
+and the [example](../../examples/procure-to-pay/README.md#verify-offline)
+cover issuance, approval and independent verification.
 
 ## What it does
 

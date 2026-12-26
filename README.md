@@ -59,6 +59,10 @@ both. The build checks this direction. Shared by all four: the specification (`s
 vectors (`testvectors/`), the [examples](examples/), the tests, and the tools. Beside them,
 [a second verifier](verifiers/python/README.md), written in Python from the specification alone.
 
+To try a complete team workflow, follow [one purchase in the console](examples/procure-to-pay/README.md#run-a-case-in-the-console)
+from a short delivery to a reconciled receipt. The [web and desktop work queue](apps/console/README.md#cases)
+opens the same signed case for each person. The example simulates settlement locally.
+
 ## Why
 
 - Documents, photos, approvals, and promises move between people and organizations as files,
@@ -1369,7 +1373,7 @@ of these things, and every one of them can be changed or written anew.
 | [lending](examples/lending/) | Two people: a camera lent and brought back, the borrower's consent on his own ledger, private details in a record, the history verified offline. No server |
 | [supply-agreement](examples/supply-agreement/) | Trade: an agreement signed once a supplier's manager and a bank's AI agent (through MCP) consent; a registrar; SM2 and SM3 |
 | [receivable-financing](examples/receivable-financing/) | A receivable pledged to a bank, a second pledge on that instance refused, then released, sold and paid, with a regulator as witness |
-| [procure-to-pay](examples/procure-to-pay/) | A buyer matches an order, two deliveries and an invoice, checks a changed account and collects two approvals. A simulated receiver returns the same receipt after a lost reply. |
+| [procure-to-pay](examples/procure-to-pay/) | Use the console or the CLI. Match an order, two deliveries and an invoice, check a changed account and collect two approvals. Recover a lost reply, reconcile the simulated receipt and verify the evidence offline. |
 | [supply-chain-privacy](examples/supply-chain-privacy/) | Supply-chain privacy: a tier-1 supplier's order to its own supplier with fields disclosed one by one so the tier-2 supplier never learns who the customer is, while the bank sees everything and lends against the pledged receivable |
 | [multi-tier-split](examples/multi-tier-split/) | Supply-chain finance: a receivable split down a supply chain across six organizations, a part pledged after its chain is verified offline |
 | [shipment](examples/shipment/) | A chain of custody: goods kept cold handed from a shipper to a carrier, a transit warehouse, and a consignee; a driver signs each handover in person, a data logger (a device) posts readings, a keeper marks the shipment late, a charge per day late, a QR code at delivery, a delivery notice an executor sends and answers, an insurer's claim; SM2 and SM3 |
