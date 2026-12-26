@@ -152,7 +152,7 @@ grep -q "^content-security-policy: default-src 'none'; script-src 'self' 'wasm-u
 grep -q "^x-frame-options: DENY" page.txt || fail "no framing"
 grep -q "^cache-control: no-store" page.txt || fail "no caching"
 grep -q "<!doctype html>" page.txt || fail "the page's body"
-for file in console.js console.css; do
+for file in console.js work.js cases.js case-evidence.js console.css; do
     [ "$(status_of GET "$PORT" "/console/$file" "127.0.0.1:$PORT")" = 200 ] || fail "$file"
 done
 [ "$(status_of GET "$PORT" /console "localhost:$PORT")" = 308 ] || fail "/console redirects"

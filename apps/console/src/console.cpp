@@ -114,6 +114,20 @@ constexpr unsigned char work_js[] = {
 #include "work.js.inc"
 #endif
 };
+constexpr unsigned char cases_js[] = {
+#if KANHE_CONSOLE_EMBED
+#embed "../web/cases.js"
+#else
+#include "cases.js.inc"
+#endif
+};
+constexpr unsigned char case_evidence_js[] = {
+#if KANHE_CONSOLE_EMBED
+#embed "../web/case-evidence.js"
+#else
+#include "case-evidence.js.inc"
+#endif
+};
 constexpr unsigned char catalog_en[] = {
 #if KANHE_CONSOLE_EMBED
 #embed "../web/i18n/en.json"
@@ -162,6 +176,8 @@ constexpr std::array files{
     File{"/console/console.css", "text/css; charset=utf-8", console_css},
     File{"/console/console.js", "text/javascript; charset=utf-8", console_js},
     File{"/console/work.js", "text/javascript; charset=utf-8", work_js},
+    File{"/console/cases.js", "text/javascript; charset=utf-8", cases_js},
+    File{"/console/case-evidence.js", "text/javascript; charset=utf-8", case_evidence_js},
     File{"/console/i18n/en.json", "application/json; charset=utf-8", catalog_en},
     File{"/console/i18n/zh-Hant-HK.json", "application/json; charset=utf-8", catalog_zh_Hant_HK},
     File{"/console/i18n/zh-Hans-CN.json", "application/json; charset=utf-8", catalog_zh_Hans_CN},

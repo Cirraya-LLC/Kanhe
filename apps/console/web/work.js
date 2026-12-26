@@ -5,7 +5,9 @@
 // Keep the fields needed for the list and its preview. Evidence and forms
 // are opened on their normal screens, after another access check.
 
-const sources = ["approvals", "inbox", "access", "automation"];
+import { caseWork, lapsed } from "./cases.js";
+
+const sources = ["approvals", "inbox", "access", "automation", "cases"];
 const views = ["all", "mine", "team", "waiting", "attention"];
 const day = 24 * 60 * 60 * 1000;
 
@@ -40,10 +42,10 @@ function approvalWork(data, { t, who, nameOf, timeText, heldTitle }) {
     for (const p of data.proposals) {
         const mine = !viewer && p.may_approve;
         items.push({
-            id: p.instance, key: proposalKey(p), from: p.by ? nameOf(p.by) : null,
+            id: p.instance, caseId: p.instance, key: proposalKey(p), from: p.by ? nameOf(p.by) : null,
             title: t("approvals.proposal_title", { function: p.function, rules: p.contract_name ?? p.contract.slice(0, 12) }),
             group: mine ? "mine" : "team", owner: mine ? who.user : t("work.approvers"),
-            stage: t(mine ? "approvals.waiting_title" : "work.review"),
+            blocked: lapsed(p), stage: t(lapsed(p) ? "case.expired" : mine ? "approvals.waiting_title" : "work.review"),
             note: p.by ? t("approvals.proposed_by", { name: nameOf(p.by), time: timeText(p.proposed_at) })
                        : t("approvals.proposed_by_agent"),
             href: `#/instance/${p.instance}`, action: t("work.proposal"),
@@ -131,7 +133,7 @@ function automationWork(data, { t }) {
         const expiry = expiries.has(r.id);
         const keeper = expiry || !!refusal;
         items.push({
-            id: r.id, title: r.kind, group: keeper || r.overdue ? "team" : "waiting",
+            id: r.id, caseId: r.instance, title: r.kind, group: keeper || r.overdue ? "team" : "waiting",
             owner: t(keeper ? "work.keeper" : "work.executor"), due: r.deadline,
             blocked: !!refusal || (expiry && data.locked),
             stage: t(refusal ? "work.refused" : expiry ? "work.expiring" : "work.awaitReply"),
@@ -154,7 +156,36 @@ function automationWork(data, { t }) {
     return { items, warning: data.scan === "complete" ? "" : t("work.scanIncomplete") };
 }
 
-const readers = { approvals: approvalWork, inbox: consentWork, access: documentWork, automation: automationWork };
+const readers = { approvals: approvalWork, inbox: consentWork, access: documentWork,
+                  automation: automationWork, cases: caseWork };
+
+// A proposal or request is itself the next step. In the combined list
+// keep its action, urgency and return key, and show the reference once.
+function relatedWork(checks, source) {
+    const cases = new Map(checks.get("cases").items.map((c) => [c.id, c]));
+    const linked = new Map();
+    const rows = [];
+    for (const check of checks.values()) {
+        if (check.name === "cases") continue;
+        for (const item of check.items) {
+            const record = cases.get(item.caseId);
+            if (record && (!linked.has(record.id) || item.group === "mine")) linked.set(record.id, item);
+            if (!source || source === check.name) {
+                rows.push(record ? { ...item, title: `${record.title} · ${item.title}` } : item);
+            }
+        }
+    }
+    if (!source || source === "cases") {
+        for (const record of cases.values()) {
+            const item = linked.get(record.id);
+            if (!item) rows.push(record);
+            else if (source) {
+                rows.push({ ...record, group: item.group, owner: item.owner, urgency: item.urgency, due: item.due });
+            }
+        }
+    }
+    return rows;
+}
 
 function readWork(source, data, context) {
     if (!Number.isSafeInteger(data.time)) throw new Error("Missing source time");
@@ -189,6 +220,7 @@ export function workQueue(area, context) {
     const paths = {
         approvals: `approvals?open=1&language=${encodeURIComponent(language)}`,
         inbox: "inbox?refresh=1", access: "access", automation: "automation?work=1",
+        cases: "search/instances?work=1&limit=100",
     };
     const checks = new Map(sources.map((name) => [name, { name, items: [], loading: true }]));
     const last = memory.last ??= {};
@@ -373,9 +405,9 @@ export function workQueue(area, context) {
         const matches = (name, item) => name === "all" || item.group === name || (name === "attention" && item.urgency);
         const word = query.value.trim().toLocaleLowerCase();
         // Each count is the number that choosing that view would show.
-        const candidates = all.filter((item) => (!source.value || source.value === item.source) &&
-            (!word || [item.title, item.id, item.owner, item.stage, item.note, item.from ?? ""]
-                .some((text) => text.toLocaleLowerCase().includes(word))));
+        const candidates = relatedWork(checks, source.value).filter((item) => !word ||
+            [item.title, item.id, item.caseId ?? "", item.owner, item.stage, item.note, item.from ?? ""]
+                .some((text) => text.toLocaleLowerCase().includes(word)));
         const filtered = selectedView !== "all" || source.value || word;
         controls.hidden = !all.length && !filtered;
         reset.hidden = !filtered;
@@ -395,13 +427,16 @@ export function workQueue(area, context) {
         rowList.replaceChildren(...visible.map((item, index) =>
             el("div", { role: "option", tabindex: -1, "aria-selected": "false", "data-index": index,
                         "data-urgency": item.urgency, class: "work-row" },
-                icon(item.source === "inbox" ? "parties" : item.source === "access" ? "file" : item.source),
+                icon(({ inbox: "parties", access: "file", cases: "instances" })[item.source] ?? item.source),
                 el("span", { class: "work-description" },
                    el("strong", {}, item.title, item.from ? el("small", { text: ` · ${item.from}` }) : null),
                    el("span", { text: `${item.stage} · ${item.owner}` })),
                 el("span", { class: "work-when", text: itemTime(item) }))));
         rowList.scrollTop = scroll;
-        const index = visible.findIndex((item) => item.key === chosen);
+        let index = visible.findIndex((item) => item.key === chosen);
+        if (index < 0 && chosen?.startsWith("cases/")) {
+            index = visible.findIndex((item) => item.caseId === chosen.slice(6));
+        }
         if (!loading && returning && memory.selected === returning && !all.some((i) => i.key === returning)) {
             const origin = checks.get(returning.split("/")[0]);
             if (origin && !origin.warning) {
@@ -471,6 +506,7 @@ export function workQueue(area, context) {
             // Re-read Home to update all role-dependent controls together.
             if (data.role && data.role !== who.role) return context.roleChanged();
             const result = readWork(s.name, data, context);
+            s.denied = false;
             s.items = result.items;
             s.warning = result.warning;
             if (!s.warning) last[s.name] = Date.now();
@@ -479,7 +515,8 @@ export function workQueue(area, context) {
             if (error.status === 401) return expired();
             s.items = [];
             s.denied = error.status === 403;
-            s.warning = t(s.denied ? "work.denied" : "work.failed");
+            s.warning = t(s.denied ? "work.denied" :
+                s.name === "cases" && error.code === "index_unavailable" ? "case.noIndex" : "work.failed");
         }
         const focus = retry && (!document.activeElement || document.activeElement === document.body ||
             s.notice?.contains(document.activeElement));

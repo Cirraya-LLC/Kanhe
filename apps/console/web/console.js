@@ -6,6 +6,7 @@
 // sessionStorage (no cookies); the page talks only to its own console.
 
 import { proposalKey, workQueue } from "./work.js";
+import { caseChoices, caseView, lapsed } from "./cases.js";
 
 const LANGUAGES = ["en", "zh-Hant-HK", "zh-Hans-CN"];
 const SESSION = "kanhe.session";
@@ -230,6 +231,7 @@ class ApiError extends Error {
         super(message);
         this.status = status;
         this.answer = answer;
+        this.code = answer.error?.code;
     }
 }
 
@@ -392,9 +394,10 @@ function restoreFilters() {
         const saved = JSON.parse(stored(sessionStorage, FILTERS));
         if (saved?.user === state.who.user && saved.role === state.who.role) {
             for (const [key, value] of Object.entries(saved.fields)) {
-                const field = ["kind", "text", "since", "until", "contract", "status", "work", "source"].includes(key);
+                const field = ["kind", "text", "since", "until", "contract", "status", "reference",
+                               "work", "source"].includes(key);
                 if ((key === "old" && typeof value === "boolean") ||
-                    (field && typeof value === "string" && value.length <= 512)) {
+                    (field && typeof value === "string" && value.length <= (key === "reference" ? 1024 : 512))) {
                     state.filters[key] = value;
                 }
             }
@@ -1060,10 +1063,11 @@ async function thingsScreen() {
                         rules.contracts.filter((c) => c.name)
                             .map((c) => el("option", { value: c.name, text: c.name })));
     const status = el("input", { id: "search-status", type: "text", maxlength: 200 });
+    const reference = el("input", { id: "search-reference", type: "search", maxlength: 1024, autocomplete: "off" });
     if (visit !== navigation) return;
     const saved = state.filters;
     const recordFields = { kind, text, since, until, old };
-    const instanceFields = { contract, status };
+    const instanceFields = { contract, status, reference };
     for (const [key, field] of Object.entries({ ...recordFields, ...instanceFields })) {
         if (saved[key] === undefined) continue;
         if (field === old) field.checked = saved[key];
@@ -1096,8 +1100,9 @@ async function thingsScreen() {
         }]]),
     ];
     const instanceColumns = [
-        ["column.contract", (i) => el("a", { href: `#/instance/${i.id}`,
-                                             text: i.contract_name ?? short(i.contract).text })],
+        ["column.contract", (i) => el("a", { href: `#/instance/${i.id}`, class: "record-name" },
+            i.reference ? el("strong", { text: i.reference }) : null,
+            i.contract_name ?? short(i.contract).text)],
         ["column.status", (i) => i.status ?? t("value.none")],
         ["search.fields", (i) => Object.entries(i.fields).map(([k, v]) => `${k}: ${v}`).join(", ")],
         ["column.final", (i) => yesNo(i.final)],
@@ -1124,7 +1129,8 @@ async function thingsScreen() {
                     results.append(problem(t("error.server", { message: error.message })));
                 }
             });
-            results.replaceChildren(...table(caption, columns, rows), next ?? "");
+            results.replaceChildren(page.scan === "lagging" ? problem(t("case.behind")) : "",
+                                    ...table(caption, columns, rows), next ?? "");
         };
         try {
             await more(undefined);
@@ -1138,7 +1144,8 @@ async function thingsScreen() {
     const searchRecords = () => paged(recordsArea, t("things.records"), "search/records", recordQuery(),
                                       recordColumns, "records");
     const searchInstances = () => paged(instancesArea, t("things.instances"), "search/instances",
-                                        { contract_name: contract.value, status: status.value.trim() },
+                                        { contract_name: contract.value, status: status.value.trim(),
+                                          reference: reference.value.trim() },
                                         instanceColumns, "instances");
     const filter = (control, label) => el("div", { class: "field" },
         el("label", { for: control.id, text: t(label) }), control);
@@ -1179,7 +1186,7 @@ async function thingsScreen() {
         filter(text, "search.text"), toggle, extra);
     recordForm.addEventListener("reset", () => queueMicrotask(() => update(false)));
     const instanceForm = filters(instanceFields, "things.instances", searchInstances,
-        filter(contract, "search.rules"), filter(status, "column.status"));
+        filter(reference, "case.reference"), filter(contract, "search.rules"), filter(status, "column.status"));
 
     let indexed = true;
     let more = false;
@@ -1302,9 +1309,8 @@ async function reportsScreen() {
 
 // --- A thing's page, and its proof --------------------------------------------------
 
-/// Fetches a file from the console and saves it (the session's token goes
-/// in a header, so no plain link can fetch it).
-async function saveDownload(path, options, fallback) {
+/// The session token stays in a header, never in a download URL.
+async function downloadBlob(path, options) {
     const headers = { ...(options.headers ?? {}) };
     const token = stored(sessionStorage, SESSION);
     if (token) {
@@ -1318,14 +1324,29 @@ async function saveDownload(path, options, fallback) {
     }
     const disposition = response.headers.get("Content-Disposition") ?? "";
     const named = disposition.match(/filename\*=UTF-8''(.+)$/);
-    const name = named ? decodeURIComponent(named[1]) : fallback;
-    const url = URL.createObjectURL(await response.blob());
+    return { blob: await response.blob(), name: named ? decodeURIComponent(named[1]) : null };
+}
+
+function saveBlob(blob, name) {
+    const url = URL.createObjectURL(blob);
     const link = el("a", { href: url, download: name });
     document.body.append(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     return name;
+}
+
+async function saveDownload(path, options, fallback) {
+    const file = await downloadBlob(path, options);
+    return saveBlob(file.blob, file.name ?? fallback);
+}
+
+async function proofBlob(body) {
+    const result = await downloadBlob("proof", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    return result.blob;
 }
 
 async function thingScreen(id) {
@@ -2415,10 +2436,26 @@ function kindForm() {
 /// Registering a document: a kind, its fields, its files, then the tap.
 async function newDocumentScreen(supersedes = null) {
     const visit = navigation;
-    const listed = await api("GET", "kinds");
-    const old = supersedes ? await api("GET", `records/${supersedes}`) : null;
+    const params = new URLSearchParams(location.hash.split("?")[1]);
+    const caseId = !supersedes && params.get("case");
+    const [listed, old, related] = await Promise.all([
+        api("GET", "kinds"), supersedes ? api("GET", `records/${supersedes}`) : null,
+        caseId && /^[0-9a-f]{64}$/.test(caseId) ? api("GET", `instances/${caseId}`) : null,
+    ]);
     if (visit !== navigation) return;
-    const selected = old?.type ?? new URLSearchParams(location.hash.split("?")[1]).get("kind");
+    const selected = old?.type ?? params.get("kind");
+    const reference = related?.instance?.reference;
+    const back = caseId ? `#/instance/${caseId}` : "#/things";
+    if (caseId) {
+        // Resolve the label from the instance. A link never supplies a
+        // value to write into a private field or opens an unrelated kind.
+        listed.kinds = listed.kinds.filter((kind) =>
+            kind.fields.some((field) => field.name === "case_ref" && !field.private));
+        if (!reference || !listed.kinds.length || related.instance.final || related.instance.id !== caseId) {
+            show(el("h1", { text: t("register.title") }), problem(t("case.cannotAdd")), registerLink());
+            return;
+        }
+    }
     // A saved shortcut can outlive the kind. Do not silently open another form.
     if (!old && selected !== null && !listed.kinds.some((k) => k.type === selected)) {
         show(el("h1", { text: t("register.title") }),
@@ -2455,6 +2492,10 @@ async function newDocumentScreen(supersedes = null) {
                                       inputmode: f.type === "number" ? "decimal" : null,
                                       required: f.required, maxlength: 4096 });
             }
+            if (reference && f.name === "case_ref" && !f.private) {
+                input.value = reference;
+                input.readOnly = true;
+            }
             inputs.set(f.name, input);
             return el("div", { class: "field" },
                       el("label", { for: id, text: (f.label || f.name) +
@@ -2490,7 +2531,7 @@ async function newDocumentScreen(supersedes = null) {
                        el("label", { for: "register-kind", text: t("register.kind") }), chooser),
                     area, madeFrom.part, notice,
                     el("div", { class: "actions" }, prepare,
-                       el("a", { href: "#/things", class: "secondary", text: t("approve.cancel") })));
+                       el("a", { href: back, class: "secondary", text: t("approve.cancel") })));
     form.addEventListener("submit", async (event) => {
         event.preventDefault();
         prepare.disabled = true;
@@ -2525,7 +2566,13 @@ async function newDocumentScreen(supersedes = null) {
                 action: "record.register", kind: chooser.value, fields, files: uploads,
                 supersedes: old ? old.id : null, sources, source_proofs: sourceProofs, script,
             });
-            await approveScreen(prepared, files);
+            if (visit !== navigation || !form.isConnected) return;
+            if (reference && prepared.summary?.metadata?.case_ref !== reference) {
+                notice.replaceChildren(problem(t("approve.mismatch")));
+                return;
+            }
+            await approveScreen(prepared, files, reference ?
+                async () => el("a", { class: "button", href: back, text: t("case.return", { reference }) }) : null);
         } catch (error) {
             notice.replaceChildren(problem(error.status === 423 ? t("keys.locked")
                                                                 : t("error.server", { message: error.message })));
@@ -2535,7 +2582,8 @@ async function newDocumentScreen(supersedes = null) {
         }
     });
     if (visit !== navigation) return;
-    show(el("h1", { text: t(old ? "register.new_version_title" : "register.title") }), form);
+    show(el("h1", { text: t(old ? "register.new_version_title" : "register.title") }),
+         reference ? el("p", { class: "notice", text: t("case.addHint", { reference }) }) : null, form);
 }
 
 /// What a new document was made from (v0.18), all optional: records of
@@ -4223,6 +4271,7 @@ function mayWords(d, listed) {
     if (d.act) {
         parts.push(d.contracts ? t("people.may.act_rules", { rules: d.contracts.map(ruleName).join(", ") })
                                : t("people.may.act"));
+        if (d.functions) parts.push(t("case.functions", { names: d.functions.join(", ") }));
     }
     if (d.rules) parts.push(t("people.may.rules"));
     if (d.people) parts.push(t("people.may.people"));
@@ -4403,6 +4452,47 @@ function approvalRuleEditor(actors, forAgent = false) {
     return { view, addTo };
 }
 
+// Never turn an accidentally emptied selection into a broader grant.
+function actionScope(listed, rules, act) {
+    const all = el("input", { type: "checkbox", id: "may-all-functions", checked: true });
+    const names = el("textarea", { id: "may-functions", spellcheck: "false", rows: 3,
+        autocomplete: "off", "aria-describedby": "function-hint" });
+    const list = el("div", { class: "case-checks" });
+    const view = el("fieldset", {}, el("legend", { text: t("case.scope") }),
+        el("label", { class: "check" }, all, " ", t("case.allActions")), list,
+        el("div", { class: "field" }, el("label", { for: names.id, text: t("case.names") }), names,
+            el("span", { class: "hint", id: "function-hint", text: t("case.scopeHint") })));
+    const read = () => [...new Set(names.value.split("\n").map((s) => s.trim()).filter(Boolean))];
+    const update = () => {
+        view.hidden = !act.checked;
+        if (view.hidden) return;
+        const selected = new Set(read());
+        const contracts = new Set(rules.each.filter(([input]) => input.checked).map(([input]) => input.value));
+        const available = new Set(listed.contracts.filter((c) => rules.all.checked || contracts.has(c.id))
+            .flatMap((c) => c.functions ?? []));
+        list.replaceChildren(...[...available].sort().map((name) => {
+            const box = el("input", { type: "checkbox", value: name, checked: selected.has(name) });
+            box.addEventListener("change", () => {
+                all.checked = false;
+                const chosen = new Set(read());
+                if (box.checked) chosen.add(name);
+                else chosen.delete(name);
+                names.value = [...chosen].join("\n");
+            });
+            return el("label", { class: "check" }, box, " ", name);
+        }));
+    };
+    all.addEventListener("change", () => {
+        if (all.checked) names.value = "";
+        update();
+    });
+    names.addEventListener("input", () => { all.checked = false; update(); });
+    act.addEventListener("change", update);
+    rules.view.addEventListener("change", update);
+    update();
+    return { view, read: () => act.checked && !all.checked ? read() : null };
+}
+
 /// What an enrolled person may do, chosen in plain words, then approved in
 /// up to three taps: their actor, their passkeys, the delegation.
 function approvePersonScreen(u, listed) {
@@ -4428,6 +4518,7 @@ function approvePersonScreen(u, listed) {
     const kinds = choose(listed.kinds.map((k) => ({ value: k.type, label: k.name })), t("people.which_kinds"), "kinds");
     const rules = choose(listed.contracts.map((c) => ({ value: c.id, label: c.name ?? `${c.id.slice(0, 12)}...` })),
                          t("people.which_rules"), "rules");
+    const scope = actionScope(listed, rules, words.find(([key]) => key === "act")[1]);
     const [untilField, until] = field("may-until", t("people.until"), t("people.until_hint"), { type: "date" });
     const approvals = approvalRuleEditor(listed.actors ?? []);
     const notice = el("div", { role: "status" });
@@ -4435,13 +4526,20 @@ function approvePersonScreen(u, listed) {
         n: { actor: 3, presence: 2, delegation: 1 }[u.step] ?? 1 }) });
     const form = el("form", { novalidate: true },
                     el("fieldset", {}, el("legend", { text: t("people.what_they_may") }), words.map(([, , v]) => v)),
-                    kinds.view, rules.view, untilField, approvals.view, notice, go, " ", backButton(t("approve.cancel")));
+                    kinds.view, rules.view, scope.view, untilField, approvals.view, notice, go, " ",
+                    backButton(t("approve.cancel")));
     form.addEventListener("submit", async (event) => {
         event.preventDefault();
         const picked = (c) => (c.all.checked ? null : c.each.filter(([i]) => i.checked).map(([i]) => i.value));
         const may = Object.fromEntries(words.map(([k, input]) => [k, input.checked]));
         may.kinds = picked(kinds);
         may.contracts = picked(rules);
+        const functions = scope.read();
+        if (functions && !functions.length) {
+            notice.replaceChildren(problem(t("case.noFunctions")));
+            return;
+        }
+        if (functions) may.functions = functions;
         may.until = until.value ? Date.parse(`${until.value}T23:59:59Z`) : null;
         if (!approvals.addTo(may, notice)) return;
         const steps = [
@@ -5296,7 +5394,7 @@ async function rulesEditor() {
 /// compiler's encoded type, with its words in the reader's language), read
 /// back as the compiler takes it (a text as typed, yes or no, a ledger id, a
 /// list one item a line, anything else written as Bo writes it).
-function valueInput(input, id, ledger) {
+function valueInput(input, id, ledger, choices, receipt) {
     const type = input.type;
     const hintId = `${id}-hint`;
     const label = el("label", { for: id, text: input.optional ? t("thing.optional", { name: input.label })
@@ -5343,8 +5441,9 @@ function valueInput(input, id, ledger) {
         read = () => (control.value.trim() === "" && input.optional ? undefined
             : type === "text" ? control.value : control.value.trim());
     }
-    return { element: el("div", { class: "field", "data-name": input.name }, label, control, hint),
-             read, name: input.name };
+    if (receipt && input.name === "reference_id" && type === "text") control.value = receipt;
+    const element = el("div", { class: "field", "data-name": input.name }, label, control, hint);
+    return { element, read: choices?.bind(input, control, element, read) ?? read, name: input.name };
 }
 
 /// The values of a call's inputs, by name (those left out are not sent).
@@ -5373,6 +5472,8 @@ function callProblem(error, form, notice, ask = null) {
             const target = form.querySelector(`[data-name="${CSS.escape(name)}"]`);
             const message = t(`thing.problem.${p.code}`, { type: p.type_text ?? "" });
             if (target) {
+                const details = target.closest("details");
+                if (details) details.open = true;
                 target.append(el("p", { class: "problem", text: t("rules.error", { message }) }));
             }
         }
@@ -5390,31 +5491,86 @@ function callProblem(error, form, notice, ask = null) {
         notice.replaceChildren(problem(t("thing.refused", { reason: run.reason })));
         return;
     }
+    if (error.status === 409) {
+        const refresh = el("button", { type: "button", text: t("work.refresh") });
+        refresh.addEventListener("click", () => route());
+        notice.replaceChildren(problem(t("error.server", { message: error.message })), refresh);
+        return;
+    }
     notice.replaceChildren(problem(error.status === 423 ? t("keys.locked")
                                                         : t("error.server", { message: error.message })));
 }
 
+// Check the destination against the one selected on this page before
+// comparing the server's description with the signed bytes in Wasm.
+async function reviewCall(intent, origin, { instance = intent.instance, inputs = [] } = {}) {
+    const visit = navigation;
+    const prepared = await api("POST", "prepare", { ...intent, language: state.language });
+    if (visit !== navigation || !origin.isConnected) return;
+    const s = prepared.summary;
+    const answer = intent.action === "request.answer";
+    const action = intent.action === "contract.approve" ? "approve" : intent.function;
+    if (s?.type !== "contract-call" || (s.contract ?? null) !== (intent.contract ?? null) ||
+        (s.instance ?? null) !== (instance ?? null) || (s.head ?? null) !== (intent.expected_head ?? null) ||
+        (s.reference ?? null) !== (intent.reference ?? null) ||
+        (s.request ?? null) !== (intent.request ?? null) ||
+        (answer ? s.status !== ["", "done", "failed", "expired"].indexOf(intent.status) : s.function !== action)) {
+        show(el("h1", { text: t("approve.title") }), problem(t("approve.mismatch")), backButton(t("nav.things")));
+        return;
+    }
+    // These values have a direct representation in the signed arguments.
+    // Localized quantities and amounts still need the reader's review.
+    const picked = ({ name, type, place }) => place !== "role" && intent.values?.[name] !== undefined &&
+        (type === "text" && (name.endsWith("_record") || name === "reference_id") ||
+            type === "person" || type.startsWith("list ") && type.split(" ").includes("person"));
+    const selections = intent.action === "contract.approve"
+        ? { function: intent.function, arguments: intent.arguments }
+        : Object.fromEntries(inputs.filter(picked).map(({ name }) => [name, intent.values[name]]));
+    await approveScreen(prepared, undefined, null, selections);
+}
+
 /// A form for one call: its inputs, then Prepare, which runs it on the
 /// ledger's state and, if the contract takes it, opens the approval.
-function callForm(call, intent, ledger, idPrefix) {
-    const inputs = call.inputs.map((input, n) => valueInput(input, `${idPrefix}-${n}`, ledger));
+function callForm(call, intent, ledger, idPrefix, choices, receipt) {
+    const inputs = call.inputs.map((input, n) => valueInput(input, `${idPrefix}-${n}`, ledger, choices, receipt));
     const notice = el("div");
     const prepare = el("button", { type: "submit", class: "primary", text: t("act.prepare") });
-    const form = el("form", { novalidate: true, class: "call" }, inputs.map((i) => i.element), notice,
-                    prepare);
+    const form = el("form", { novalidate: true, class: "call" });
+    let reference;
+    const defaults = el("details", {}, el("summary", { text: t("case.defaults") }));
+    const template = call.kind === "create" && ["next_action", "next_role"].every((name) =>
+        call.inputs.some((i) => i.name === name)) && call.inputs.some((i) => i.name.endsWith("_record"));
+    if (call.kind === "create") {
+        const [row, ref] = field("case-reference", t("case.reference"), t(template ? "case.required" : "case.refHint"),
+            { spellcheck: "false", autocomplete: "off", maxlength: 1024, required: template });
+        reference = ref;
+        ref.addEventListener("input", () => choices.change(ref.value.trim()));
+        form.append(row, choices.tools);
+    }
+    inputs.forEach((input, i) => {
+        const target = template && call.inputs[i].optional ? defaults : form;
+        target.append(input.element);
+    });
+    if (defaults.childElementCount > 1) form.append(defaults);
+    form.append(notice, prepare);
+    const values = () => {
+        const args = { ...intent, values: valuesOf(inputs) };
+        if (reference?.value.trim()) args.reference = reference.value.trim();
+        return args;
+    };
     form.addEventListener("submit", async (event) => {
         event.preventDefault();
         prepare.disabled = true;
         status(t("status.working"));
         try {
-            const prepared = await api("POST", "prepare", {
-                ...intent, values: valuesOf(inputs), language: state.language,
-            });
-            await approveScreen(prepared);
+            if (template && !reference.value.trim()) {
+                notice.replaceChildren(problem(t("case.required")));
+                reference.focus();
+                return;
+            }
+            await reviewCall(values(), form, { inputs: choices ? call.inputs : [] });
         } catch (error) {
-            callProblem(error, form, notice,
-                        intent.action === "contract.call" ? () => ({ ...intent, values: valuesOf(inputs) })
-                                                          : null);
+            callProblem(error, form, notice, intent.action === "contract.call" ? values : null);
         } finally {
             prepare.disabled = false;
             status("");
@@ -6258,7 +6414,8 @@ async function createScreen(contractId) {
                                       el("ul", {}, creation.clauses.map((c) => el("li", { text: c }))))
                                  : null,
          callForm(creation, { action: "contract.create", contract: page.contract.id,
-                              function: creation.function }, ledger, "create"),
+                              function: creation.function }, ledger, "create",
+                  caseChoices({ api, t, el, current: () => visit === navigation })),
          backButton(t("approve.cancel")));
 }
 
@@ -6295,17 +6452,7 @@ function actionLink(instance, call) {
 
 /// Fetches a file of the console's with the session's token, as a blob.
 async function fetchBlob(path) {
-    const headers = {};
-    const token = stored(sessionStorage, SESSION);
-    if (token) {
-        headers.Authorization = `Bearer ${token}`;
-    }
-    const response = await fetch(`api/${path}`, { headers, credentials: "omit", cache: "no-store" });
-    if (!response.ok) {
-        const answer = await response.json().catch(() => ({}));
-        throw new ApiError(response.status, answer?.error?.message ?? String(response.status));
-    }
-    return response.blob();
+    return (await downloadBlob(path, {})).blob;
 }
 
 /// An action link: the thing's page, at that action's form.
@@ -6320,8 +6467,10 @@ async function actionLinkScreen(instance, action) {
         return;
     }
     section.classList.add("focused");
+    const group = section.closest("details");
+    if (group) group.open = true;
     section.scrollIntoView({ block: "start" });
-    section.querySelector("input, select, button")?.focus();
+    section.querySelector("input:not([hidden]), select:not([hidden]), button")?.focus();
 }
 
 async function instanceScreen(id) {
@@ -6345,12 +6494,19 @@ async function instanceScreen(id) {
                      el("dd", { class: p.ours ? null : "id",
                                 text: p.ours ? t("thing.this_ledger", { name: p.label }) : p.ledger }));
     }
-    const parts = [keysNotice(), el("h1", { text: thing.contract_name ?? t("thing.title") }), facts];
+    const context = { api, t, el, timeText, nameOf, focusSection, workTarget, problem, proofBlob, saveBlob,
+                      current: () => visit === navigation, refresh: () => route() };
+    const page = view.case && thing.reference ? caseView(view, context) : null;
+    const parts = [keysNotice(), page?.overview ?? el("h1", { text: thing.contract_name ?? t("thing.title") })];
+    const about = [facts];
     if (view.state?.fields?.length) {
-        parts.push(el("h2", { text: t("thing.fields_title") }),
+        about.push(el("h2", { text: t("thing.fields_title") }),
                    el("dl", { class: "facts" }, view.state.fields.map((f) => [
                        el("dt", { text: f.field }), el("dd", { text: f.value })]).flat()));
     }
+    if (page) parts.push(page.documents, el("details", { class: "case-detail" },
+        el("summary", { text: t("case.details") }), about));
+    else parts.push(...about);
     const acting = view.may_act && !thing.final;
     // Proposals waiting for approvals (Bo, requirements of approvals): in
     // the contract's words, with Approve for those who may.
@@ -6359,6 +6515,7 @@ async function instanceScreen(id) {
         parts.push(el("h2", { text: t("thing.proposals_title") }),
                    el("ul", { class: "approvals" }, view.proposals.map((p, n) => {
                        const notice = el("div");
+                       const clauses = view.calls?.find((c) => c.function === p.function)?.clauses;
                        const approve = el("button", { type: "button", class: "primary", text: t("approvals.approve"),
                                                       "aria-label": t("approvals.approve_label", { function: p.function }) });
                        approve.disabled = !acting || !p.may_approve;
@@ -6371,31 +6528,45 @@ async function instanceScreen(id) {
                                  p.approvals.length ? el("p", { text: t("approvals.so_far", {
                                      names: p.approvals.map((a) => (a.in_person ? t("approvals.in_person_name", { name: nameOf(a) })
                                                                                 : nameOf(a))).join(t("approvals.separator")) }) }) : null,
-                                 el("p", { class: "hint", text: p.may_approve
+                                 el("p", { class: "hint", text: lapsed(p) ? t("case.lapsed") : p.may_approve
                                      ? t(p.completes ? "approvals.completes" : "approvals.records") : p.reason ?? "" }),
+                                 page && clauses?.length ? el("details", {},
+                                     el("summary", { text: t("thing.what_it_does") }),
+                                     el("ul", {}, clauses.map((c) => el("li", { text: c })))) : null,
                                  notice, approve);
                    })));
     }
     const calls = view.calls ?? [];
     // The actions, each a form; a call the contract refuses says why.
-    const actions = calls.filter((c) => c.kind === "action");
+    // A guided template explicitly names its next action and role. A
+    // general grant alone must not prompt someone to take another role's
+    // step. Unreferenced rules keep their usual general-purpose forms.
+    const guided = page && typeof view.case.next_action === "string" && typeof view.case.next_role === "string";
+    const actions = calls.filter((c) => c.kind === "action" && (!page || c.delegated) &&
+        (!guided || (page.assigned && c.function === page.task)));
     if (acting && actions.length) {
-        parts.push(el("h2", { text: t("thing.actions_title") }),
-                   el("p", { class: "hint", text: t("thing.actions_hint") }));
+        const choices = page ? caseChoices(context, thing.reference) : null;
+        if (!guided) {
+            parts.push(el("h2", { text: t("thing.actions_title") }),
+                       el("p", { class: "hint", text: t("thing.actions_hint") }));
+        }
+        if (choices) parts.push(choices.tools);
         actions.forEach((call, n) => {
             const bound = new Set(thing.parties.map((p) => p.role));
             // A role already bound need not be named again (unless the
             // action binds it on every call).
             const shown = { ...call, inputs: call.inputs.filter((i) => !(i.place === "role" && bound.has(i.name) && !i.each_call)) };
-            parts.push(el("section", { class: "kind", "aria-labelledby": `action-${n}`, "data-function": call.function },
+            const section = el("section", { class: "kind", "aria-labelledby": `action-${n}`, "data-function": call.function },
                           el("h3", { id: `action-${n}`, text: call.label }),
                           call.clauses.length ? el("details", {},
                                                    el("summary", { text: t("thing.what_it_does") }),
                                                    el("ul", {}, call.clauses.map((c) => el("li", { text: c }))))
                                               : null,
                           callForm(shown, { action: "contract.call", instance: thing.id,
-                                            function: call.function }, ledger, `action-${n}`),
-                          actionLink(thing.id, call)));
+                                            function: call.function, expected_head: thing.head }, ledger, `action-${n}`,
+                                   choices, guided ? page.receipt : null),
+                          actionLink(thing.id, call));
+            parts.push(section);
         });
     } else if (!view.calls) {
         parts.push(el("p", { class: "hint", text: t("thing.no_calls") }));
@@ -6411,10 +6582,10 @@ async function instanceScreen(id) {
             run.disabled = !acting;
             run.addEventListener("click", async () => {
                 try {
-                    await approveScreen(await api("POST", "prepare", {
+                    await reviewCall({
                         action: "contract.call", instance: thing.id, function: rule.function,
-                        values: {}, language: state.language,
-                    }));
+                        expected_head: thing.head, values: {},
+                    }, notice);
                 } catch (error) {
                     callProblem(error, el("form"), notice);
                 }
@@ -6437,18 +6608,18 @@ async function instanceScreen(id) {
     }
     // Requests waiting for an answer, answered by hand.
     if (view.requests.length) {
-        parts.push(el("h2", { text: t("thing.requests_title") }),
-                   el("p", { class: "hint", text: t("thing.requests_hint") }));
+        parts.push(el("h2", { text: t("thing.requests_title") }));
+        if (!page) parts.push(el("p", { class: "hint", text: t("thing.requests_hint") }));
         view.requests.forEach((r, n) => {
             const notice = el("div");
             const [reasonField, reason] = field(`answer-reason-${n}`, t("thing.answer_reason"),
                                                 t("thing.answer_reason_hint"), { maxlength: 64 });
             const answer = (status) => async () => {
                 try {
-                    await approveScreen(await api("POST", "prepare", {
-                        action: "request.answer", request: r.id, status,
-                        reason: status === "done" ? "" : reason.value.trim(), language: state.language,
-                    }));
+                    await reviewCall({
+                        action: "request.answer", request: r.id, status, expected_head: thing.head,
+                        reason: status === "done" ? "" : reason.value.trim(),
+                    }, notice, { instance: thing.id });
                 } catch (error) {
                     callProblem(error, el("form"), notice);
                 }
@@ -6460,15 +6631,19 @@ async function instanceScreen(id) {
                 b.addEventListener("click", answer(s));
                 return b;
             });
+            const manual = [reasonField, notice, el("div", { class: "toolbar" }, buttons)];
             parts.push(el("section", { class: "kind", "data-work-item": workTarget(`automation/${r.id}`) },
                           el("h3", { text: t("thing.request", { kind: r.kind }) }),
                           el("p", { text: t(r.overdue ? "thing.request_overdue" : "thing.request_due",
                                             { time: timeText(r.deadline) }) }),
                           el("p", { class: "id", text: r.params }),
-                          reasonField, notice, el("div", { class: "toolbar" }, buttons)));
+                          !page ? manual : acting && r.delegated ? el("details", {},
+                              el("summary", { text: t("case.manual") }),
+                              el("p", { class: "hint", text: t("case.manualHint") }), manual) : null));
         });
     }
-    parts.push(el("h2", { text: t("thing.history_title") }),
+    if (page) parts.push(page.timeline, page.evidence);
+    else parts.push(el("h2", { text: t("thing.history_title") }),
                el("ol", { class: "events" }, view.history.map((h) => el("li", {
                    text: t(h.in_person ? "thing.history_person" : "thing.history_machine", {
                        function: h.function ?? "?", who: h.by ?? "?", time: timeText(h.time),
@@ -6592,11 +6767,13 @@ function agrees(decoded, summary) {
 /// A call's bytes are the call the page shows: its function, what it acts
 /// on, at which head, with which arguments (as the compiler built them), an
 /// answer's request and status, and no consents.
-function callAgrees(decoded, summary) {
+function callAgrees(decoded, summary, selections = {}) {
     const same = (key) => (decoded[key] ?? null) === (summary[key] ?? null);
     return decoded.ok && decoded.type === "contract-call" &&
            decoded.consents === (summary.consents ?? 0) &&
-           ["function", "contract", "instance", "head", "arguments", "request", "status"].every(same);
+           Object.entries(selections).every(([k, value]) => Object.hasOwn(decoded.selections ?? {}, k) &&
+               canonical(decoded.selections[k]) === canonical(value)) &&
+           ["function", "contract", "instance", "head", "arguments", "request", "status", "reference"].every(same);
 }
 
 /// A deploy's bytes carry the code the console built: its size and digest
@@ -7040,9 +7217,12 @@ function statementFacts(summary) {
     }
     fact("register.replaces", summary.supersedes);
     fact("approve.name", summary.name);
-    fact("column.id", summary.record ?? summary.contract);
+    fact("column.id", summary.record ?? summary.contract ?? summary.instance);
     if (calling) {
         const run = summary.dry_run ?? {};
+        fact("case.reference", summary.reference);
+        fact("case.head", summary.head);
+        fact("case.request", summary.request);
         fact("approve.function", summary.function);
         fact("approve.arguments", summary.arguments);
         if (summary.request) {
@@ -7166,13 +7346,15 @@ function newKeyText(summary) {
 /// screen (the next of several taps): the Done screen is not shown.
 const TAKEN = Symbol("taken");
 
-async function approveScreen(prepared, files = new Map(), after = null) {
+async function approveScreen(prepared, files = new Map(), after = null, selections) {
+    const visit = navigation;
     const summary = prepared.summary;
     const registering = summary.type === "record-register";
     const deploying = summary.type === "contract-deploy";
     const rules = deploying || summary.type === "contract-retire";
     const calling = summary.type === "contract-call";
     const check = await loadChecker();
+    if (visit !== navigation) return;
     let challenge = prepared.public_key.challenge;
     let checkedHere = false;
     if (check) {
@@ -7182,7 +7364,7 @@ async function approveScreen(prepared, files = new Map(), after = null) {
                                     prepared.hash);
         const matches = (registering ? registrationAgrees(check, decoded, prepared, files)
             : deploying ? deployAgrees(decoded, summary)
-            : calling ? callAgrees(decoded, summary)
+            : calling ? callAgrees(decoded, summary, selections)
             : PEOPLE_KEYS[summary.type] ? peopleAgrees(decoded, summary)
             // The organization's guardians, and other statements (spec v0.20).
             : HELD_KEYS[summary.type] ? decoded.ok && decoded.type === summary.type &&
@@ -7344,10 +7526,10 @@ function heldItem(h, time) {
 /// confirmation, as any call (Bo).
 async function approveProposal(p, notice) {
     try {
-        await approveScreen(await api("POST", "prepare", {
+        await reviewCall({
             action: "contract.approve", instance: p.instance, function: p.function,
-            arguments: p.arguments_cbor, language: state.language,
-        }));
+            arguments: p.arguments_cbor, expected_head: p.head,
+        }, notice);
     } catch (error) {
         callProblem(error, el("form"), notice);
     }

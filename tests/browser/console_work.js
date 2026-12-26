@@ -6,7 +6,8 @@
 "use strict";
 const assert = require("node:assert/strict");
 
-const sources = ["approvals", "inbox", "access", "automation"];
+const sources = ["approvals", "inbox", "access", "automation", "cases"];
+const emptyText = "No open items across all sources.";
 const complete = (page) => page.locator(".work-refresh:enabled").waitFor();
 const rows = (page) => page.locator(".work-row");
 const queue = (page) => page.locator("#work");
@@ -26,7 +27,118 @@ function empty() {
     inbox: { time, inbox: [], problems: [] },
     access: { time, asked_of_us: [], asked_by_us: [], granted: [], answered: [], may_act: true },
     automation: { time, requests: [], due: [], refused: [], locked: false, scan: "complete" },
+    cases: { time, as_of: 130, next: null, complete: true, scan: "complete", instances: [] },
   };
+}
+
+async function checkCases(page, data, failures, warning, retry) {
+  const work = queue(page);
+  const source = work.getByLabel("Source", { exact: true });
+  const search = work.getByRole("searchbox");
+  const preview = work.locator(".work-preview");
+  const link = preview.getByRole("link");
+  const incomplete = async () => {
+    assert.equal(await warning("cases").count(), 1);
+    assert.equal(await work.getByText(emptyText).count(), 0);
+    assert.equal(await work.locator(".work-resolved").count(), 0);
+  };
+
+  // A truncated or lagging index cannot establish that nothing is left,
+  // even if the visible page contains no rows.
+  Object.assign(data.cases, { complete: false, scan: "partial", next: "more" });
+  await refresh(page);
+  await incomplete();
+  assert.ok(await work.locator(".work-empty").isVisible());
+  const partial = await warning("cases").locator("div").innerText();
+  Object.assign(data.cases, { scan: "lagging", next: null });
+  await retry("cases");
+  await incomplete();
+  assert.notEqual(await warning("cases").locator("div").innerText(), partial);
+  data.cases = { time, complete: true, scan: "complete" };
+  await retry("cases");
+  await incomplete();
+
+  // Two instances can have the same human label. Only the full instance
+  // id connects a case to an approval or a request.
+  data.cases = empty().cases;
+  const assigned = { id: id(11), reference: "Desk-7", contract_name: "Review", status: "new",
+                     next_action: "collect_copy", next_role: "clerk", remaining: 3,
+                     people: [{ id: id(77), name: "Alice", reader: true }] };
+  data.cases.instances = [
+    assigned,
+    { ...assigned, id: id(12), people: [{ id: id(78), name: "Jo", reader: false }] },
+    { id: id(13), reference: "Desk-8", contract_name: "Review", pending: 1 },
+    { id: id(14), reference: "Desk-9", contract_name: "Review", open_requests: 1 },
+  ];
+  data.approvals.proposals.push({ instance: id(13), function: "confirm", contract_name: "Review",
+                                 may_approve: true, arguments_cbor: "a0", proposed_at: time - hour });
+  data.automation.requests.push({ id: id(15), instance: id(14), kind: "dispatch", overdue: true,
+                                  deadline: time - hour });
+  await refresh(page);
+  assert.equal(await warning("cases").count(), 0);
+  assert.equal(await rows(page).count(), 4, "linked work appears once");
+  assert.equal(await source.locator('option[value="cases"]').textContent(), "Cases");
+  assert.equal(await rows(page).filter({ hasText: "Desk-8" }).count(), 1);
+  assert.equal(await rows(page).filter({ hasText: "Desk-9" }).count(), 1);
+  const twins = rows(page).filter({ hasText: "Desk-7" });
+  assert.equal(await twins.count(), 2);
+  for (const [number, name] of [[11, "Alice"], [12, "Jo"]]) {
+    await twins.filter({ hasText: name }).click();
+    assert.equal(await link.getAttribute("href"), `#/instance/${id(number)}`);
+    assert.match(await preview.locator(".work-note").innerText(), /collect copy[\s\S]*3/);
+  }
+  await search.fill(id(14));
+  assert.equal(await rows(page).count(), 1);
+  assert.match(await rows(page).first().innerText(), /Desk-9[\s\S]*dispatch/);
+  assert.equal(await preview.locator(".work-ref .id").textContent(), id(15));
+  await search.fill("");
+  assert.match(await rows(page).filter({ hasText: "Desk-8" }).innerText(), /confirm/);
+  assert.equal(await work.getByRole("button", { name: "Mine 2" }).count(), 1);
+
+  // The case view keeps both the urgency of the request and the personal
+  // approval assignment, while linking to the underlying instance.
+  await source.selectOption("cases");
+  assert.equal(await rows(page).count(), 4);
+  assert.equal(await rows(page).first().getAttribute("data-urgency"), "late");
+  assert.equal(await preview.locator(".work-ref .id").textContent(), id(14));
+  assert.equal(await link.getAttribute("href"), `#/instance/${id(14)}`);
+  await work.getByRole("button", { name: "Mine 2" }).click();
+  assert.equal(await rows(page).count(), 2);
+  await rows(page).filter({ hasText: "Desk-8" }).click();
+  assert.equal(await link.getAttribute("href"), `#/instance/${id(13)}`);
+  await page.route(`**/console/api/instances/${id(13)}*`,
+                   (r) => r.fulfill({ status: 404, json: {} }), { times: 1 });
+  await link.click();
+  await page.getByText("This item is unavailable. Check the queue for its current status.").waitFor();
+  failures.set("cases", 503);
+  await page.getByRole("link", { name: "Back to work queue" }).click();
+  await complete(page);
+  await incomplete();
+  assert.equal(await source.inputValue(), "cases");
+  assert.equal(await rows(page).count(), 0, "no stale action on return");
+  await work.getByRole("button", { name: "Reset" }).click();
+  assert.equal(await rows(page).count(), 2, "both independent actions are still available");
+  assert.equal(await rows(page).filter({ hasText: "dispatch" }).count(), 1);
+  assert.equal(await rows(page).filter({ hasText: "confirm" }).count(), 1);
+  assert.equal(await rows(page).filter({ hasText: "Desk-" }).count(), 0);
+  failures.delete("cases");
+  Object.assign(data.cases, { complete: false, scan: "partial", next: "more" });
+  await retry("cases");
+  await incomplete();
+  assert.equal(await rows(page).count(), 4, "partial data is still useful");
+  data.cases.instances.push({ id: id(16), reference: "Closed", final: true },
+                            { id: "unknown", reference: "Invalid" });
+  Object.assign(data.cases, { complete: true, scan: "complete", next: null });
+  await retry("cases");
+  await incomplete();
+  assert.equal(await rows(page).count(), 4);
+  data.cases.instances.length = 4;
+  await retry("cases");
+  assert.equal(await warning("cases").count(), 0);
+  assert.equal(await rows(page).count(), 4);
+  Object.assign(data, empty());
+  await refresh(page);
+  await work.getByText(emptyText).waitFor();
 }
 
 async function checkWork(page) {
@@ -37,9 +149,13 @@ async function checkWork(page) {
   const network = "**/console/api/**";
   const route = (r) => {
     const url = new URL(r.request().url());
-    const name = url.pathname.split("/").pop();
+    const name = url.pathname.endsWith("/search/instances") && url.searchParams.get("work") === "1"
+      ? "cases" : url.pathname.split("/").pop();
     calls.push([r.request().method(), name]);
-    if (failures.has(name)) return r.fulfill({ status: failures.get(name), json: {} });
+    if (failures.has(name)) {
+      const json = name === "cases" ? { error: { code: "index_unavailable" } } : {};
+      return r.fulfill({ status: failures.get(name), json });
+    }
     if (name in data) return r.fulfill({ json: data[name] });
     return r.continue();
   };
@@ -51,10 +167,10 @@ async function checkWork(page) {
     await complete(page);
     assert.deepEqual(calls, [["GET", name]], "only the affected read was repeated");
   };
-  const emptyText = "No open items across the four sources.";
   await refresh(page);
   await page.getByText(emptyText).waitFor();
-  for (const failed of [["inbox"], ["access"], ["inbox", "access"]]) {
+  assert.equal(await queue(page).locator(".work-checks li").count(), sources.length);
+  for (const failed of [["inbox"], ["access"], ["cases"], ["inbox", "access"]]) {
     for (const name of failed) failures.set(name, 503);
     await refresh(page);
     assert.equal(await page.getByText(emptyText).count(), 0, "unknown is not empty");
@@ -69,6 +185,7 @@ async function checkWork(page) {
     }
     await page.getByText(emptyText).waitFor();
   }
+  await checkCases(page, data, failures, warning, retry);
 
   // A partial 200 keeps readable items. The reference, presentation, and
   // role of an entry must not come from the order the network replies in.
