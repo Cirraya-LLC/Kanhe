@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Cirraya
+
+name: Operations
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - .github/workflows/operations.yml
+      - deploy/ansible/**
+      - deploy/monitoring/**
+      - deploy/node_probe.py
+      - tests/operations/**
+      - tests/cli/monitoring.sh
+      - tools/package/linux/**
+      - chain/node/src/api.cpp
+  pull_request:
+    paths:
+      - .github/workflows/operations.yml
+      - deploy/ansible/**
+      - deploy/monitoring/**
+      - deploy/node_probe.py
+      - tests/operations/**
+      - tests/cli/monitoring.sh
+      - tools/package/linux/**
+      - chain/node/src/api.cpp
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ANSIBLE_CORE_VERSION: "2.21.7"
+
+concurrency:
+  group: operations-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Probes and playbooks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check command lines, metric filtering, failed checks and rollout gates
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tools"
+          source "$RUNNER_TEMP/tools/bin/activate"
+          python3 -m pip install "ansible-core==$ANSIBLE_CORE_VERSION" prometheus-client==0.21.1
+          python3 -B -m unittest discover -v -s tests/operations
+          python3 -B tests/operations/fuzz_probe.py
+          bash tests/cli/monitoring.sh
+          for script in tests/operations/*.sh; do bash -n "$script"; done
+          cd deploy/ansible
+          for inventory in single.example.yml cluster.example.yml; do
+              for play in deploy.yml monitor.yml; do
+                  ansible-playbook -i "$inventory" "$play" --syntax-check
+              done
+          done
+
+  monitoring:
+    name: Prometheus and Grafana
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash tests/operations/stack.sh
+
+  deployment:
+    name: Debian 13 (${{ matrix.drill }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        drill: [single, cluster]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the disposable runner
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends cloud-image-utils genisoimage qemu-system-x86 qemu-utils
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/python" -m pip install "ansible-core==$ANSIBLE_CORE_VERSION"
+      - name: Exercise the published packages inside disposable virtual machines
+        run: |
+          source "$RUNNER_TEMP/tools/bin/activate"
+          # Device ACLs can be reset between boots. Use the device group only
+          # for this unprivileged invocation on the hosted runner.
+          if test -c /dev/kvm && test "$(stat -c %G /dev/kvm)" = kvm; then
+              sudo runuser -u "$USER" -g kvm -- env "PATH=$PATH" bash tests/operations/lab.sh ${{ matrix.drill }}
+          else
+              bash tests/operations/lab.sh ${{ matrix.drill }}
+          fi
