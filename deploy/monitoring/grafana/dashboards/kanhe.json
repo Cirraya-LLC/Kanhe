@@ -179,7 +179,7 @@
       "id": 4,
       "type": "stat",
       "title": "Backup check",
-      "description": "Checks the signed creation time and the local verification attempt. A restore drill remains essential.",
+      "description": "A verified backup is recent and passed its local check. It can still trail the live ledger. Upgrades require a matching checkpoint. Rehearse restoration separately.",
       "gridPos": {"x": 18, "y": 0, "w": 6, "h": 4},
       "datasource": {"type": "prometheus", "uid": "kanhe-prometheus"},
       "targets": [

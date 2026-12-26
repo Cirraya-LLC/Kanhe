@@ -172,8 +172,14 @@ This catches a missing file even before the first successful check.
 Without that label the check is optional and tracked only while its metrics
 exist. Both timestamps must be less than 26 hours old. The backup timestamp
 comes from its signed creation time. Copying or rechecking an old file
-does not refresh it. Verification cannot establish that a restore will
-work in your environment. Rehearse restoration separately.
+does not refresh it.
+
+**A verified backup can still be behind the live ledger.** For example,
+if you accept another entry after the daily check, the backup can remain
+green on the dashboard. The [upgrade check](../ansible/README.md#upgrade-a-live-ledger)
+will stop until the backup covers the current checkpoint and the entire
+ledger. Pause writers, take a fresh backup and repeat the dry run. Rehearse
+restoration separately to confirm you can recover the data and keys.
 
 ## Monitor several hosts
 
