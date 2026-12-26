@@ -59,7 +59,12 @@ both. The build checks this direction. Shared by all four: the specification (`s
 vectors (`testvectors/`), the [examples](examples/), the tests, and the tools. Beside them,
 [a second verifier](verifiers/python/README.md), written in Python from the specification alone.
 
-To try a complete team workflow, follow [one purchase in the console](examples/procure-to-pay/README.md#run-a-case-in-the-console)
+For day-to-day teamwork, [plan an open day](apps/console/README.md#projects).
+Assign tasks, connect dependencies, check a seven-day schedule across projects,
+discuss a change and hand work over. Shared plans are editable console data.
+Open a linked case or document separately to act on the ledger.
+
+To try a signed team workflow, follow [one purchase in the console](examples/procure-to-pay/README.md#run-a-case-in-the-console)
 from a short delivery to a reconciled receipt. The [web and desktop work queue](apps/console/README.md#cases)
 opens the same signed case for each person. The example simulates settlement locally.
 

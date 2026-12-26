@@ -85,11 +85,12 @@ without reloading the page.
 
 ### Work queue
 
-Choose **Mine** to see your assigned case steps and approvals. **Team** includes requests
+Choose **Mine** to see your assigned project tasks, handovers, case steps and approvals.
+**Team** includes requests
 for the organization's consent, documents to share or collect, and automation that
 needs attention. **Waiting** includes approvals you sent, requests to other parties
 and open executor requests. **Urgent** cuts across those views, showing blocked
-items, time rules due now, overdue work and deadlines within 24 hours. The console
+items, incoming handovers, urgent tasks, overdue work and deadlines within 24 hours. The console
 compares deadlines with the server time at each check and displays them in your
 local time. It shows the party or role that can move the work forward when nobody
 is named. The queue itself creates no assignments or permissions.
@@ -101,12 +102,186 @@ the sources again and returns to the item if it is still open. The selected view
 and source survive a reload in this tab. The search text and selection stay in
 memory until reload or sign-out.
 
-Expand the check time to see each source's status. **Refresh** checks all five.
+Expand the check time to see each source's status. **Refresh** checks all six.
 If a party is unreachable, a request cannot be verified or a scan is incomplete,
 an empty list cannot tell you that all work is done. **Retry** reads just that
 source. It never submits an approval, grants access or answers a request. An
 overdue request can still have succeeded outside the ledger. Check the external
 result before attempting it again.
+
+**Project tasks** shows up to 200 open tasks. Incoming handovers and urgent tasks
+come first. Open **Projects** for the full list, including archived work.
+
+### Projects
+
+Use a current source build of `kanhe-console`. The 0.0.7 alpha installer predates
+Projects. The web console and the desktop window share the same pages. On a phone
+open the menu and choose **Projects**. Use **Go to…** to find the page by name.
+
+**Everyone signed in to this console can read every project and discussion.**
+Leave private details in the system that already controls access to them. A task,
+a comment or a handover is editable planning information local to this console.
+It does not sign a statement, grant access, post a payment or advance a [case](#cases).
+Check a linked record or case in its own screen before acting.
+
+#### Plan an open day
+
+Use a separate practice folder and fictional names. Run
+`kanhe-console run --ledger ./open-day`. Register the first passkey as Owen, save the
+recovery code separately and use **People** to invite Clara and Kim as members and
+Val as a viewer. Use a different browser profile for each person.
+
+1. As Owen choose **Projects → New project**. Enter **July open day**, set the
+   dates to 1–24 July 2027 and save. Choose **New task** once for each row.
+
+   | Task | Assignee | July | Estimate | Depends on |
+   |---|---|---|---|---|
+   | Confirm venue | Clara | 1–7 | 30 min | |
+   | Check guest list | Clara | 8–14 | 45 min | Confirm venue |
+   | Send invitations | Kim | 16 | | Check guest list |
+   | Prepare signs | Owen | 20 | | |
+
+2. Set the guest list to high priority, mark invitations as a milestone and set
+   signs to **Blocked**. On the **Board**, drag a card or press its status button.
+   Confirm the change. Clara can mark the venue **Done** and then start the list.
+   She opens the task and uses **Log time** to add 20 minutes. Enter only the new
+   minutes each time. Logged time follows the task across handovers.
+3. Try starting invitations while the list is unfinished. **Depends on** requires
+   all preceding tasks to be done before a task starts or finishes. Cycles are
+   refused. Reopen a completed dependency only after moving its dependents out
+   of **In progress** and **Done**. Cancelled work leaves the progress count.
+4. Switch between **List**, **Board**, **Calendar**, **Timeline** and **Workload**.
+   Search and filters follow the selected project while signed in to the page.
+   The calendar uses the due date, falling back to the start. The timeline
+   plots date ranges and individual dates. Workload groups the filtered tasks
+   by current assignee, with open estimates, blocked counts and total logged time.
+   Use **Reset** if you cannot find a task.
+
+#### Compare seven days across projects
+
+Create a second project **Volunteers** with a **Review the rota** task assigned to
+Clara, due 9 July with an estimate of 60 minutes. Leave the start date blank.
+Open **Projects → Team schedule**, choose 8 July 2027 and enter 60 minutes per
+person per day. Choose **Calculate**. The 25 minutes left on the list are spread
+over seven calendar days, four minutes on each of the first four and three on
+each of the last three. Clara has 64 minutes on 9 July, four above the limit.
+As Owen, open **Review the rota** below the table, move its due date to 15 July
+and save. Recalculate the same week. Clara now has four minutes on 9 July.
+Leave **Check guest list** with Clara for the handover exercise.
+
+The start day is the date of the estimate. The calculation shares remaining
+minutes over the days from the later of that day and the task start through the
+due date, including weekends and dates after the visible week. One date means
+one day. The table lists earlier deadlines, missing dates and exhausted or absent
+estimates separately. Check unassigned work and former accounts before treating
+an empty column as spare capacity. The daily limit is a local planning assumption.
+Changing it has no effect on saved dates, assignees or logged time.
+
+#### Collaborate and hand over responsibility
+
+1. Clara opens **Check guest list → Add comment**. She selects Kim under
+   **Notify people** and asks Kim to take over. Typing a name alone does not send
+   a mention. Leave a comment on the project itself for wider updates.
+2. Kim opens **Projects → Notifications**, opens the task and replies.
+   Returning to the Projects tab checks for new messages and offers a refresh
+   that you can postpone while writing. Replies and mentions stay in the console.
+   There is no email or background delivery. **Mark all as read** affects only
+   your own inbox. It covers the messages on the page and leaves later arrivals
+   unread.
+3. Clara refreshes the task, chooses **Request handover**, selects Kim and writes
+   what remains. Kim can find the request under **Home → Work queue → Project tasks**.
+   Until Kim accepts, Clara remains responsible. The task cannot be closed or
+   reassigned during the request.
+
+```mermaid
+flowchart LR
+    A[Clara owns the task] -->|Request handover| P[Waiting for Kim]
+    P -->|Kim accepts| B[Kim owns the task]
+    P -->|Kim declines| A
+    P -->|Sender or manager cancels| A
+```
+
+After accepting, Kim checks the assignee and **Recent activity** and finishes the
+list. Invitations are now unblocked. Val can follow the work.
+
+If the same console already has a [case](#cases) or record, open **Edit task →
+Related work**. Choose an item or enter its full ID, save, then open the link
+from the task and check the evidence there. Skip this step in an empty practice
+ledger. Signing authority stays with the people authorized on that ledger.
+
+| Role | Changes available |
+|---|---|
+| Viewer | Read the projects, schedules, discussions and activity. |
+| Member | Create tasks with an initial assignee, take open unassigned tasks, post and reply. Edit or withdraw your own comments. |
+| Task author or assignee | Edit the task and log time. The assignee may offer a handover. |
+| Console owner or admin | Create, edit, archive or restore projects. Manage tasks, reassign work, cancel requests and withdraw comments. Only the recipient can accept or decline. |
+
+When someone leaves, the old assignment keeps the original account key. A new
+account with the same name does not inherit tasks, invitations to take over or
+private notifications. A manager can cancel the old request and reassign the task.
+A withdrawn comment leaves a placeholder for replies. Older backups can still
+contain the original text.
+
+#### Use the local command line
+
+Set `KANHE_LEDGER` to the same practice folder. The following example uses
+`jq` in a shell and creates a different project. These commands act as the
+local operator `@cli`. They cannot read someone else's notifications or answer
+a handover for them.
+
+```sh
+(
+  set -eu
+  export KANHE_LEDGER=./open-day
+  kanhe-console project people
+  created=$(kanhe-console project create --title "Print programme" --json)
+  project=$(printf '%s' "$created" | jq -er '.project')
+  revision=$(printf '%s' "$created" | jq -er '.revision')
+  added=$(kanhe-console task create "$project" --title "Check proof" \
+    --revision "$revision" --owner Clara --estimate 30 --due 2027-07-12 --json)
+  task=$(printf '%s' "$added" | jq -er '.task')
+  revision=$(printf '%s' "$added" | jq -er '.revision')
+  kanhe-console comment add "$project" --task "$task" --revision "$revision" \
+    --text "Please check the dates." --mention Kim
+  kanhe-console project show "$project" --json
+  kanhe-console project schedule --start 2027-07-08 --capacity 60
+)
+```
+
+Use full identifiers. Get the current project revision before making a change.
+Run any command with `--help` for its required arguments and `--json` for
+structured results. The same registry supplies shell completion.
+
+| Group | Operations |
+|---|---|
+| `project` | `list`, `show`, `people`, `schedule`, `create`, `edit`, `archive`, `restore`, `activity`, `notifications`, `read` |
+| `task` | `list`, `show`, `create`, `edit`, `cancel`, `log`, `offer`, `cancel-offer` |
+| `comment` | `list`, `show`, `add`, `edit`, `remove` |
+
+#### Handle conflicts and protect the work
+
+A concurrent change stops a stale write. Use **Review changes**, compare the
+latest values with your draft and submit again only if they still make sense.
+After an interrupted save, copy any unfinished text and refresh the task and
+activity before submitting another comment or logging time again.
+
+Archiving makes the project read only and removes its tasks from the active
+queue and schedule. Restoring it reopens the same project. Archives still
+count toward the limits. The console stores up to 128 projects, 2,048 tasks
+and 4,096 comments per project in one 8 MiB workspace. Recent history is
+bounded to 200 events per project and 100 notifications per account, with
+a shared maximum of 2,048 notifications. Near the size limit older history
+can expire sooner. A new comment that cannot fit with its notifications is
+refused. Withdrawing a comment only notifies the author and the people
+responsible for the work.
+
+The console keeps `console/projects.json` beside the account roster. Its
+contents stay on that console when the ledger replicates. Keep a sealed
+backup with `kanhe-console backup now` and rehearse restoration into an empty
+folder using a compatible build. Pre-project backups can be restored without
+a workspace. Keep a backup from before upgrading if reverting to an older
+binary is necessary. A plain `kanhe backup create --console` archive includes
+the discussions and notifications in clear text even with `--no-vault`.
 
 ### Cases
 
