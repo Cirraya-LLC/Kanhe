@@ -155,6 +155,10 @@ if(TARGET kanhe_node)
         # Kind sheets from a person's page or a shared file.
         kanhe_add_fuzzer(kind_sheet_fuzz kanhe::console)
         target_compile_features(kind_sheet_fuzz PRIVATE cxx_std_26)
+        # Project edits and the console's saved collaboration data.
+        kanhe_add_fuzzer(projects_fuzz kanhe::console)
+        target_include_directories(projects_fuzz PRIVATE ${PROJECT_SOURCE_DIR}/apps/console/src)
+        target_compile_features(projects_fuzz PRIVATE cxx_std_26)
         # Tables of certificates and their templates, from people's files.
         kanhe_add_fuzzer(certificate_table_fuzz kanhe::console)
         target_compile_features(certificate_table_fuzz PRIVATE cxx_std_26)

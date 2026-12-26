@@ -38,6 +38,7 @@
 #include <kanhe/ledger/storage.hpp>
 #include <kanhe/node/peers.hpp>
 
+#include "project_validation.hpp"
 #include "responses.hpp"
 
 namespace kanhe::console {
@@ -240,12 +241,34 @@ bool matches_written_file(const std::filesystem::path& file, ByteView expected) 
     return in.peek() == std::char_traits<char>::eof() && !in.bad();
 }
 
+// Archives predating shared projects omit this file. A present workspace
+// must be readable by the console, both in a drill and in a real restore.
+struct CheckProjects {
+    bool seen = false;
+
+    Status operator()(const ledger::BackupFile& file) {
+        if (file.path != "console/projects.json") {
+            return {};
+        }
+        if (std::exchange(seen, true)) {
+            return fail(Errc::malformed, "duplicate console/projects.json in the backup");
+        }
+        try {
+            static_cast<void>(planning::parse_state(file.content));
+        } catch (const ProjectError&) {
+            return fail(Errc::malformed, "the saved console/projects.json is damaged");
+        }
+        return {};
+    }
+};
+
 Result<ledger::BackupSummary> check_archive(std::istream& in, const crypto::Provider& provider,
                                             ByteView recipient, ByteView slot) {
     ledger::MemoryFileSystem fs;
     ledger::SystemClock clock;
     bool found_key = false;
     bool found_slot = false;
+    CheckProjects check_projects;
     auto result =
         ledger::restore_backup(in, fs, clock, provider, [&](const ledger::BackupFile& f) -> Status {
             if (!client::backup_path_allowed(f.path)) {
@@ -266,7 +289,7 @@ Result<ledger::BackupSummary> check_archive(std::istream& in, const crypto::Prov
                 }
                 found_slot = true;
             }
-            return {};
+            return check_projects(f);
         });
     if (!result) {
         return result;
@@ -482,7 +505,7 @@ Result<ledger::BackupSummary> restore_sealed_backup(ByteView file, std::string_v
     const auto opened = open_backup(file, recovery_code);
     auto in = archive_input(opened.plain.view());
     auto restored = client::restore_into(
-        in, dir, client::BackupOrigin{opened.info.ledger, opened.info.created});
+        in, dir, client::BackupOrigin{opened.info.ledger, opened.info.created}, CheckProjects{});
     if (!restored) {
         return restored;
     }

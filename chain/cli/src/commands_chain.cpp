@@ -2487,8 +2487,9 @@ std::vector<CommandSpec> chain_commands() {
               {"log-key", "KEY", "Sign the backup with the ledger's log key (file or pkcs11: URI)"},
               {"no-vault", "", "Leave out the vault (sealed record data and vault keys)"},
               {"console", "",
-               "Also the web console's folder, peers, and access boxes (party tokens in the clear: "
-               "prefer console backup now, which seals them)"},
+               "Include the console folder, peers and access boxes. Projects, discussions, "
+               "notifications and party tokens are in plain text even with --no-vault. "
+               "Prefer kanhe-console backup now for a sealed copy."},
               passphrase_file_option}),
          cmd_backup_create,
          "The backup holds the log, checkpoints, witness cosignatures, API token hashes, and\n"

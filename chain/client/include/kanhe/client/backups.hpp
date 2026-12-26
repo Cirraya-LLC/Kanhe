@@ -4,6 +4,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <istream>
 #include <optional>
 #include <string_view>
@@ -26,7 +27,7 @@ namespace kanhe::client {
 /// consents calls cite, the calls a registrar holds; with `vault`, the vault
 /// (its public key, its private key if kept there, records' sealed data,
 /// kept files); with `console`, the console's own folder (its sealed keys
-/// and slots, users, kinds, settings, the witness's state, party tokens,
+/// and slots, users, kinds, settings, projects, the witness's state, party tokens,
 /// the activity log), the peers, the access boxes, and requests' keys. In a
 /// fixed order.
 [[nodiscard]] std::vector<ledger::BackupFile> backup_files(const std::filesystem::path& dir,
@@ -41,9 +42,12 @@ struct BackupOrigin {
 
 /// Restores a backup into `dir` (made if missing, owner-only), which must
 /// be missing or empty: the log re-validated, the files written where they
-/// belong. A failure leaves `dir` as it was (removed, if it was made).
+/// belong. Applications can check a signed file before it is written by
+/// returning an error from `check_file`. A failure leaves `dir` as it was
+/// (removed, if it was made).
 [[nodiscard]] Result<ledger::BackupSummary>
 restore_into(std::istream& in, const std::filesystem::path& dir,
-             std::optional<BackupOrigin> expected = std::nullopt);
+             std::optional<BackupOrigin> expected = std::nullopt,
+             const std::function<Status(const ledger::BackupFile&)>& check_file = {});
 
 } // namespace kanhe::client

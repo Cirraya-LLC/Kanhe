@@ -44,7 +44,7 @@ while IFS= read -r file; do
         ;;
     bo/* | tests/bo/* | tests/cli/bo.sh | examples/*) bo=true ;;
     apps/* | tests/console/* | tests/search/* | tests/cli/console.sh | tests/cli/certificates.sh | \
-        tests/cli/search.sh | tests/browser/console_*) apps=true ;;
+        tests/cli/search.sh | tests/cli/projects.sh | tests/browser/console_*) apps=true ;;
     *) chain=true ;;
     esac
 done < <(git diff --name-only "$base...HEAD")

@@ -7,7 +7,7 @@
 
 import { caseWork, lapsed } from "./cases.js";
 
-const sources = ["approvals", "inbox", "access", "automation", "cases"];
+const sources = ["approvals", "inbox", "access", "automation", "cases", "projects"];
 const views = ["all", "mine", "team", "waiting", "attention"];
 const day = 24 * 60 * 60 * 1000;
 
@@ -156,8 +156,47 @@ function automationWork(data, { t }) {
     return { items, warning: data.scan === "complete" ? "" : t("work.scanIncomplete") };
 }
 
+// A task may point at a case. Moving the task is distinct from signing
+// the case, so keep both actions in the queue.
+function projectWork(data, { t, who }) {
+    if (typeof data.complete !== "boolean" || !Number.isSafeInteger(data.unread) || data.unread < 0) {
+        throw new Error("Incomplete project summary");
+    }
+    const items = data.items.map((r) => {
+        if (!/^[0-9a-f]{64}$/.test(r.project) || !r.name || !r.title ||
+            typeof r.due !== "string" || (r.due && !/^\d{4}-\d{2}-\d{2}$/.test(r.due))) {
+            throw new Error("Invalid task");
+        }
+        // Scheduling uses the participant's calendar day, including its last millisecond.
+        const due = r.due ? Date.parse(`${r.due}T23:59:59.999`) : null;
+        const handoff = r.incoming && who.role !== "viewer";
+        const urgent = r.priority === "urgent";
+        const priority = t(`project.priority.${r.priority}`);
+        const step = handoff ? "work.takeOver" : r.former ? "work.needsOwner"
+            : r.handoff ? "work.offered" : r.waiting ? "work.prerequisites" : `project.status.${r.status}`;
+        return {
+            id: r.id, title: `${r.name} · ${r.title}`, group: handoff || r.mine ? "mine" : "team",
+            owner: r.former ? t("work.needsOwner") : r.owner || t("project.unassigned"),
+            stage: t(step), note: [priority, t(`project.status.${r.status}`)].join(" · "),
+            // A handover or an urgent priority needs attention without
+            // bringing a future deadline forward or inventing one.
+            due, day: r.due, flagged: handoff || urgent, badge: urgent ? priority : "",
+            blocked: r.former || r.waiting || r.status === "blocked",
+            href: `#/projects/${r.project}/${r.id}`, action: t("project.openTask"),
+        };
+    });
+    if (data.unread) {
+        items.push({
+            id: data.latest, key: "notifications", title: t("work.unread", { n: data.unread }),
+            group: "mine", owner: who.user, stage: t("project.notifications"), note: t("work.inApp"),
+            href: "#/projects", action: t("project.notifications"),
+        });
+    }
+    return { items, warning: data.complete ? "" : t("work.moreTasks") };
+}
+
 const readers = { approvals: approvalWork, inbox: consentWork, access: documentWork,
-                  automation: automationWork, cases: caseWork };
+                  automation: automationWork, cases: caseWork, projects: projectWork };
 
 // A proposal or request is itself the next step. In the combined list
 // keep its action, urgency and return key, and show the reference once.
@@ -209,7 +248,8 @@ function readWork(source, data, context) {
 }
 
 function compareWork(a, b) {
-    const rank = (item) => ({ blocked: 0, late: 1, now: 2, soon: 3 })[item.urgency] ?? 4 + views.indexOf(item.group);
+    const rank = (item) => ({ blocked: 0, late: 1, now: 2, soon: 3 })[item.urgency] ??
+        (item.flagged ? 4 : 5 + views.indexOf(item.group));
     return rank(a) - rank(b) || (a.due ?? Infinity) - (b.due ?? Infinity) || a.key.localeCompare(b.key);
 }
 
@@ -220,7 +260,7 @@ export function workQueue(area, context) {
     const paths = {
         approvals: `approvals?open=1&language=${encodeURIComponent(language)}`,
         inbox: "inbox?refresh=1", access: "access", automation: "automation?work=1",
-        cases: "search/instances?work=1&limit=100",
+        cases: "search/instances?work=1&limit=100", projects: "projects/work",
     };
     const checks = new Map(sources.map((name) => [name, { name, items: [], loading: true }]));
     const last = memory.last ??= {};
@@ -299,7 +339,7 @@ export function workQueue(area, context) {
     }
 
     function itemTime(item) {
-        const date = item.due == null ? "" : timeText(item.due);
+        const date = item.day || (item.due == null ? "" : timeText(item.due));
         const flag = item.urgency ? t(`work.${item.urgency}`) : "";
         return [flag, date].filter(Boolean).join(" · ") || t("work.undated");
     }
@@ -402,7 +442,8 @@ export function workQueue(area, context) {
         const loading = entries.some((s) => s.loading);
         const incomplete = entries.some((s) => s.warning);
         const all = entries.flatMap((s) => s.items);
-        const matches = (name, item) => name === "all" || item.group === name || (name === "attention" && item.urgency);
+        const matches = (name, item) => name === "all" || item.group === name ||
+            (name === "attention" && (item.urgency || item.flagged));
         const word = query.value.trim().toLocaleLowerCase();
         // Each count is the number that choosing that view would show.
         const candidates = relatedWork(checks, source.value).filter((item) => !word ||
@@ -430,7 +471,7 @@ export function workQueue(area, context) {
                 icon(({ inbox: "parties", access: "file", cases: "instances" })[item.source] ?? item.source),
                 el("span", { class: "work-description" },
                    el("strong", {}, item.title, item.from ? el("small", { text: ` · ${item.from}` }) : null),
-                   el("span", { text: `${item.stage} · ${item.owner}` })),
+                   el("span", { text: [item.badge, item.stage, item.owner].filter(Boolean).join(" · ") })),
                 el("span", { class: "work-when", text: itemTime(item) }))));
         rowList.scrollTop = scroll;
         let index = visible.findIndex((item) => item.key === chosen);

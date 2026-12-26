@@ -637,7 +637,66 @@ void cluster_seeds(const Seeds& seeds) {
     write("snapshot-extras", 5, Value::array({Value::array({}), Value::array({})}));
 }
 
+void project_seeds(const Seeds& seeds) {
+    using Json = nlohmann::json;
+    const std::string project(64, 'a');
+    const std::string task(64, 'b');
+    const std::string done(64, 'c');
+    seeds.write("projects_fuzz", "create",
+                R"({"action":"create_project","title":"Opening","due":"2028-02-29"})");
+    seeds.write("projects_fuzz", "edit",
+                Json{{"action", "edit_task"},
+                     {"project", project},
+                     {"task", task},
+                     {"revision", 2},
+                     {"status", "doing"},
+                     {"depends", {done}},
+                     {"estimate", 15}}
+                    .dump());
+    seeds.write("projects_fuzz", "comment",
+                Json{{"action", "comment"},
+                     {"project", project},
+                     {"task", task},
+                     {"revision", 3},
+                     {"mentions", {"10:Jo"}},
+                     {"text", "All set?"}}
+                    .dump());
+    Json first{{"id", done},          {"title", "Prepare"},
+               {"description", ""},   {"start", ""},
+               {"due", "2028-02-29"}, {"owner", "10:Jo"},
+               {"status", "done"},    {"priority", "high"},
+               {"milestone", false},  {"depends", Json::array()},
+               {"case_id", ""},       {"record_id", ""},
+               {"estimate", 15},      {"spent", 15},
+               {"author", "@cli"},    {"created", 20},
+               {"updated", 30},       {"handoff", nullptr}};
+    Json next = first;
+    next["id"] = task;
+    next["title"] = "Open";
+    next["status"] = "todo";
+    next["depends"] = Json::array({done});
+    next["handoff"] = {{"from", "10:Jo"}, {"to", "12:Kim"}, {"at", 32}, {"note", "Ready"}};
+    const Json plan{{"id", project},
+                    {"title", "Opening"},
+                    {"description", ""},
+                    {"start", ""},
+                    {"due", ""},
+                    {"author", "@cli"},
+                    {"archived", false},
+                    {"created", 15},
+                    {"updated", 32},
+                    {"revision", 4},
+                    {"events", Json::array()},
+                    {"comments", Json::array()},
+                    {"tasks", Json::array({first, next})}};
+    seeds.write(
+        "projects_fuzz", "workspace",
+        Json{{"version", 1}, {"projects", Json::array({plan})}, {"notifications", Json::array()}}
+            .dump());
+}
+
 void text_seeds(const Seeds& seeds) {
+    project_seeds(seeds);
     // A kind sheet, as the Kinds screen writes one.
     seeds.write(
         "kind_sheet_fuzz", "photo",
@@ -656,6 +715,7 @@ void text_seeds(const Seeds& seeds) {
     // Paths a restore may write, and some it may not.
     const std::string id(64, 'a');
     seeds.write("sealed_backup_fuzz", "users", "console/users.json");
+    seeds.write("sealed_backup_fuzz", "projects", "console/projects.json");
     seeds.write("sealed_backup_fuzz", "inbox", "access/inbox/" + id + ".cbor");
     seeds.write("sealed_backup_fuzz", "slot", "console/slots/passkey-AbC_9-x.p8");
     seeds.write("sealed_backup_fuzz", "kept", "vault/files/" + id + "/12.cbor");

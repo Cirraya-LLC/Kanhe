@@ -112,7 +112,8 @@ def check_desktop(home):
         require(json.loads(get("api/start"))["first_run"], "Expected a new console")
         web = ROOT / "apps/console/web"
         for asset in ("index.html", "console.js", "console.css", "work.js", "cases.js",
-                      "case-evidence.js", "console.webmanifest", "kanhe.svg", "i18n/en.json",
+                      "case-evidence.js", "projects.js", "project-views.js", "project-discussion.js",
+                      "console.webmanifest", "kanhe.svg", "i18n/en.json",
                       "i18n/zh-Hans-CN.json", "i18n/zh-Hant-HK.json"):
             require(get("" if asset == "index.html" else asset) == (web / asset).read_bytes(),
                     f"Incorrect installed console asset {asset}")

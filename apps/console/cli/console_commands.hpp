@@ -37,6 +37,8 @@ int cmd_console_user_link(const Args& args);
 int cmd_console_user_passkeys(const Args& args);
 int cmd_console_user_approve(const Args& args);
 int cmd_console_activity(const Args& args);
+int cmd_project_view(const Args& args);
+int cmd_project_change(const Args& args);
 int cmd_console_backup_now(const Args& args);
 int cmd_console_backup_list(const Args& args);
 int cmd_console_backup_check(const Args& args);

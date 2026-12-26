@@ -6,7 +6,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 
-const sources = ["approvals", "inbox", "access", "automation", "cases"];
+const sources = ["approvals", "inbox", "access", "automation", "cases", "projects"];
 const emptyText = "No open items across all sources.";
 const complete = (page) => page.locator(".work-refresh:enabled").waitFor();
 const rows = (page) => page.locator(".work-row");
@@ -28,6 +28,7 @@ function empty() {
     access: { time, asked_of_us: [], asked_by_us: [], granted: [], answered: [], may_act: true },
     automation: { time, requests: [], due: [], refused: [], locked: false, scan: "complete" },
     cases: { time, as_of: 130, next: null, complete: true, scan: "complete", instances: [] },
+    projects: { time, items: [], unread: 0, latest: "", complete: true },
   };
 }
 
@@ -141,6 +142,42 @@ async function checkCases(page, data, failures, warning, retry) {
   await work.getByText(emptyText).waitFor();
 }
 
+async function checkProjectWork(page, data) {
+  const work = queue(page);
+  const task = { project: id(20), name: "Open day", owner: "Lee", status: "todo", priority: "normal",
+                 due: "", mine: false, incoming: false, handoff: false, former: false, waiting: false };
+  const offered = { ...task, incoming: true, handoff: true };
+  data.projects.items = [
+    { ...task, id: id(21), title: "Routine", mine: true },
+    { ...task, id: id(22), title: "Expedite", priority: "urgent" },
+    { ...offered, id: id(23), title: "Future", due: "2034-05-20" },
+    { ...offered, id: id(24), title: "Undated" },
+    { ...offered, id: id(25), title: "Missed", due: "2034-03-08" },
+    { ...task, id: id(26), title: "Outgoing", handoff: true, mine: true },
+  ];
+  await refresh(page);
+  assert.equal(await rows(page).count(), 6);
+  assert.match(await rows(page).first().innerText(), /Missed[\s\S]*Overdue/);
+  const titles = await rows(page).locator(".work-description strong").allTextContents();
+  assert.deepEqual(titles.slice(4), ["Open day · Routine", "Open day · Outgoing"]);
+  await work.getByRole("button", { name: "Urgent 4", exact: true }).click();
+  assert.equal(await rows(page).count(), 4);
+  assert.equal(await rows(page).filter({ hasText: /Routine|Outgoing/ }).count(), 0);
+  const urgent = rows(page).filter({ hasText: "Expedite" });
+  assert.match(await urgent.innerText(), /Urgent[\s\S]*No deadline listed/);
+  const future = rows(page).filter({ hasText: "Future" });
+  assert.match(await future.innerText(), /Handover for you/);
+  assert.equal(await future.locator(".work-when").innerText(), "2034-05-20");
+  const undated = rows(page).filter({ hasText: "Undated" });
+  assert.equal(await undated.locator(".work-when").innerText(), "No deadline listed");
+  await future.click();
+  assert.equal(await work.locator(".work-preview a.button").getAttribute("href"), `#/projects/${id(20)}/${id(23)}`);
+  await work.getByRole("button", { name: "Reset" }).click();
+  data.projects = empty().projects;
+  await refresh(page);
+  await work.getByText(emptyText).waitFor();
+}
+
 async function checkWork(page) {
   await complete(page);
   const failures = new Map();
@@ -150,7 +187,7 @@ async function checkWork(page) {
   const route = (r) => {
     const url = new URL(r.request().url());
     const name = url.pathname.endsWith("/search/instances") && url.searchParams.get("work") === "1"
-      ? "cases" : url.pathname.split("/").pop();
+      ? "cases" : url.pathname.endsWith("/projects/work") ? "projects" : url.pathname.split("/").pop();
     calls.push([r.request().method(), name]);
     if (failures.has(name)) {
       const json = name === "cases" ? { error: { code: "index_unavailable" } } : {};
@@ -170,7 +207,7 @@ async function checkWork(page) {
   await refresh(page);
   await page.getByText(emptyText).waitFor();
   assert.equal(await queue(page).locator(".work-checks li").count(), sources.length);
-  for (const failed of [["inbox"], ["access"], ["cases"], ["inbox", "access"]]) {
+  for (const failed of [["inbox"], ["access"], ["cases"], ["projects"], ["inbox", "access"]]) {
     for (const name of failed) failures.set(name, 503);
     await refresh(page);
     assert.equal(await page.getByText(emptyText).count(), 0, "unknown is not empty");
@@ -186,6 +223,14 @@ async function checkWork(page) {
     await page.getByText(emptyText).waitFor();
   }
   await checkCases(page, data, failures, warning, retry);
+  data.projects.complete = false;
+  await refresh(page);
+  await warning("projects").waitFor();
+  assert.equal(await page.getByText(emptyText).count(), 0);
+  data.projects = empty().projects;
+  await retry("projects");
+  await page.getByText(emptyText).waitFor();
+  await checkProjectWork(page, data);
 
   // A partial 200 keeps readable items. The reference, presentation, and
   // role of an entry must not come from the order the network replies in.

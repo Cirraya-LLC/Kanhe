@@ -7,6 +7,7 @@
 
 import { proposalKey, workQueue } from "./work.js";
 import { caseChoices, caseView, lapsed } from "./cases.js";
+import { projectsPage } from "./projects.js";
 
 const LANGUAGES = ["en", "zh-Hant-HK", "zh-Hans-CN"];
 const SESSION = "kanhe.session";
@@ -117,6 +118,7 @@ function el(tag, attributes = {}, ...children) {
 // Small line drawings stay local, including in a console with no network.
 // Only the paths in this table are drawn. Labels always come from the catalog.
 const paths = {
+    projects: "M3 4h18v16H3zM3 9h18M9 9v11m6-11v11M5 12h2m4 3h2m4-3h2",
     home: "M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z",
     approvals: "M9 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3M9 3h6v4H9zM8 14l3 3 5-6",
     things: "M3 7h7l2 2h9v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM5 4h6l2 2h6",
@@ -8046,6 +8048,7 @@ function chrome() {
                     hash.startsWith("#/thing/") || hash.startsWith("#/instance/") ||
                     hash.startsWith("#/act/") ? "things"
         : hash.startsWith("#/create/") ? "rules"
+        : hash.startsWith("#/projects") ? "projects"
         : hash.startsWith("#/exchange") ? "home"
         : hash.startsWith("#/parties") || hash.startsWith("#/access/") ? "parties"
         : hash.startsWith("#/people") ? "people"
@@ -8130,7 +8133,19 @@ async function route() {
         const delivered = hash.match(/^#\/access\/delivery\/([0-9a-f]{64})$/);
         const opened = hash.match(/^#\/exchange\/opened\/([0-9a-f]{24})$/);
         const approval = hash.match(/^#\/approval\/([0-9a-f]{64})$/);
+        const project = hash.match(/^#\/projects(?:\/([0-9a-f]{64})(?:\/([0-9a-f]{64}))?)?$/);
+        const projectToken = project && stored(sessionStorage, SESSION);
         await (thing ? thingScreen(thing[1])
+            : project ? projectsPage({
+                api, t, el, icon, timeText, show, language: state.language, who: state.who,
+                current: () => visit === navigation && projectToken === stored(sessionStorage, SESSION),
+                expired: expiredSession,
+                roleChanged() {
+                    if (visit !== navigation) return;
+                    state.work = state.who = null;
+                    return route();
+                },
+            }, project[1] ?? "", project[2] ?? "")
             : act ? actionLinkScreen(act[1], decodeURIComponent(act[2]))
             : asked ? accessRequestScreen(asked[1])
             : delivered ? accessDeliveryScreen(delivered[1])

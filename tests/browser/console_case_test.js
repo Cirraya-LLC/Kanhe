@@ -10,7 +10,7 @@ const assert = require("node:assert/strict");
 const { spawn, execFileSync } = require("node:child_process");
 const { randomBytes } = require("node:crypto");
 const fs = require("node:fs");
-const net = require("node:net");
+const { delay, violations, freePort, button, link, heading, enroll, api } = require("./console_team");
 const os = require("node:os");
 const path = require("node:path");
 const { chromium } = require("playwright");
@@ -33,48 +33,6 @@ const offline = (...args) => JSON.parse(execute(kanhe, [...args, "--json"], exte
 const actor = (name) => JSON.parse(cli("user", "show", name, "--json")).actor;
 const kinds = ["order", "invoice", "delivery", "check", "match", "exception"];
 const kindType = (name) => "example.buyer." + name + "/1";
-const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const violations = [];
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer().on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address();
-      server.close(() => resolve(port));
-    });
-  });
-}
-
-const button = (root, name) => root.getByRole("button", { name, exact: true });
-const link = (page, name) => page.getByRole("link", { name, exact: true });
-const heading = (page, name) => page.getByRole("heading", { name, exact: true }).waitFor();
-
-async function enroll(browser, url, name, owner = false) {
-  const context = await browser.newContext({ locale: "en-GB", acceptDownloads: true });
-  const page = await context.newPage();
-  page.on("pageerror", (error) => violations.push(String(error)));
-  page.on("console", (m) => {
-    if (/Content Security Policy|Refused to/.test(m.text())) violations.push(m.text());
-  });
-  const cdp = await context.newCDPSession(page);
-  await cdp.send("WebAuthn.enable");
-  await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
-    protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true,
-    isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true } });
-  await page.goto(url);
-  await page.getByLabel("Your name").fill(name);
-  await button(page, owner ? "Create my passkey" : "Register a passkey").click();
-  if (owner) {
-    await heading(page, "Your recovery code");
-    await page.getByLabel("I have printed or saved my recovery code").check();
-    await button(page, "Continue").click();
-    await button(page, "Not now").click();
-  }
-  await heading(page, "Home");
-  return page;
-}
-
 async function sign(page, count = 1, destination = "Done") {
   await page.bringToFront();
   for (let i = 1; i <= count; i++) {
@@ -161,18 +119,6 @@ async function download(page, control, target) {
   const [file] = await Promise.all([page.waitForEvent("download"), control.click()]);
   await file.saveAs(target);
   assert.ok(fs.statSync(target).size > 0);
-}
-
-// Exercise the same authorization boundary even if a hidden action is
-// submitted directly. The browser keeps its bearer token in this context.
-async function api(page, route, body) {
-  return page.evaluate(async ({ route, body }) => {
-    const headers = { Authorization: "Bearer " + sessionStorage.getItem("kanhe.session") };
-    if (body) headers["Content-Type"] = "application/json";
-    const r = await fetch("api/" + route, { method: body ? "POST" : "GET", headers,
-      body: body && JSON.stringify(body), credentials: "omit", cache: "no-store" });
-    return { status: r.status, data: await r.json() };
-  }, { route, body });
 }
 
 const field = (root, name) => root.locator('[data-name="' + name + '"]');
@@ -503,7 +449,7 @@ async function settle(worker, home, contract, request) {
   return entry.result;
 }
 
-async function checkPhone(page) {
+async function checkPhone(page, illustrate = false) {
   const desktop = page.viewportSize();
   for (const language of ["zh-Hans-CN", "zh-Hant-HK", "en"]) {
     const old = await page.locator("#case-overview").elementHandle();
@@ -511,6 +457,11 @@ async function checkPhone(page) {
     await old.waitForElementState("hidden");
     await page.locator("#case-overview").filter({ hasText: "AP-1" }).waitFor();
     assert.equal(await page.locator("html").getAttribute("lang"), language);
+    if (illustrate && process.env.KANHE_CONSOLE_CAPTURES) {
+      await page.locator("#case-overview").screenshot({
+        path: path.join(process.env.KANHE_CONSOLE_CAPTURES, language, "case.png"),
+      });
+    }
     await page.setViewportSize({ width: 360, height: 780 });
     const text = await page.locator("#case-overview").innerText();
     if (language !== "en") assert.match(text, /\p{Script=Han}/u);
@@ -675,6 +626,22 @@ async function purchase(owner) {
   assert.match(await clerk.locator("#case-overview").innerText(), /\b10\b/);
   const value = clerk.locator("#case-overview .case-facts > div").filter({ hasText: "received value" });
   assert.match((await value.innerText()).replace(/[^\d]/g, ""), /^450000(00)?$/);
+  // A planning shortcut can never advance the signed rule or register a delivery.
+  const project = await api(owner, "projects", { action: "create_project", title: "Receiving" });
+  assert.equal(project.status, 200);
+  const plan = { project: project.data.project, action: "create_task", title: "Read the note",
+    revision: project.data.revision, case_id: id, record_id: first.id };
+  const linked = await api(owner, "projects", plan);
+  assert.equal(linked.status, 200);
+  const done = await api(owner, "projects", { action: "edit_task", project: plan.project,
+    task: linked.data.task, revision: linked.data.revision, status: "done" });
+  assert.equal(done.status, 200);
+  await owner.goto(new URL("#/projects/" + plan.project + "/" + linked.data.task, owner.url()).href);
+  await owner.locator('#projects a[href="#/thing/' + first.id + '"]').waitFor();
+  await owner.locator('#projects a[href="#/instance/' + id + '"]').click();
+  await owner.locator("#case-overview").filter({ hasText: "AP-1" }).waitFor();
+  assert.equal(read("contract", "instance", id).status, "awaiting_balance");
+  await checkPhone(clerk, true);
   // This viewer reviewed two documents, before the first delivery.
   // A stale review must not silently export the changed case.
   await reviewed.click();

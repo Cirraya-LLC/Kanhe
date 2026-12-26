@@ -525,6 +525,7 @@ private:
     [[nodiscard]] bool archive_links_fit(const protocol::Id& ledger,
                                          const std::vector<node::ArchiveLink>& archives) const;
     [[nodiscard]] http::Response kinds_route(const http::Request& request) const;
+    [[nodiscard]] http::Response projects_route(const http::Request& request) const;
     /// /console/api/rules/...: the compiler on a sheet or a source.
     [[nodiscard]] http::Response rules_route(const http::Request& request) const;
     /// Things with rules (instances.cpp): a deployed contract as a .boc

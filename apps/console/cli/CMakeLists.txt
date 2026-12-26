@@ -7,6 +7,7 @@ kanhe_program(kanhe-console
     program_console.cpp
     commands_console.cpp
     cmd_console.cpp
+    cmd_projects.cpp
     cmd_certificates.cpp)
 target_include_directories(kanhe-console PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(kanhe-console PRIVATE kanhe_cli_chain kanhe::console kanhe::search)

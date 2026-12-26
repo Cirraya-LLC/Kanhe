@@ -256,6 +256,8 @@ add_test(NAME serve_end_to_end
     COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/cli/serve.sh $<TARGET_FILE:kanhe>)
 add_test(NAME console_end_to_end
     COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/cli/console.sh $<TARGET_FILE:kanhe>)
+add_test(NAME projects_end_to_end
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/cli/projects.sh $<TARGET_FILE:kanhe>)
 # Certificates: issued from a table, published, printed (the console's commands).
 add_test(NAME certificates_end_to_end
     COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/cli/certificates.sh $<TARGET_FILE:kanhe>)
@@ -372,7 +374,7 @@ if(Python3_Interpreter_FOUND)
     endif()
 endif()
 # The applications' end-to-end tests (generic_words reads every program).
-set_tests_properties(console_end_to_end certificates_end_to_end search_end_to_end generic_words
+set_tests_properties(console_end_to_end projects_end_to_end certificates_end_to_end search_end_to_end generic_words
     PROPERTIES LABELS apps)
 # The Bo commands exist where the compiler does.
 if(TARGET kanhe_bo)

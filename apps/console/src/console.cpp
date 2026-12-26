@@ -128,6 +128,27 @@ constexpr unsigned char case_evidence_js[] = {
 #include "case-evidence.js.inc"
 #endif
 };
+constexpr unsigned char projects_js[] = {
+#if KANHE_CONSOLE_EMBED
+#embed "../web/projects.js"
+#else
+#include "projects.js.inc"
+#endif
+};
+constexpr unsigned char project_views_js[] = {
+#if KANHE_CONSOLE_EMBED
+#embed "../web/project-views.js"
+#else
+#include "project-views.js.inc"
+#endif
+};
+constexpr unsigned char project_discussion_js[] = {
+#if KANHE_CONSOLE_EMBED
+#embed "../web/project-discussion.js"
+#else
+#include "project-discussion.js.inc"
+#endif
+};
 constexpr unsigned char catalog_en[] = {
 #if KANHE_CONSOLE_EMBED
 #embed "../web/i18n/en.json"
@@ -178,6 +199,9 @@ constexpr std::array files{
     File{"/console/work.js", "text/javascript; charset=utf-8", work_js},
     File{"/console/cases.js", "text/javascript; charset=utf-8", cases_js},
     File{"/console/case-evidence.js", "text/javascript; charset=utf-8", case_evidence_js},
+    File{"/console/projects.js", "text/javascript; charset=utf-8", projects_js},
+    File{"/console/project-views.js", "text/javascript; charset=utf-8", project_views_js},
+    File{"/console/project-discussion.js", "text/javascript; charset=utf-8", project_discussion_js},
     File{"/console/i18n/en.json", "application/json; charset=utf-8", catalog_en},
     File{"/console/i18n/zh-Hant-HK.json", "application/json; charset=utf-8", catalog_zh_Hant_HK},
     File{"/console/i18n/zh-Hans-CN.json", "application/json; charset=utf-8", catalog_zh_Hans_CN},
@@ -591,6 +615,9 @@ http::Response Console::route(const http::Request& request) const {
         request.path.starts_with("/console/api/certificates/")) {
         return ready() ? certificates_route(request)
                        : error(503, "unavailable", "this console keeps no users or sessions");
+    }
+    if (request.path == "/console/api/projects" || request.path == "/console/api/projects/work") {
+        return projects_route(request);
     }
     if (request.path == "/console/api/kinds") {
         return ready() ? kinds_route(request)

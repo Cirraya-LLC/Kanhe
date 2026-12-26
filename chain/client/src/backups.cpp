@@ -9,6 +9,7 @@
 #include <kanhe/client/backups.hpp>
 #include <kanhe/client/support.hpp>
 #include <kanhe/ledger/environment.hpp>
+#include <kanhe/ledger/record_log.hpp>
 #include <kanhe/ledger/storage.hpp>
 #include <kanhe/node/archive.hpp>
 #include <kanhe/node/contracts.hpp>
@@ -119,9 +120,10 @@ bool backup_path_allowed(std::string_view path) {
     }
     // The console's own folder.
     for (const std::string_view name :
-         {"console/users.json", "console/kinds.json", "console/settings.json", "console/node.pub",
-          "console/vault.sealed", "console/relay.sealed", "console/prf-salt",
-          "console/activity.jsonl", "console/activity.1.jsonl"}) {
+         {"console/users.json", "console/kinds.json", "console/settings.json",
+          "console/projects.json", "console/node.pub", "console/vault.sealed",
+          "console/relay.sealed", "console/prf-salt", "console/activity.jsonl",
+          "console/activity.1.jsonl"}) {
         if (path == name) {
             return true;
         }
@@ -217,9 +219,35 @@ std::vector<ledger::BackupFile> backup_files(const std::filesystem::path& dir, b
         for (const char* box : {"inbox", "outbox", "receipts", "requests", "deliveries"}) {
             add_directory(std::string("access/") + box + "/");
         }
-        for (const char* name :
-             {"users.json", "kinds.json", "settings.json", "node.pub", "vault.sealed",
-              "relay.sealed", "prf-salt", "activity.1.jsonl", "activity.jsonl"}) {
+        // A project edit checks the roster under the console lock. Read
+        // both at the same instant, releasing the lock before traversing
+        // other folders, replaying the ledger or sealing the archive.
+        const auto state = dir / "console";
+        if (std::filesystem::is_directory(state)) {
+            const auto lock = unwrap(ledger::DirectoryLock::acquire(state, 2000),
+                                     "locking the console for backup");
+            for (const char* name : {"console/users.json", "console/kinds.json",
+                                     "console/settings.json", "console/projects.json"}) {
+                const auto path = dir / name;
+                const auto status = std::filesystem::symlink_status(path);
+                if (status.type() == std::filesystem::file_type::not_found) {
+                    continue;
+                }
+                if (!std::filesystem::is_regular_file(status)) {
+                    throw ActionError{std::string(name) + " is not a regular file"};
+                }
+                const auto size = std::filesystem::file_size(path);
+                if (size > ledger::max_record_size) {
+                    throw ActionError{std::string(name) + " is too large to back up"};
+                }
+                out.push_back({name, read_file(path)});
+                if (out.back().content.size() != size) {
+                    throw ActionError{std::string(name) + " could not be read in full"};
+                }
+            }
+        }
+        for (const char* name : {"node.pub", "vault.sealed", "relay.sealed", "prf-salt",
+                                 "activity.1.jsonl", "activity.jsonl"}) {
             add(std::string("console/") + name);
         }
         for (const char* folder : {"keys/", "slots/", "peer-tokens/", "witness/", "access/",
@@ -230,8 +258,10 @@ std::vector<ledger::BackupFile> backup_files(const std::filesystem::path& dir, b
     return out;
 }
 
-Result<ledger::BackupSummary> restore_into(std::istream& in, const std::filesystem::path& dir,
-                                           std::optional<BackupOrigin> expected) {
+Result<ledger::BackupSummary>
+restore_into(std::istream& in, const std::filesystem::path& dir,
+             std::optional<BackupOrigin> expected,
+             const std::function<Status(const ledger::BackupFile&)>& check_file) {
     if (std::filesystem::exists(dir / "statements")) {
         return fail(Errc::rejected, "a ledger already exists there; restore into a new directory");
     }
@@ -261,6 +291,11 @@ Result<ledger::BackupSummary> restore_into(std::istream& in, const std::filesyst
         in, *fs, clock, shared_provider(), [&](const ledger::BackupFile& f) -> Status {
             if (!backup_path_allowed(f.path)) {
                 return fail(Errc::rejected, "the backup holds a file outside the ledger's");
+            }
+            if (check_file) {
+                if (auto checked = check_file(f); !checked) {
+                    return checked;
+                }
             }
             const std::filesystem::path target = dir / f.path;
             std::error_code ec;
