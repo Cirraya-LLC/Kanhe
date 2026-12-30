@@ -14,6 +14,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
 
 
@@ -90,6 +91,45 @@ def check_payload(work, version):
         require(filecmp.cmp(path, copy, shallow=False), f"Tarball differs at {path}")
         require(os.access(copy, os.X_OK) == os.access(path, os.X_OK),
                 f"Tarball changes executable permission on {path}")
+    return unpacked
+
+
+def check_portable(unpacked):
+    # Use only the unpacked programs. An explicit ledger must leave the
+    # default desktop ledger alone, even when the path contains spaces.
+    programs = unpacked / "usr/local/bin"
+    console = programs / "kanhe-console"
+    ledger = unpacked / "Practice ledger"
+    state = ledger / "console"
+    env = dict(os.environ, PATH=f"{programs}:{os.environ['PATH']}")
+    run(programs / "bo", "check", ROOT / "examples/procure-to-pay/purchase.bo",
+        cwd=unpacked, env=env)
+    with subprocess.Popen([console, "run", "--ledger", ledger, "--no-browser", "--quiet"],
+                          cwd=unpacked, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL) as process:
+        try:
+            deadline = time.monotonic() + 30
+            while not (state / "pid").exists():
+                require(process.poll() is None, "The portable console exited during setup")
+                require(time.monotonic() < deadline, "The portable console did not start")
+                time.sleep(0.1)
+            status = json.loads(run(console, "status", "--ledger", ledger, "--json", env=env))
+            require(status["running"] and status["pid"] == process.pid and not status["owner"]
+                    and re.fullmatch(r"http://localhost:\d+/console/", status["url"]),
+                    "Unexpected portable console status")
+            require((state / "setup.html").is_file(), "Missing portable setup page")
+            require(not (Path.home() / "Library/Application Support/Kanhe/ledger").exists(),
+                    "The portable console created a desktop ledger")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    raise
+    require(process.returncode == 0 and not (state / "pid").exists(),
+            "The portable console did not shut down cleanly")
 
 
 def check_desktop(home):
@@ -170,8 +210,10 @@ def main(version, mode):
         if mode == "prepare":
             prepare_upgrade(version)
             return
-        check_payload(work, version)
+        unpacked = check_payload(work, version)
         print(f"Both arm64 distributions match the installed Kanhe {version}")
+        check_portable(unpacked)
+        print("Portable compiler, separate ledger, setup and shutdown passed")
         check_desktop(work)
         print("Desktop handoff, first-run API and embedded console assets passed")
 
