@@ -8,6 +8,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -66,19 +67,56 @@ crypto::PublicKey witness_public_key(KeyStore& keys) {
     return made->public_key();
 }
 
+SealedLedgerKeys sealed_ledger_keys(const KeyStore& keys) {
+    SealedLedgerKeys available;
+    for (SealedKeyInfo& key : keys.keys()) {
+        if (key.name == log_key_name) {
+            available.log = std::move(key.public_key);
+        } else if (key.name == next_log_key_name) {
+            available.next_log = std::move(key.public_key);
+        } else if (key.name == root_key_name) {
+            available.root = std::move(key.public_key);
+        } else if (key.name == next_root_key_name) {
+            available.next_root = std::move(key.public_key);
+        }
+    }
+    return available;
+}
+
+void settle_rotated_keys(const KeyStore& keys, const crypto::PublicKey& log_in_effect,
+                         const crypto::PublicKey& root_in_effect) {
+    // The two rotations touch disjoint names, so one listing covers both.
+    const auto available = sealed_ledger_keys(keys);
+    auto settle = [&](std::string_view current, std::string_view next, std::string_view retired,
+                      const std::optional<crypto::PublicKey>& kept,
+                      const std::optional<crypto::PublicKey>& made,
+                      const crypto::PublicKey& in_effect) {
+        if (!made || *made != in_effect) {
+            return;
+        }
+        // Preserve this order across restarts. If current was already replaced,
+        // leave the retired copy alone and only clear the pending name.
+        if (!kept || *kept != *made) {
+            if (kept) {
+                keys.seal(retired, keys.open(current));
+            }
+            keys.seal(current, keys.open(next));
+        }
+        static_cast<void>(keys.remove_key(next));
+    };
+    settle(log_key_name, next_log_key_name, retired_log_key_name, available.log, available.next_log,
+           log_in_effect);
+    settle(root_key_name, next_root_key_name, retired_root_key_name, available.root,
+           available.next_root, root_in_effect);
+}
+
 std::vector<std::shared_ptr<const crypto::Signer>> served_log_keys(KeyStore& keys) {
     // Made once: two would leave the node holding one that is never sealed.
     static std::mutex making;
     const std::lock_guard lock(making);
-    std::optional<crypto::PublicKey> log;
-    std::optional<crypto::PublicKey> next;
-    for (const SealedKeyInfo& k : keys.keys()) {
-        if (k.name == log_key_name) {
-            log = k.public_key;
-        } else if (k.name == next_log_key_name) {
-            next = k.public_key;
-        }
-    }
+    const auto available = sealed_ledger_keys(keys);
+    const auto& log = available.log;
+    const auto& next = available.next_log;
     std::vector<std::shared_ptr<const crypto::Signer>> out;
     if (!log) {
         return out;

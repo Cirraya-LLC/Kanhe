@@ -36,39 +36,6 @@ namespace kanhe::cli {
 
 namespace {
 
-std::optional<crypto::PublicKey> console_sealed_key(const console::KeyStore& keys,
-                                                    std::string_view name) {
-    for (const console::SealedKeyInfo& k : keys.keys()) {
-        if (k.name == name) {
-            return k.public_key;
-        }
-    }
-    return std::nullopt;
-}
-
-void settle_console_long_term_keys(const protocol::LedgerState& state,
-                                   const console::KeyStore& keys) {
-    auto settle = [&](std::string_view current, std::string_view next, std::string_view retired,
-                      const crypto::PublicKey& in_effect) {
-        const auto made = console_sealed_key(keys, next);
-        if (!made || *made != in_effect) {
-            return;
-        }
-        const auto kept = console_sealed_key(keys, current);
-        if (kept && *kept != *made) {
-            keys.seal(retired, keys.open(current));
-        }
-        if (!kept || *kept != *made) {
-            keys.seal(current, keys.open(next));
-        }
-        static_cast<void>(keys.remove_key(next));
-    };
-    settle(console::log_key_name, console::next_log_key_name, console::retired_log_key_name,
-           state.log_key());
-    settle(console::root_key_name, console::next_root_key_name, console::retired_root_key_name,
-           state.root_key());
-}
-
 std::string long_term_key_words(const Session& session, const crypto::PublicKey& key) {
     const protocol::Id kid =
         unwrap(protocol::key_id(session.provider(), session.state().hash(), key), "key id");
@@ -201,19 +168,20 @@ int cmd_console_long_term(const Args& args) {
     Session& session = *opened;
 
     if (!dry_run) {
-        settle_console_long_term_keys(session.state(), keys);
+        console::settle_rotated_keys(keys, session.state().log_key(), session.state().root_key());
     }
     const protocol::LedgerState& state = session.state();
     const protocol::Id ledger_id = state.ledger_id();
     const crypto::PublicKey current_root = state.root_key();
     const crypto::PublicKey current_log = state.log_key();
 
-    auto wanted_log = console_sealed_key(keys, console::next_log_key_name);
+    auto available = console::sealed_ledger_keys(keys);
+    auto wanted_log = std::move(available.next_log);
     if (!wanted_log && state.log_keys().size() > 1 &&
         node::post_quantum_algorithm(current_log.algorithm)) {
         wanted_log = current_log;
     }
-    auto wanted_root = console_sealed_key(keys, console::next_root_key_name);
+    auto wanted_root = std::move(available.next_root);
     if (!wanted_root && state.root_keys().size() > 1 &&
         node::post_quantum_algorithm(current_root.algorithm)) {
         wanted_root = current_root;
@@ -233,7 +201,7 @@ int cmd_console_long_term(const Args& args) {
             long_term_key_words(session, current_root), long_term_key_words(session, current_log))};
     }
     if (rotates) {
-        const auto sealed_root = console_sealed_key(keys, console::root_key_name);
+        const auto& sealed_root = available.root;
         if (!sealed_root || *sealed_root != current_root) {
             throw CommandError{"this console does not hold the organization's root key in effect: "
                                "prepare the ledger with kanhe ledger long-term instead"};
@@ -247,7 +215,7 @@ int cmd_console_long_term(const Args& args) {
                 short_id(held.front().second))};
         }
     }
-    if (!remote && !rotates && !console_sealed_key(keys, console::log_key_name)) {
+    if (!remote && !rotates && !available.log) {
         throw CommandError{"this console holds no sealed log key to sign the checkpoint"};
     }
 
@@ -377,7 +345,7 @@ int cmd_console_long_term(const Args& args) {
         s->status = "rotated";
         s->statement = id;
         s->index = session.state().statement_index(id);
-        settle_console_long_term_keys(session.state(), keys);
+        console::settle_rotated_keys(keys, session.state().log_key(), session.state().root_key());
         console::record_activity(
             state_dir,
             {clock.now(),

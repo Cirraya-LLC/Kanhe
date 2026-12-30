@@ -17,7 +17,6 @@
 #include <ranges>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <sys/stat.h>
 #include <system_error>
 #include <unistd.h>
@@ -72,36 +71,7 @@ int cmd_console_backup_now(const Args& args) {
         throw UsageError{"no backup folder: give --folder, or set one (console settings set)"};
     }
     Session session(dir);
-    // Settle any next log or root key the ledger rotated to while stopped.
-    {
-        auto sealed = [&](std::string_view name) -> std::optional<crypto::PublicKey> {
-            for (const console::SealedKeyInfo& k : keys.keys()) {
-                if (k.name == name) {
-                    return k.public_key;
-                }
-            }
-            return std::nullopt;
-        };
-        auto settle = [&](std::string_view current, std::string_view next, std::string_view retired,
-                          const crypto::PublicKey& in_effect) {
-            const auto made = sealed(next);
-            if (!made || *made != in_effect) {
-                return;
-            }
-            const auto kept = sealed(current);
-            if (kept && *kept != *made) {
-                keys.seal(retired, keys.open(current));
-            }
-            if (!kept || *kept != *made) {
-                keys.seal(current, keys.open(next));
-            }
-            static_cast<void>(keys.remove_key(next));
-        };
-        settle(console::log_key_name, console::next_log_key_name, console::retired_log_key_name,
-               session.state().log_key());
-        settle(console::root_key_name, console::next_root_key_name, console::retired_root_key_name,
-               session.state().root_key());
-    }
+    console::settle_rotated_keys(keys, session.state().log_key(), session.state().root_key());
     ledger::SystemClock clock;
     std::filesystem::path written;
     try {

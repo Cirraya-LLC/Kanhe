@@ -70,19 +70,6 @@ std::string text_of(const nlohmann::json& body, std::string_view key) {
     return it != body.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
 
-/// A key the console keeps sealed under `name`, by its public key.
-std::optional<crypto::PublicKey> sealed_key(const KeyStore* keys, std::string_view name) {
-    if (keys == nullptr) {
-        return std::nullopt;
-    }
-    for (const SealedKeyInfo& k : keys->keys()) {
-        if (k.name == name) {
-            return k.public_key;
-        }
-    }
-    return std::nullopt;
-}
-
 /// The conversion as it stands: its steps (the shared plan, to the
 /// console's next keys), and what holds it up.
 struct Plan {
@@ -106,9 +93,10 @@ Plan plan_now(const ledger::Ledger& served, const KeyStore* keys, const crypto::
               const std::filesystem::path& ledger_dir,
               const std::vector<crypto::PublicKey>& node_keys) {
     Plan p;
-    p.next_log = sealed_key(keys, next_log_key_name);
-    p.next_root = sealed_key(keys, next_root_key_name);
-    const auto root = sealed_key(keys, root_key_name);
+    auto available = keys ? sealed_ledger_keys(*keys) : SealedLedgerKeys{};
+    p.next_log = std::move(available.next_log);
+    p.next_root = std::move(available.next_root);
+    const auto& root = available.root;
     std::optional<crypto::PublicKey> log_key;
     served.read_state([&](const protocol::LedgerState& state) {
         p.ledger_id = state.ledger_id();
@@ -193,7 +181,7 @@ std::string step_words(std::string_view step) {
 /// rotated to it (a step prepared and not confirmed leaves it for the next).
 std::optional<crypto::PublicKey> next_root_key(KeyStore& keys, std::mutex& making) {
     const std::lock_guard lock(making);
-    if (const auto kept = sealed_key(&keys, next_root_key_name)) {
+    if (auto kept = sealed_ledger_keys(keys).next_root) {
         return kept;
     }
     auto made = crypto::openssl::KeyPair::generate(long_term_algorithm);
@@ -273,25 +261,8 @@ void Console::settle_long_term_keys() const {
         return;
     }
     const std::lock_guard lock(long_term_mutex_);
-    auto settle = [&](std::string_view current, std::string_view next, std::string_view retired,
-                      const crypto::PublicKey& in_effect) {
-        const auto made = sealed_key(keys, next);
-        if (!made || *made != in_effect) {
-            return;
-        }
-        // In this order, so that one stopped halfway is finished next time.
-        const auto kept = sealed_key(keys, current);
-        if (kept && *kept != *made) {
-            keys->seal(retired, keys->open(current));
-        }
-        if (!kept || *kept != *made) {
-            keys->seal(current, keys->open(next));
-        }
-        static_cast<void>(keys->remove_key(next));
-    };
     try {
-        settle(log_key_name, next_log_key_name, retired_log_key_name, *log_now);
-        settle(root_key_name, next_root_key_name, retired_root_key_name, *root_now);
+        settle_rotated_keys(*keys, *log_now, *root_now);
     } catch (const std::exception&) {
         // Settled at the next call: until then the next key keeps its name.
     }

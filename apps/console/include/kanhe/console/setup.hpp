@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <kanhe/console/keystore.hpp>
@@ -57,6 +58,21 @@ inline constexpr std::string_view retired_log_key_name = "log-retired";
 inline constexpr std::string_view retired_root_key_name = "root-retired";
 /// The algorithm of the console's long-term keys.
 inline constexpr crypto::SigAlg long_term_algorithm = crypto::SigAlg::ml_dsa_65;
+
+/// Public keys from a single listing of the console's sealed files.
+struct SealedLedgerKeys {
+    std::optional<crypto::PublicKey> log;
+    std::optional<crypto::PublicKey> next_log;
+    std::optional<crypto::PublicKey> root;
+    std::optional<crypto::PublicKey> next_root;
+};
+
+[[nodiscard]] SealedLedgerKeys sealed_ledger_keys(const KeyStore& keys);
+
+/// Finish a rotation only when the ledger already uses the pending key.
+/// Call with the console stopped or under its long-term maintenance lock.
+void settle_rotated_keys(const KeyStore& keys, const crypto::PublicKey& log_in_effect,
+                         const crypto::PublicKey& root_in_effect);
 
 /// The witness key's public key, made and sealed first if the console has
 /// none (a console set up before it had one). Needs only the node key's

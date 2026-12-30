@@ -15,6 +15,7 @@
 #include <kanhe/console/backups.hpp>
 #include <kanhe/console/keystore.hpp>
 #include <kanhe/console/kinds.hpp>
+#include <kanhe/console/setup.hpp>
 #include <kanhe/console/users.hpp>
 #include <kanhe/core/bytes.hpp>
 #include <kanhe/core/cbor.hpp>
@@ -179,6 +180,57 @@ TEST_CASE("the console's keys are sealed to its node key", "[console][keys]") {
     CHECK_FALSE(reopened.unlocked());
     REQUIRE(reopened.unlock(recovery, code));
     CHECK(reopened.open("alice").public_key() == key->public_key());
+}
+
+TEST_CASE("a stopped console finishes only registered key rotations and can resume each step",
+          "[console][keys][long-term]") {
+    using namespace kanhe;
+    const TempDirectory dir;
+    ledger::SeededEntropy entropy(37);
+    console::KeyStore keys(dir.path);
+    static_cast<void>(keys.initialize(entropy));
+    const auto log = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    const auto root = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    const auto next_log = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    const auto next_root = crypto::openssl::KeyPair::generate(crypto::SigAlg::ed25519);
+    REQUIRE(log);
+    REQUIRE(root);
+    REQUIRE(next_log);
+    REQUIRE(next_root);
+    keys.seal("log", *log);
+    keys.seal("root", *root);
+    keys.seal("log-next", *next_log);
+    keys.seal("root-next", *next_root);
+
+    // Only the log rotation has reached the ledger.
+    console::settle_rotated_keys(keys, next_log->public_key(), root->public_key());
+    CHECK(keys.open("log-retired").public_key() == log->public_key());
+    CHECK(keys.open("log").public_key() == next_log->public_key());
+    CHECK(keys.open("root").public_key() == root->public_key());
+    CHECK(keys.open("root-next").public_key() == next_root->public_key());
+    REQUIRE(keys.keys().size() == 4);
+    CHECK_FALSE(console::sealed_ledger_keys(keys).next_log);
+
+    // Resume the root rotation after each possible interruption.
+    SECTION("before retiring the old key") {
+        CHECK(keys.open("root").public_key() == root->public_key());
+    }
+    SECTION("after keeping a retired copy") {
+        keys.seal("root-retired", *root);
+    }
+    SECTION("after replacement but before removing the pending name") {
+        keys.seal("root-retired", *root);
+        keys.seal("root", *next_root);
+    }
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        console::settle_rotated_keys(keys, next_log->public_key(), next_root->public_key());
+        CHECK(keys.open("root-retired").public_key() == root->public_key());
+        CHECK(keys.open("root").public_key() == next_root->public_key());
+        CHECK(keys.open("log-retired").public_key() == log->public_key());
+        CHECK(keys.open("log").public_key() == next_log->public_key());
+        CHECK(keys.keys().size() == 4);
+        CHECK_FALSE(console::sealed_ledger_keys(keys).next_root);
+    }
 }
 
 TEST_CASE("the console's keys unlock with a passphrase, then with the owner's passkey",
