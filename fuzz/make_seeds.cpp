@@ -738,6 +738,8 @@ void text_seeds(const Seeds& seeds) {
     seeds.write("console_request_fuzz", "recovery-ml", std::string(52, 'B'));
     seeds.write("console_request_fuzz", "page",
                 "GET /console/ HTTP/1.1\r\nHost: localhost:7470\r\n\r\n");
+    seeds.write("console_request_fuzz", "padded-port",
+                "GET /console/ HTTP/1.1\r\nHost: LOCALHOST:007470\r\n\r\n");
     seeds.write("console_request_fuzz", "session",
                 "GET /console/api/session HTTP/1.1\r\nHost: 127.0.0.1:7470\r\n"
                 "Authorization: Bearer khs_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\r\n\r\n");

@@ -148,6 +148,7 @@ if(TARGET kanhe_node)
     # The web console's Host, Origin, and session checks (C++26, like the console).
     if(TARGET kanhe_console)
         kanhe_add_fuzzer(console_request_fuzz kanhe::console kanhe::crypto_openssl)
+        target_include_directories(console_request_fuzz PRIVATE ${PROJECT_SOURCE_DIR}/tests)
         target_compile_features(console_request_fuzz PRIVATE cxx_std_26)
         # Sealed backups read from a folder, and the paths a restore writes.
         kanhe_add_fuzzer(sealed_backup_fuzz kanhe::console kanhe::client)

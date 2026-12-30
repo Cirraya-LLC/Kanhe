@@ -10,13 +10,11 @@
 // base32 letters and digits (with any dashes and spaces), in upper case.
 
 #include <algorithm>
-#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
-#include <string>
 #include <string_view>
 
 #include <kanhe/console/console.hpp>
@@ -24,6 +22,8 @@
 #include <kanhe/console/sessions.hpp>
 #include <kanhe/crypto/openssl.hpp>
 #include <kanhe/ledger/environment.hpp>
+
+#include "support/console_host.hpp"
 
 namespace console = kanhe::console;
 namespace http = kanhe::node::http;
@@ -34,13 +34,6 @@ void require(bool condition) {
     if (!condition) {
         std::abort();
     }
-}
-
-std::string lower(std::string_view text) {
-    std::string out(text);
-    std::ranges::transform(out, out.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return out;
 }
 
 struct World {
@@ -91,9 +84,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     }));
     if (response.status == 200) {
         const auto host = request.header("host");
-        require(host.has_value());
-        const std::string name = lower(*host);
-        require(name == "localhost:7470" || name == "127.0.0.1:7470" || name == "[::1]:7470");
+        require(host && kanhe::test::console_test_host(*host));
         const bool reads = request.method == "GET" || request.method == "HEAD";
         require(reads || request.header("origin").has_value());
     }
