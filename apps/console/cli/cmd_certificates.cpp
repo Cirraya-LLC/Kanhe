@@ -29,6 +29,7 @@
 #include <kanhe/verifier/credentials.hpp>
 
 #include "console_commands.hpp"
+#include "console_state.hpp"
 #include "output.hpp"
 #include "records.hpp"
 
