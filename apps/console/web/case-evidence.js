@@ -59,7 +59,8 @@ export function caseEvidence(view, { api, el, t, current, proofBlob, saveBlob, p
                 // The picker needs a user gesture, before any network round trip.
                 const dir = folder ? await window.showDirectoryPicker({ mode: "readwrite" }) : null;
                 if (dir) {
-                    for await (const _ of dir.keys()) throw new Error(t("case.nonEmpty"));
+                    const { done: empty } = await dir.keys().next();
+                    if (!empty) throw new Error(t("case.nonEmpty"));
                 }
                 await check();
                 instanceProof ??= await proofBlob({ instance: instance.id, expected_statements: detail.statement_count });
