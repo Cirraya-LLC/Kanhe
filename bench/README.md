@@ -266,6 +266,11 @@ node tests/browser/console_startup_bench.js \
     > build/console-startup.json
 ```
 
+For a language comparison, append `zh-Hans-CN` or `zh-Hant-HK` after the
+pair count. The default is `en`. The guest uses the browser preference and
+the owner uses the saved language. The run checks the displayed language
+and reports catalog requests and bytes separately.
+
 The [driver](../tests/browser/console_startup_bench.js) creates two local
 ledgers with the same fictional project and one assigned task. It discards
 one warm-up per build, alternates the order and records every pair. HTTP

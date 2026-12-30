@@ -2,7 +2,7 @@
 // Copyright 2026 Cirraya
 
 // On an idle runner with the same build flags and Playwright Chromium installed:
-// node tests/browser/console_startup_bench.js /base/bin/kanhe /new/bin/kanhe [pairs]
+// node tests/browser/console_startup_bench.js /base/bin/kanhe /new/bin/kanhe [pairs] [language]
 // Each bin directory contains kanhe, kanhe-console and bo. No existing ledger
 // is used. Exclude setup, enrollment, browser launch and one warm-up per build.
 //
@@ -22,6 +22,7 @@ const path = require("node:path");
 const { chromium } = require("playwright");
 const { api, delay, enroll, freePort, violations } = require("./console_team");
 
+const language = process.argv[5] ?? "en";
 const phases = {
   signIn: "#main .welcome button.primary:enabled",
   home: "#main:has(.work-refresh:enabled):not(:has(.work-warning)) .work-row",
@@ -52,12 +53,14 @@ async function instrument(page, phase) {
 async function measure({ page, cdp }, phase, server) {
   await page.waitForFunction((name) => performance.getEntriesByName(name, "measure").length,
     phase, { timeout: 15000 });
-  const result = await page.evaluate((name) => {
+  const result = await page.evaluate(({ name, expectedLanguage }) => {
+    if (document.documentElement.lang !== expectedLanguage) throw new Error("Unexpected language");
     const timing = performance.getEntriesByName(name, "measure")[0];
     const resources = performance.getEntriesByType("resource").filter((entry) =>
       entry.startTime >= timing.startTime && entry.responseEnd <= timing.startTime + timing.duration &&
       !new URL(entry.name).pathname.startsWith("/console/api/"));
     const scripts = resources.filter((entry) => new URL(entry.name).pathname.endsWith(".js"));
+    const catalogs = resources.filter((entry) => new URL(entry.name).pathname.startsWith("/console/i18n/"));
     if (scripts.some((entry) => !entry.decodedBodySize)) throw new Error("Missing JS size");
     const html = name === "projects" ? [] : performance.getEntriesByType("navigation");
     return {
@@ -66,8 +69,10 @@ async function measure({ page, cdp }, phase, server) {
       staticBytes: [...html, ...resources].reduce((total, entry) => total + entry.encodedBodySize, 0),
       jsRequests: scripts.length,
       jsBytes: scripts.reduce((total, entry) => total + entry.decodedBodySize, 0),
+      catalogRequests: catalogs.length,
+      catalogBytes: catalogs.reduce((total, entry) => total + entry.decodedBodySize, 0),
     };
-  }, phase);
+  }, { name: phase, expectedLanguage: language });
   if (phase !== "projects") assert.ok(result.jsBytes > 0);
   await cdp.send("HeapProfiler.collectGarbage");
   result.jsHeapBytes = (await cdp.send("Runtime.getHeapUsage")).usedSize;
@@ -108,7 +113,10 @@ async function start(browser, work, binary, servers) {
   const task = await api(owner, "projects", { action: "create_task", project: project.data.project,
     revision: project.data.revision, title: "Confirm venue", owner: profile.data.me });
   assert.equal(task.status, 200);
-  const guest = await browser.newPage({ locale: "en-GB" });
+  // The guest uses the browser preference. The enrolled owner has a saved
+  // choice that must survive reloading the document in the same tab.
+  const guest = await browser.newPage({ locale: language === "en" ? "en-GB" : language });
+  await owner.evaluate((value) => localStorage.setItem("kanhe.language", value), language);
   guest.on("pageerror", () => violations.push("Sign-in error"));
   return { url, server, guest: await instrument(guest, "signIn"), owner: await instrument(owner, "home") };
 }
@@ -158,7 +166,8 @@ let stage = "arguments";
 (async () => {
   const binaries = process.argv.slice(2, 4);
   const pairs = Number(process.argv[4] ?? 10);
-  assert.ok(binaries.length === 2 && process.argv.length <= 5 && binaries.every(path.isAbsolute));
+  assert.ok(binaries.length === 2 && process.argv.length <= 6 && binaries.every(path.isAbsolute));
+  assert.ok(["en", "zh-Hant-HK", "zh-Hans-CN"].includes(language));
   assert.ok(Number.isInteger(pairs) && pairs >= 1 && pairs <= 100);
   for (const file of binaries) fs.accessSync(file, fs.constants.X_OK);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "kanhe-bench-"));
@@ -186,7 +195,7 @@ let stage = "arguments";
     }
     const median = Object.fromEntries(runs.map(({ name, samples }) => [name, medians(samples)]));
     const samples = Object.fromEntries(runs.map(({ name, samples }) => [name, samples]));
-    console.log(JSON.stringify({ chromium: browser.version(), pairs, median, samples }));
+    console.log(JSON.stringify({ chromium: browser.version(), language, pairs, median, samples }));
   } finally {
     try {
       await browser?.close();
