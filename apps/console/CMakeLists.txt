@@ -131,15 +131,12 @@ foreach(path IN LISTS web_files)
         set(route "")
     endif()
 
-    # bo/ probes for #embed. Otherwise ask CMake to write the byte lists.
+    # Use the same compiler probe and fallback as the language packs.
     if(KANHE_HAVE_EMBED)
         set_property(SOURCE src/web_assets.cpp APPEND PROPERTY OBJECT_DEPENDS "${source}")
         set(data "#embed \"${source}\"")
     else()
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
-        file(READ "${source}" bytes HEX)
-        string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," bytes "${bytes}")
-        file(CONFIGURE OUTPUT "${generated}/${path}.inc" CONTENT "${bytes}\n" @ONLY)
+        kanhe_byte_list(kanhe_console "${source}" "${generated}/${path}.inc")
         set(data "#include \"${path}.inc\"")
     endif()
     math(EXPR index "${index} + 1")

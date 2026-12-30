@@ -69,6 +69,7 @@ elseif(NOT KANHE_CORE_ONLY)
     add_subdirectory(chain/client)
     # The shared command line, and the kanhe program.
     add_subdirectory(chain/cli)
+    include(KanheEmbed)
     # The Bo language: its compiler (not in the browser: verifying a contract
     # replays its code; rebuilding it from source is the bo program's job).
     add_subdirectory(bo)

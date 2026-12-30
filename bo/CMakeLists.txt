@@ -17,16 +17,6 @@ include(CheckCXXSourceCompiles)
 # standard set, try_compile would pass the compiler's default, -std=c++20.)
 set(CMAKE_CXX_STANDARD 26)
 
-# The official language packs are compiled in with #embed. Clang 23 calls it
-# an extension in C++ (the sources silence that); a compiler without it gets
-# the bytes from a file CMake writes.
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/embed_probe.txt" "ab")
-check_cxx_source_compiles("
-static const unsigned char probe[] = {
-#embed \"${CMAKE_CURRENT_BINARY_DIR}/embed_probe.txt\"
-};
-int main() { return sizeof probe == 2 ? 0 : 1; }" KANHE_HAVE_EMBED)
-
 # The rest of the compiler needs C++26 static reflection and contracts.
 set(CMAKE_REQUIRED_FLAGS "-freflection -fcontracts")
 check_cxx_source_compiles("
@@ -113,10 +103,7 @@ else()
     foreach(file IN LISTS pack_files vocab_files stdlib_files)
         set(source "${CMAKE_CURRENT_SOURCE_DIR}/${file}")
         string(REGEX REPLACE "^(packs|vocab|stdlib)/" "" name "${file}")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
-        file(READ "${source}" bytes HEX)
-        string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," bytes "${bytes}")
-        file(WRITE "${generated}/${name}.inc" "${bytes}\n")
+        kanhe_byte_list(kanhe_bo_front "${source}" "${generated}/${name}.inc")
     endforeach()
     target_compile_definitions(kanhe_bo_front PRIVATE KANHE_BO_EMBED=0)
     target_include_directories(kanhe_bo_front PRIVATE "${generated}")
