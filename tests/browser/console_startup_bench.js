@@ -6,10 +6,10 @@
 // Each bin directory contains kanhe, kanhe-console and bo. No existing ledger
 // is used. Exclude setup, enrollment, browser launch and one warm-up per build.
 //
-// With HTTP cache disabled, time navigation start (or Projects link activation)
+// With HTTP cache disabled, time navigation start (or a link activation)
 // to a laid-out control. Paint is outside this measurement. Static requests
 // include HTML and non-API Resource Timing entries. JS bytes are decoded bodies.
-// Projects counts only additional loads. Heap after GC and Linux console RSS
+// Project steps count only additional loads. Heap after GC and Linux console RSS
 // are snapshots of the whole page and server respectively, not peak memory.
 // Keep paired samples so timing changes can be checked against their spread.
 "use strict";
@@ -27,19 +27,21 @@ const phases = {
   signIn: "#main .welcome button.primary:enabled",
   home: "#main:has(.work-refresh:enabled):not(:has(.work-warning)) .work-row",
   projects: "#projects [data-project] a",
+  tasks: "#project-results [data-task] a",
+  editor: '#project-editor [name="title"]',
 };
 
 // Runs inside the document. Timestamp the DOM change itself so the Playwright
 // polling interval and transport latency do not enter the measured time.
-function observe({ phase, selector }) {
-  const start = phase === "projects" ? performance.now() : 0;
+function observe({ phase, selector, link }) {
+  const start = link ? performance.now() : 0;
   const observer = new MutationObserver(() => {
     if (!document.querySelector(selector)?.getClientRects().length) return;
     observer.disconnect();
     performance.measure(phase, { start, end: performance.now() });
   });
   observer.observe(document, { childList: true, attributes: true, subtree: true });
-  if (phase === "projects") document.querySelector('#nav [data-route="projects"]').click();
+  if (link) document.querySelector(link).click();
 }
 
 async function instrument(page, phase) {
@@ -62,7 +64,7 @@ async function measure({ page, cdp }, phase, server) {
     const scripts = resources.filter((entry) => new URL(entry.name).pathname.endsWith(".js"));
     const catalogs = resources.filter((entry) => new URL(entry.name).pathname.startsWith("/console/i18n/"));
     if (scripts.some((entry) => !entry.decodedBodySize)) throw new Error("Missing JS size");
-    const html = name === "projects" ? [] : performance.getEntriesByType("navigation");
+    const html = timing.startTime === 0 ? performance.getEntriesByType("navigation") : [];
     return {
       readyMs: timing.duration,
       staticRequests: resources.length + html.length,
@@ -73,7 +75,7 @@ async function measure({ page, cdp }, phase, server) {
       catalogBytes: catalogs.reduce((total, entry) => total + entry.decodedBodySize, 0),
     };
   }, { name: phase, expectedLanguage: language });
-  if (phase !== "projects") assert.ok(result.jsBytes > 0);
+  if (phase === "signIn" || phase === "home") assert.ok(result.jsBytes > 0);
   await cdp.send("HeapProfiler.collectGarbage");
   result.jsHeapBytes = (await cdp.send("Runtime.getHeapUsage")).usedSize;
   if (process.platform === "linux") {
@@ -132,11 +134,22 @@ async function sample({ url, server, guest, owner }, label) {
   await owner.page.evaluate(() => history.replaceState(null, "", location.pathname));
   await owner.page.reload();
   const home = await measure(owner, "home", server);
-  stage = label + " projects";
-  await owner.page.evaluate(observe, { phase: "projects", selector: phases.projects });
-  const projects = await measure(owner, "projects", server);
+  const result = { signIn, home };
+  // Time the list, its first project and the empty editor separately.
+  // Never submit a form or change the shared fixture between samples.
+  for (const [phase, link] of [
+    ["projects", '#nav [data-route="projects"]'],
+    ["tasks", phases.projects],
+    ["editor", "#project-create_task"],
+  ]) {
+    stage = label + " " + phase;
+    await owner.page.evaluate(observe, { phase, selector: phases[phase], link });
+    result[phase] = await measure(owner, phase, server);
+  }
+  await owner.page.keyboard.press("Escape");
+  await owner.page.locator("#project-dialog").waitFor({ state: "detached" });
   assert.equal(violations.length, 0);
-  return { signIn, home, projects };
+  return result;
 }
 
 function medians(samples) {

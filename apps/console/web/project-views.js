@@ -1,34 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Cirraya
 
+import { activity, discussion, transfer } from "./project-discussion.js";
+import { finished, href, maxMinutes, moveRestriction, priorities, progress, states } from "./projects.js";
+
 // Every view uses the same task list, filters and links. Schedule dates are
 // calendar days. Never turn a date into a midnight in the reader's time zone.
-export const states = ["todo", "doing", "blocked", "done", "cancelled"];
-export const priorities = ["low", "normal", "high", "urgent"];
-export const finished = (task) => task.status === "done" || task.status === "cancelled";
-
-// A full edit may change the prerequisites too. A quick move must use the
-// ones already saved, whether it comes from a status button or a drop.
-export function moveRestriction(task, status, blocked) {
-    if (task.handoff && (status === "done" || status === "cancelled")) return "pending";
-    if ((status === "doing" || status === "done") && blocked?.(task)) return "finishFirst";
-    return "";
-}
-
 const overdue = (task, today) => !finished(task) && task.due && task.due < today;
 const iso = (date) => date.toISOString().slice(0, 10);
 const day = (value) => new Date(`${value}T00:00:00Z`);
 const anchor = (task) => task.due || task.start;
 
-export function progress({ el, p }, tasks) {
-    const active = tasks.filter((task) => task.status !== "cancelled");
-    const n = active.filter((task) => task.status === "done").length;
-    const label = p("progress", { n, total: active.length });
-    return el("span", { class: "project-progress" },
-        active.length ? el("progress", { value: n, max: active.length, "aria-label": label }) : null, label);
-}
-
-export function taskFlags({ el, p, today, t, blocked }, task) {
+function taskFlags({ el, p, today, t, blocked }, task) {
     const flags = [
         task.milestone ? p("milestone") : "",
         task.priority === "urgent" || task.priority === "high" ? p(`priority.${task.priority}`) : "",
@@ -261,7 +244,7 @@ function timeline(ctx, tasks) {
 
 const views = { list, board, calendar, timeline, workload };
 
-export function taskViews(ctx) {
+function taskViews(ctx) {
     const { t, p, el, data, project, person, filters, button, blocked, today } = ctx;
     const tasks = project.tasks;
     if (!tasks.length) return el("p", { class: "hint", text: p("noTasks") });
@@ -337,4 +320,55 @@ export function taskViews(ctx) {
     return el("section", { class: "project-views", "aria-label": p("tasks") },
         el("div", { class: "project-tools" }, tabs, counter),
         el("div", { class: "project-tools" }, query, owner, status, focus, reset), results);
+}
+
+export function render(ctx) {
+    const { el, p, t, task, project, action, home, refresh, data, editor, button, writable,
+        canEdit, byId, schedule, minutes, link, person } = ctx;
+    const current = task ?? project;
+    const controls = el("div", { class: "actions" }, refresh());
+    if (!task) {
+        if (data.manage) {
+            if (!project.archived) controls.append(action("edit_project"));
+            controls.append(action(project.archived ? "restore_project" : "archive_project"));
+        }
+        if (writable) controls.append(action("create_task", true));
+    } else {
+        if (canEdit(task)) {
+            if (task.spent < maxMinutes) controls.append(action("log_time"));
+            controls.append(action("edit_task", true));
+        }
+        if (writable && !task.handoff && !finished(task)) {
+            if (!task.owner) controls.append(button(p("claim"), () => editor("edit_task", { claim: true }),
+                { id: "project-claim" }));
+            if (task.owner && (data.manage || data.me === task.owner)) controls.append(action("offer"));
+        }
+    }
+    const related = (name, rows) => rows.length ? el("div", { class: "project-links" },
+        el("strong", { text: p(name) }), rows.map(link)) : null;
+    const facts = task ? el("div", { class: "project-box project-facts" },
+        el("div", { class: "project-tools" },
+            canEdit(task) ? ctx.move(task) : el("strong", { text: p(`status.${task.status}`) }),
+            person(task.owner), taskFlags(ctx, task)),
+        el("dl", {}, [["dates", schedule(task)], ["priority", p(`priority.${task.priority}`)],
+            ["estimate", task.estimate ? minutes(task.estimate) : "—"], ["spent", minutes(task.spent)]].map(([name, text]) =>
+            el("div", {}, el("dt", { text: p(name) }), el("dd", { text })))),
+        related("depends", task.depends.map((id) => byId.get(id)).filter(Boolean)),
+        related("following", project.tasks.filter((row) => row.depends.includes(task.id))),
+        task.case_id || task.record_id ? el("div", { class: "project-links" },
+            task.case_id ? el("a", { href: `#/instance/${task.case_id}`, text: t("case.open") }) : null,
+            task.record_id ? el("a", { href: `#/thing/${task.record_id}`, text: p("openRecord") }) : null,
+            el("small", { text: p("separate") })) : null)
+        : el("div", { class: "project-summary" }, progress(ctx, project.tasks),
+            el("span", { text: schedule(project) }));
+    return [
+        el("div", { class: "project-links" }, home(), task ? el("a", { class: "return", href: href(project.id),
+            text: project.title, id: "project-back" }) : null),
+        el("div", { class: "page-head" }, el("h1", { text: current.title }), controls),
+        project.archived ? el("p", { class: "notice", text: p("archivedHint") }) : null,
+        current.description ? el("p", { class: "project-text", text: current.description }) : null,
+        facts, task ? transfer(ctx) : taskViews(ctx), discussion(ctx), activity(ctx),
+        el("details", { class: "project-ids" }, el("summary", { text: t("work.reference") }),
+            el("code", { text: current.id })),
+    ];
 }

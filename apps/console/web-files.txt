@@ -39,6 +39,7 @@ parties.js
 people.js
 permissions.js
 project-discussion.js
+project-editor.js
 project-schedule.js
 project-views.js
 projects.js

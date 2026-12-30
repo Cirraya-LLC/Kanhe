@@ -275,7 +275,10 @@ The [driver](../tests/browser/console_startup_bench.js) creates two local
 ledgers with the same fictional project and one assigned task. It discards
 one warm-up per build, alternates the order and records every pair. HTTP
 caching is disabled. Sign-in and Home start with a new document. Projects
-measures the **additional** work to open that screen from Home.
+measures the **additional** work to open the list from Home. Tasks measures
+the next click, from that list to the first task link in the selected project.
+Editor opens a new task form, then dismisses it without saving. Report the
+steps separately so moving work from one to the next remains visible.
 
 `readyMs` ends when the selected control has layout. It excludes painting and
 the time a person takes to sign in. Static byte counts include response bodies

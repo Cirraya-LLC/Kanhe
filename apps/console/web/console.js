@@ -29,10 +29,19 @@ function signedInRoute(hash, current, open) {
     if (project) {
         const token = stored(sessionStorage, SESSION);
         const active = () => current() && token === stored(sessionStorage, SESSION);
-        return openWithRead(import("./projects.js"), "projects", ({ projectsPage }, firstRead) => {
+        // Fetch just the selected view. Load the editor alongside it so
+        // closing one dialog and opening another stays synchronous.
+        const modules = Promise.all([
+            import("./projects.js"),
+            import("./project-discussion.js"),
+            import("./project-editor.js"),
+            project[1] ? import("./project-views.js") : import("./project-schedule.js"),
+        ]);
+        return openWithRead(modules, "projects", ([controller, inbox, editor, view], firstRead) => {
             if (!active()) return;
-            return projectsPage({
+            return controller.projectsPage({
                 api, t, el, icon, timeText, show, language: state.language, who: state.who,
+                render: view.render, watchInbox: inbox.watchInbox, edit: editor.edit,
                 inboxTarget: workTarget("projects/notifications"),
                 current: active, expired: expiredSession,
                 roleChanged() {

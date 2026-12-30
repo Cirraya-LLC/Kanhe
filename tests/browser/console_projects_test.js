@@ -41,8 +41,8 @@ const open = async (page, project = "", task = "") => {
 };
 
 // The first navigation may fetch the workspace and its screen together.
-// Hold the script until the response arrives, then check that painting the
-// list did not issue a duplicate read.
+// Hold the controller while the response and helper modules arrive.
+// The list must reuse them and leave the task views for a later visit.
 async function firstVisit(page) {
   let release;
   const held = new Promise((resolve) => { release = resolve; });
@@ -50,23 +50,26 @@ async function firstVisit(page) {
     await held;
     await route.continue();
   }, { times: 1 });
-  let reads = 0;
+  const helpers = ["project-discussion.js", "project-editor.js", "project-schedule.js"];
+  const requests = [];
   const count = (r) => {
-    if (r.method() === "GET" && r.url().endsWith("/api/projects")) ++reads;
+    if (r.method() !== "GET") return;
+    const name = path.basename(new URL(r.url()).pathname);
+    if (name === "projects" || /^projects?(-[a-z]+)?\.js$/.test(name)) requests.push(name);
   };
   page.on("request", count);
   try {
     const script = page.waitForRequest("**/projects.js");
-    const data = page.waitForResponse("**/api/projects");
+    const ready = ["api/projects", ...helpers].map((name) => page.waitForResponse("**/" + name));
     await page.locator('#nav [data-route="projects"]').click();
-    const [, response] = await Promise.all([script, data]);
-    assert.equal(response.status(), 200);
+    const [, ...responses] = await Promise.all([script, ...ready]);
+    for (const response of responses) assert.equal(response.status(), 200);
   } finally {
     release();
   }
   await page.locator("#projects h1").waitFor();
   page.off("request", count);
-  assert.equal(reads, 1);
+  assert.deepEqual(requests.sort(), ["projects", "projects.js", ...helpers].sort());
 }
 
 async function join(owner, name, role = "member") {

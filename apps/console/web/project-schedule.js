@@ -1,6 +1,62 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Cirraya
 
+// The project list and its team schedule share one set of filters.
+import { notifications } from "./project-discussion.js";
+import { href, progress } from "./projects.js";
+
+export function render(ctx) {
+    const { t, el, p, data, action, button, refresh, filters, schedule } = ctx;
+    const query = el("input", { id: "project-search", type: "search", autocomplete: "off",
+        value: filters.query, placeholder: p("findProject"), "aria-label": p("findProject") });
+    const list = el("ul", { class: "project-index" });
+    const none = el("p", { class: "hint", role: "status" });
+    const group = el("div", { class: "project-switch", role: "group", "aria-label": p("collection") });
+    const plan = el("div");
+    const tabs = ["active", "schedule", "archived"].map((key) => {
+        const tab = button(p(key), () => {
+            filters.collection = key;
+            renderList();
+        }, { id: `project-${key}`, "data-collection": key });
+        group.append(tab);
+        return tab;
+    });
+    function renderList() {
+        const selected = filters.collection ?? "active";
+        const archived = selected === "archived";
+        tabs.forEach((tab) => tab.setAttribute("aria-pressed", String(tab.dataset.collection === selected)));
+        query.hidden = selected === "schedule";
+        if (query.hidden) {
+            list.hidden = none.hidden = true;
+            plan.replaceChildren(teamSchedule(ctx));
+            return;
+        }
+        plan.replaceChildren();
+        filters.query = query.value;
+        const word = query.value.trim().toLocaleLowerCase();
+        const rows = data.projects.filter((row) => row.archived === archived &&
+            [row.title, row.description, row.id].some((value) => value.toLocaleLowerCase().includes(word)));
+        list.replaceChildren(...rows.sort((a, b) => b.updated - a.updated).map((row) =>
+            el("li", { "data-project": row.id },
+                el("div", {}, el("a", { href: href(row.id), text: ctx.title(row) }),
+                    el("small", { text: schedule(row) })),
+                progress(ctx, row.tasks))));
+        list.hidden = !rows.length;
+        none.hidden = !!rows.length;
+        none.textContent = word ? t("work.noMatch") : archived ? p("noArchive") : p("noProjects");
+    }
+    query.addEventListener("input", renderList);
+    renderList();
+    return [
+        el("div", { class: "page-head" }, el("h1", { text: t("nav.projects") }),
+            el("div", { class: "actions" }, refresh(), data.manage ? action("create_project", true) : null)),
+        el("p", { class: "hint", text: p("shared") }),
+        data.write ? notifications(ctx) : null,
+        el("section", { class: "project-box", "aria-label": t("nav.projects") },
+            el("div", { class: "project-tools" }, group, query), list, none, plan),
+    ];
+}
+
 // Calendar arithmetic uses UTC so a daylight saving change cannot move
 // a column. The console calculates all allocations, including remainders.
 function shift(start, days) {
@@ -67,7 +123,7 @@ function report(ctx, { days, capacity, people }) {
     ];
 }
 
-export function teamSchedule(ctx) {
+function teamSchedule(ctx) {
     const { el, p, t, filters, data, button } = ctx;
     const start = el("input", { id: "project-schedule-start", type: "date", required: true,
         min: "0001-01-01", max: "9999-12-25", value: filters.scheduleStart ?? ctx.today });

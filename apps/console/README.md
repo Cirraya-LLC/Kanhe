@@ -827,7 +827,12 @@ When loading a screen, check the navigation is still current before updating
 the page. A retry should repeat a read without repeating a write.
 [Browser checks](../../tests/browser/console_modules.js) delay and interrupt
 screen loads. The [startup comparison](../../bench/README.md#compare-the-console-in-chromium)
-measures the cost of sign-in, Home and the first visit to Projects.
+measures sign-in, Home, the project list, a project and its first edit.
+The [project controller](web/projects.js) shares state between the
+[list and team schedule](web/project-schedule.js) and the
+[task views](web/project-views.js). The selected view, controller, inbox
+and [editor](web/project-editor.js) load in parallel when entering Projects.
+This lets keyboard users close and reopen an editor in the same frame.
 
 List every new file under `web/` in [web-files.txt](web-files.txt).
 [CMake](CMakeLists.txt) checks for missing and duplicate entries and generates
@@ -840,7 +845,7 @@ after an edit. Both the [CLI test](../../tests/cli/console.sh) and the
 
 1. In the [handover exercise](#collaborate-and-hand-over-responsibility),
    [the panel](web/project-discussion.js) shows **Accept handover** to Kim.
-   [The editor](web/projects.js) sends `accept`, the project and task IDs, and the
+   [The editor](web/project-editor.js) sends `accept`, the project and task IDs, and the
    revision Kim saw to `POST /console/api/projects`.
 2. [The route](src/project_routes.cpp) authenticates the session and calls
    [`change_project`](include/kanhe/console/projects.hpp). [The local CLI](cli/cmd_projects.cpp)
