@@ -113,5 +113,8 @@ int executor_bench(const Options& options);
 int registrar_bench(const Options& options);
 int bo_bench(const Options& options);
 int search_bench(const Options& options);
+#ifdef KANHE_BENCH_CONSOLE
+int projects_bench(const Options& options);
+#endif
 
 } // namespace kanhe::bench

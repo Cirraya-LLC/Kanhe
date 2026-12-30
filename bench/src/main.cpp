@@ -160,12 +160,14 @@ int main(int argc, char** argv) {
         "       kanhe-bench registrar [--instances N] [--calls K] [--dir DIR] [--keep] [--json]\n"
         "       kanhe-bench bo [--repeat R] [--examples DIR] [--json]\n"
         "       kanhe-bench search [--records N] [--repeat R] [--json]\n"
+#ifdef KANHE_BENCH_CONSOLE
+        "       kanhe-bench projects [--tasks N] [--repeat R] [--json]\n"
+#endif
         "--disk, --dir and --state select parents for fresh runs. --disk keeps its files.\n"
         "--keep retains temporary runs. Retained paths go to standard error.\n"
         "Contracts are Bo builds (examples/lending, a bill, examples/multi-tier-split,\n"
-        "examples/idc-hosting): every scenario but ledger, http (read, submit,\n"
-        "health), executor and search needs\n"
-        "the Bo compiler (a GCC 16 build).\n";
+        "examples/idc-hosting). The Bo compiler (a GCC 16 build) is needed by\n"
+        "contracts, evidence, keeper, registrar, bo and http (create, call).\n";
     if (argc < 2) {
         std::print(stderr, "{}", usage);
         return 1;
@@ -179,6 +181,11 @@ int main(int argc, char** argv) {
         if (scenario == "search") {
             return search_bench(options);
         }
+#ifdef KANHE_BENCH_CONSOLE
+        if (scenario == "projects") {
+            return projects_bench(options);
+        }
+#endif
         if (scenario == "http") {
             return http_bench(options);
         }

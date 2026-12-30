@@ -551,6 +551,42 @@ TEST_CASE("a long backlog keeps handovers and urgent work at the top of the queu
     CHECK(team.view(team.other)["projects"][0]["tasks"].size() == 204);
 }
 
+TEST_CASE("independent tasks still validate every key and discussion reference",
+          "[console][projects]") {
+    ProjectTeam team;
+    team.create();
+    // A same-sized object with a different key is still missing the title.
+    team.post(team.manager, {{"action", "create_task"}, {"description", "No title"}}, 400);
+    team.post(team.manager, {{"action", "create_task"}, {"title", "Room"}, {"depends", {"bad"}}},
+              400);
+    const auto task =
+        team.post(team.manager, {{"action", "create_task"}, {"title", "Room"}}).at("task");
+    team.post(team.manager, {{"action", "comment"},
+                             {"task", task},
+                             {"mentions", {team.jo}},
+                             {"text", "Please check the room"}});
+    REQUIRE_FALSE(team.view(team.other).at("notifications").empty());
+    const auto file = team.w.state / "projects.json";
+    auto changed = nlohmann::json::parse(kanhe::client::read_file(file));
+    auto& project = changed.at("projects").at(0);
+    auto& room = project.at("tasks").at(0);
+    SECTION("an extra field") {
+        room["surplus"] = 1;
+    }
+    SECTION("an extra field replacing a required field") {
+        room.erase("priority");
+        room["surplus"] = 1;
+    }
+    SECTION("a comment with no corresponding task") {
+        project.at("comments").at(0)["task"] = std::string(64, 'e');
+    }
+    SECTION("a notification with no corresponding task") {
+        changed.at("notifications").at(0)["task"] = std::string(64, 'e');
+    }
+    kanhe::client::write_file(file, kanhe::as_bytes(changed.dump()), true);
+    CHECK(team.w.get(team.path, team.manager).status == 500);
+}
+
 TEST_CASE("a damaged project file cannot silently become an empty workspace",
           "[console][projects]") {
     ProjectTeam team;

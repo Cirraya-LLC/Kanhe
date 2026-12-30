@@ -17,6 +17,14 @@ target_compile_definitions(kanhe-bench PRIVATE
     # command`, a child process, as `executor run` does.
     KANHE_BENCH_CLI="$<TARGET_FILE:kanhe>")
 add_dependencies(kanhe-bench kanhe)
+# Only this scenario uses the console's in-memory workspace checks.
+if(TARGET kanhe_console)
+    target_sources(kanhe-bench PRIVATE src/projects_bench.cpp)
+    set_source_files_properties(src/projects_bench.cpp PROPERTIES
+        INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/apps/console/src")
+    target_link_libraries(kanhe-bench PRIVATE kanhe::console)
+    target_compile_definitions(kanhe-bench PRIVATE KANHE_BENCH_CONSOLE=1)
+endif()
 # Contracts are Bo builds: with the compiler (GCC 16) only.
 if(TARGET kanhe_bo)
     target_link_libraries(kanhe-bench PRIVATE kanhe::bo)

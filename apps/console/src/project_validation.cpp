@@ -35,6 +35,11 @@ void fields(const Json& value, Names required, Names optional = {}) {
             throw ProjectError(400, "invalid_argument", "missing " + std::string(key));
         }
     }
+    // Required names are distinct. Once all are present, a same-sized
+    // object cannot contain another key. Most saved records take this path.
+    if (value.size() == required.size()) {
+        return;
+    }
     for (auto it = value.begin(); it != value.end(); ++it) {
         const auto& key = it.key();
         require(std::ranges::contains(required, key) || std::ranges::contains(optional, key),
@@ -66,11 +71,16 @@ void number(const Json& value, std::uint64_t low = 0, std::uint64_t high = max_i
             "integer value is out of range");
 }
 
-void date(const Json& value) {
-    const auto& s = string(value);
+std::string_view date(const Json& value, std::string_view key) {
+    const auto field = value.find(key);
+    if (field == value.end()) {
+        return {};
+    }
+    const auto& s = string(*field);
     if (!s.empty()) {
         static_cast<void>(project_day(s));
     }
+    return s;
 }
 
 const std::string& id(const Json& value, bool optional = false) {
@@ -107,57 +117,50 @@ void distinct(const Json& array, bool people) {
         } else {
             id(entry);
         }
-        require(seen.insert(key).second, "duplicate entry in a list");
+        // A single prerequisite or mention needs no allocation.
+        require(array.size() == 1 || seen.insert(key).second, "duplicate entry in a list");
     }
 }
 
 void basics(const Json& v) {
-    if (v.contains("title")) {
-        text(v.at("title"), 256, true, false);
+    if (const auto title = v.find("title"); title != v.end()) {
+        text(*title, 256, true, false);
     }
-    if (v.contains("description")) {
-        text(v.at("description"), 8192, false, true);
+    if (const auto description = v.find("description"); description != v.end()) {
+        text(*description, 8192, false, true);
     }
-    for (const auto* key : {"start", "due"}) {
-        if (v.contains(key)) {
-            date(v.at(key));
-        }
-    }
-    if (v.contains("start") && v.contains("due")) {
-        const auto& start = string(v.at("start"));
-        const auto& due = string(v.at("due"));
-        require(start.empty() || due.empty() || start <= due, "the due date precedes the start");
-    }
+    const auto start = date(v, "start");
+    const auto due = date(v, "due");
+    require(start.empty() || due.empty() || start <= due, "the due date precedes the start");
 }
 
 void task_fields(const Json& v) {
     basics(v);
-    if (v.contains("status")) {
+    if (const auto status = v.find("status"); status != v.end()) {
         require(std::ranges::contains(Names{"todo", "doing", "blocked", "done", "cancelled"},
-                                      string(v.at("status"))),
+                                      string(*status)),
                 "unknown task status");
     }
-    if (v.contains("priority")) {
-        require(std::ranges::contains(Names{"low", "normal", "high", "urgent"},
-                                      string(v.at("priority"))),
+    if (const auto priority = v.find("priority"); priority != v.end()) {
+        require(std::ranges::contains(Names{"low", "normal", "high", "urgent"}, string(*priority)),
                 "unknown task priority");
     }
-    if (v.contains("owner")) {
-        account(string(v.at("owner")), false, true);
+    if (const auto owner = v.find("owner"); owner != v.end()) {
+        account(string(*owner), false, true);
     }
-    if (v.contains("milestone")) {
-        require(v.at("milestone").is_boolean(), "milestone must be true or false");
+    if (const auto milestone = v.find("milestone"); milestone != v.end()) {
+        require(milestone->is_boolean(), "milestone must be true or false");
     }
-    if (v.contains("depends")) {
-        distinct(v.at("depends"), false);
+    if (const auto depends = v.find("depends"); depends != v.end()) {
+        distinct(*depends, false);
     }
     for (const auto* key : {"case_id", "record_id"}) {
-        if (v.contains(key)) {
-            id(v.at(key), true);
+        if (const auto field = v.find(key); field != v.end()) {
+            id(*field, true);
         }
     }
-    if (v.contains("estimate")) {
-        number(v.at("estimate"), 0, max_minutes);
+    if (const auto estimate = v.find("estimate"); estimate != v.end()) {
+        number(*estimate, 0, max_minutes);
     }
 }
 
@@ -165,8 +168,8 @@ void history(const Json& item, Ids& ids) {
     require(ids.insert(id(item.at("id"))).second, "duplicate ID");
     account(string(item.at("author")), true);
     number(item.at("created"));
-    if (item.contains("updated")) {
-        number(item.at("updated"));
+    if (const auto updated = item.find("updated"); updated != item.end()) {
+        number(*updated);
     }
 }
 
@@ -175,12 +178,14 @@ using Tasks = std::map<std::string_view, std::size_t>;
 Tasks check_tasks(const Json& tasks, Ids& ids) {
     require(tasks.is_array() && tasks.size() <= max_tasks, "invalid task list");
     Tasks index;
+    bool has_dependencies = false;
     for (const auto& task : tasks) {
         fields(task, {"id", "title", "description", "start", "due", "owner", "status", "priority",
                       "milestone", "depends", "case_id", "record_id", "estimate", "spent", "author",
                       "created", "updated", "handoff"});
         history(task, ids);
         task_fields(task);
+        has_dependencies = has_dependencies || !task.at("depends").empty();
         number(task.at("spent"), 0, max_minutes);
         index.emplace(string(task.at("id")), index.size());
         const auto& handoff = task.at("handoff");
@@ -198,14 +203,22 @@ Tasks check_tasks(const Json& tasks, Ids& ids) {
         }
     }
 
+    // Comments, activity and notifications still need the complete task
+    // index. A project with no edges needs no graph or second task scan.
+    if (!has_dependencies) {
+        return index;
+    }
+
     // Recheck the entire graph on an edit, including tasks which depend on
     // the one being changed. Kahn's algorithm needs no recursion for a long chain.
     std::vector<std::size_t> left(tasks.size());
     std::vector<std::vector<std::size_t>> dependent(tasks.size());
     std::vector<std::size_t> ready;
+    ready.reserve(tasks.size());
     for (std::size_t i = 0; i < tasks.size(); ++i) {
         const auto& task = tasks[i];
-        const bool started = task.at("status") == "doing" || task.at("status") == "done";
+        const auto& status = string(task.at("status"));
+        const bool started = status == "doing" || status == "done";
         for (const auto& ref : task.at("depends")) {
             const auto source = index.find(string(ref));
             if (source == index.end()) {

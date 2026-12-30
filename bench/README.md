@@ -197,6 +197,7 @@ after="build/perf-$target/bench/kanhe-bench"
 
 python3 -B bench/compare.py "$before" "$after" --threads 1 --scenario ledger
 python3 -B bench/compare.py "$before" "$after" --threads 4 --scenario evidence
+python3 -B bench/compare.py "$before" "$after" --threads 1 --scenario projects
 python3 -B bench/compare.py "$before" "$after" --threads 4 --scenario evidence \
     --rounds 12 --json > build/evidence-comparison.json
 ```
@@ -216,6 +217,7 @@ every pair so a reviewer can inspect outliers.
 | Submit throughput | Statements per second | Higher is faster. The workload batches 128 statements. |
 | Checkpoint, full replay, snapshot open | Milliseconds | Lower is faster. Compare replay and snapshot recovery independently. |
 | Evidence verification | Milliseconds per verification | Lower is faster. Compare a short history, a long history and a warm cache separately. |
+| Project validation, with and without parsing | Microseconds per workspace | Lower is faster. Compare each dependency shape with the same shape in the other build. |
 | Process CPU | Milliseconds | User and system time summed across the process and its threads, including setup. It can exceed elapsed time. |
 | Peak memory | MiB | High-water resident set for the entire process including fixtures. Virtual stack reservations and peak resident memory measure different things. |
 
@@ -225,13 +227,31 @@ one executable are
 ```sh
 "$before" ledger --entries 4096 --batch 128 --checkpoint-every 512 --json
 "$before" evidence --history 256 --entries 1024 --repeat 8 --json
+"$before" projects --tasks 2048 --repeat 20 --json
 ```
 
 The evidence workload requires a build with the Bo compiler. It creates a
 small contract, a longer history and a four-level split. Every parallel or
 cached report must equal the serial one. The ledger scenario checks an open
-with full replay and an open from a snapshot. Both scenarios use disposable
+with full replay and an open from a snapshot. All three scenarios use disposable
 data in memory.
+
+### Measure project checks
+
+The [projects scenario](src/projects_bench.cpp) needs the console library.
+To compare a revision that predates this scenario, build both revisions
+with the same `bench/` sources and their respective console libraries.
+The workload uses one project with 2 to 2,048 tasks. The two fixtures have
+identical task IDs, assignments and dates. One has independent tasks. In the
+other, each task after the first depends on its predecessor.
+
+A sample first reads and validates a workspace from JSON bytes, then checks
+the loaded state again as a save would. The first timing includes validation.
+The second isolates validation with the data already in memory. Neither
+includes generating the workspace, disk access, HTTP or releasing the loaded
+copy. The checks run serially regardless of the reported pool budget.
+The comparison uses each process's median after one warm-up per fixture.
+Process CPU and peak memory include fixture creation and both workloads.
 
 ### Use a specific disk
 

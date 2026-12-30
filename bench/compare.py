@@ -13,13 +13,16 @@ import subprocess
 import sys
 
 
-# Use memory-backed fixtures only. Neither command needs a ledger directory.
+# Use memory-backed fixtures only. No command needs a ledger directory.
 SCENARIOS = {
     "ledger": (["--entries", "4096", "--batch", "128", "--checkpoint-every", "512"],
                ["submit throughput", "checkpoint (average)", "open (full replay)", "open (from snapshot)"]),
     "evidence": (["--history", "256", "--entries", "1024", "--repeat", "8"],
                  ["small instance: verify on all cores", "long history: verify (contract evidence)",
                   "long history: verify on all cores", "long history: verify on all cores, remembered"]),
+    "projects": (["--tasks", "2048", "--repeat", "20"],
+                 ["independent validate p50", "chain validate p50",
+                  "independent parse and validate p50", "chain parse and validate p50"]),
 }
 
 
