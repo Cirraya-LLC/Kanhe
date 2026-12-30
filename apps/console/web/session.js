@@ -11,12 +11,12 @@ export const FILTERS = "kanhe.filters";
 export const RULES_DRAFT = "kanhe.rules";
 
 export const state = {
-    language: "en", text: {}, english: {}, who: null, firstRun: false,
+    language: "en", text: {}, who: null, firstRun: false,
     defaultLanguage: null, flash: null,
 };
 
 export function t(key, values = {}) {
-    const template = state.text[key] ?? state.english[key] ?? key;
+    const template = state.text[key] ?? key;
     return template.replace(/\{(\w+)\}/g, (_, name) => String(values[name] ?? ""));
 }
 
@@ -40,7 +40,7 @@ export function store(storage, key, value) {
     }
 }
 
-export function preferredLanguage() {
+function preferredLanguage() {
     const saved = stored(localStorage, LANGUAGE);
     if (LANGUAGES.includes(saved)) {
         return saved;
@@ -64,47 +64,67 @@ export function preferredLanguage() {
     return "en";
 }
 
-export async function catalog(language) {
-    const response = await fetch(`i18n/${language}.json`, { credentials: "omit" });
-    if (!response.ok) {
-        throw new Error(`no catalog for ${language}`);
+async function catalog(language) {
+    try {
+        const response = await fetch(`i18n/${language}.json`, { credentials: "omit" });
+        if (!response.ok) return null;
+        const text = await response.json();
+        return typeof text?.["app.name"] === "string" ? text : null;
+    } catch {
+        return null;
     }
-    return response.json();
+}
+
+// Start the likely catalog alongside the settings read. Saved choices take
+// precedence over the server default, then the browser's preferred language.
+// The embedded catalogs have the same keys, checked by console_web.py.
+export async function loadPreferences(settings) {
+    const initial = preferredLanguage();
+    const first = catalog(initial);
+    const begun = await settings;
+    if (begun) {
+        state.firstRun = begun.first_run;
+        state.defaultLanguage = begun.language;
+    }
+    const read = (language) => language === initial ? first : catalog(language);
+    let language = preferredLanguage();
+    let text = await read(language);
+    if (!text && language !== "en") {
+        // A transient failure must not overwrite the saved preference.
+        language = "en";
+        text = await read(language);
+    }
+    if (!text) return false;
+    applyLanguage(language, text);
+    return true;
 }
 
 // An earlier request can finish after a second choice, or while an owner is
 // saving the one-time recovery sheet. Neither may replace the current page.
 let languageRequest = 0;
 
-export async function setLanguage(language, remember = true) {
+export async function setLanguage(language) {
     const request = ++languageRequest;
     const selector = document.getElementById("language");
-    let text;
-    try {
-        text = language === "en" ? state.english : await catalog(language);
-    } catch {
-        if (request !== languageRequest) return false;
-        selector.value = state.language;
-        if (remember) {
-            document.getElementById("status").textContent = t("language.loadFailed");
-            return false;
-        }
-        // Keep the saved preference. This visit can still start in English.
-        language = "en";
-        text = state.english;
-    }
+    const text = await catalog(language);
     if (request !== languageRequest) return false;
-    if (selector.disabled) {
+    if (!text || selector.disabled) {
         selector.value = state.language;
+        if (!text && !selector.disabled) {
+            document.getElementById("status").textContent = t("language.loadFailed");
+        }
         return false;
     }
+    store(localStorage, LANGUAGE, language);
+    applyLanguage(language, text);
+    return true;
+}
+
+function applyLanguage(language, text) {
     state.text = text;
     state.language = language;
     document.documentElement.lang = language;
-    if (remember) {
-        store(localStorage, LANGUAGE, language);
-    }
-    selector.value = language;
+    document.getElementById("language").value = language;
     for (const element of document.querySelectorAll("[data-text]")) {
         element.textContent = t(element.dataset.text);
     }
@@ -114,7 +134,6 @@ export async function setLanguage(language, remember = true) {
     document.getElementById("jump-query").placeholder = t("jump.search");
     document.getElementById("sign-out").title = t("session.sign_out");
     document.title = t("app.name");
-    return true;
 }
 
 export function workTarget(key) {

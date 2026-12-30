@@ -220,8 +220,7 @@ function placeOf(path) {
 
 function hintOf(labelKey, id) {
     const key = `${labelKey}.hint`;
-    return state.english[key] === undefined ? null
-                                             : el("span", { id, class: "hint", text: t(key) });
+    return state.text[key] === undefined ? null : el("span", { id, class: "hint", text: t(key) });
 }
 
 /// The form for one key of a group (or one item of a list): its inputs

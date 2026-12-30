@@ -5,7 +5,9 @@
 
 import argparse
 from http.client import HTTPConnection
+import json
 from pathlib import Path
+import re
 
 
 WEB = Path(__file__).resolve().parents[2] / "apps/console/web"
@@ -19,6 +21,28 @@ TYPES = {
     ".svg": "image/svg+xml",
     ".wasm": "application/wasm",
 }
+
+
+def catalog_fields(path):
+    # Each language must stand on its own on first load. Keep every
+    # interpolation field even if the translation changes its position.
+    fields = {}
+    for key, value in json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=list):
+        if key in fields or not isinstance(value, str):
+            raise RuntimeError(f"Duplicate key or invalid string in {path.name}: {key}")
+        fields[key] = set(re.findall(r"\{([A-Za-z_0-9]+)\}", value))
+    return fields
+
+
+def check_catalogs():
+    directory = WEB / "i18n"
+    english = catalog_fields(directory / "en.json")
+    for language in ("zh-Hans-CN", "zh-Hant-HK"):
+        other = catalog_fields(directory / (language + ".json"))
+        different = sorted(key for key in english.keys() | other.keys()
+                           if english.get(key) != other.get(key))
+        if different:
+            raise RuntimeError(f"Different keys or fields for {language}: {different}")
 
 
 def sources(wasm):
@@ -56,6 +80,7 @@ def main():
     parser.add_argument("port", type=int)
     parser.add_argument("--wasm", type=Path, help="also check the two embedded browser modules")
     args = parser.parse_args()
+    check_catalogs()
     files = list(sources(args.wasm))
     if not any(route == "" for route, _ in files):
         raise RuntimeError("Missing console source directory or index.html")

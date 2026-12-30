@@ -14,10 +14,12 @@ async function checkModules(browser, base) {
   const errors = [];
   const writes = [];
   const scripts = new Set();
+  const catalogs = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("request", (request) => {
     const name = new URL(request.url()).pathname;
     if (name.endsWith(".js")) scripts.add(path.basename(name));
+    if (name.startsWith("/console/i18n/")) catalogs.push(path.basename(name));
     if (request.method() !== "GET") writes.push(request.method());
   });
   const heading = (name) => page.getByRole("heading", { name, exact: true });
@@ -27,6 +29,7 @@ async function checkModules(browser, base) {
   try {
     await page.goto(base);
     await page.locator(".welcome button.primary:enabled").waitFor();
+    assert.deepEqual(catalogs, ["en.json"]);
     assert.ok(scripts.has("sign-in.js"));
     for (const name of ["home.js", "work.js", "projects.js", "cases.js", "verify.js", "onboarding.js"]) {
       assert.ok(!scripts.has(name), "sign-in loaded " + name);
@@ -39,6 +42,19 @@ async function checkModules(browser, base) {
     await page.getByText("Could not load that language. Select it again to retry.").waitFor();
     assert.equal(await language.inputValue(), "en");
     await language.selectOption("zh-Hans-CN");
+    await page.locator('html[lang="zh-Hans-CN"] .welcome').waitFor();
+    // A saved language needs just one catalog. If it becomes unavailable,
+    // use English temporarily and keep the person's choice for the next visit.
+    catalogs.length = 0;
+    await page.reload();
+    await page.locator('html[lang="zh-Hans-CN"] .welcome').waitFor();
+    assert.deepEqual(catalogs, ["zh-Hans-CN.json"]);
+    catalogs.length = 0;
+    await page.route("**/i18n/zh-Hans-CN.json", fail, { times: 1 });
+    await page.reload();
+    await page.locator('html[lang="en"] .welcome').waitFor();
+    assert.deepEqual(catalogs, ["zh-Hans-CN.json", "en.json"]);
+    await page.reload();
     await page.locator('html[lang="zh-Hans-CN"] .welcome').waitFor();
     await language.selectOption("en");
     await page.locator('html[lang="en"] .welcome').waitFor();

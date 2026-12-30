@@ -8,7 +8,7 @@
 import { ApiError, api } from "./api.js";
 import { el, icon, problem, readProblem, timeText } from "./elements.js";
 import {
-    SESSION, catalog, preferredLanguage, restoreFilters, setLanguage, state, stored, t, workTarget,
+    SESSION, loadPreferences, restoreFilters, state, stored, t, workTarget,
 } from "./session.js";
 import { chrome, home, mountShell, navigation, openScreen, route, show } from "./shell.js";
 import { expiredSession, forgetSession, signInScreen } from "./sign-in.js";
@@ -163,11 +163,8 @@ async function signOut() {
 
 async function start() {
     takeInvitation();
-    // Both reads are independent. Older consoles may have no start endpoint.
-    let begun;
-    try {
-        [state.english, begun] = await Promise.all([catalog("en"), api("GET", "start").catch(() => null)]);
-    } catch {
+    // Older consoles may have no start endpoint.
+    if (!await loadPreferences(api("GET", "start").catch(() => null))) {
         // No translations are available yet. An in-place retry keeps a setup
         // invitation in memory without putting the code back in the address.
         const retry = el("button", { type: "button", text: "Retry" });
@@ -175,11 +172,6 @@ async function start() {
         show(el("p", { role: "alert", text: "Could not load the console." }), retry);
         return;
     }
-    if (begun) {
-        state.firstRun = begun.first_run;
-        state.defaultLanguage = begun.language;
-    }
-    await setLanguage(preferredLanguage(), false);
     mountShell(renderRoute, signOut);
 }
 
