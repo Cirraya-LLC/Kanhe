@@ -4,50 +4,7 @@
 // A reference is a human label on a signed creation. Never join records,
 // approvals or answers by that label. Links and calls use the full IDs.
 import { caseEvidence } from "./case-evidence.js";
-
-const words = (name) => name.replaceAll("_", " ");
-const key = /^[a-f0-9]{64}$/;
-
-// Only the contract's own refusal establishes a lapsed round. A browser
-// clock cannot decide whether the previous approvals still count.
-export const lapsed = (p) => p.code === `bo:lapsed ${p.function}`;
-
-// Use the same ordering in the queue and on the live instance. A pending
-// proposal or request takes precedence over a template's suggested action.
-function currentStep(row, { t, nameOf }) {
-    const people = row.people ?? [];
-    const owner = people.map(nameOf).join(t("approvals.separator")) ||
-        (row.next_role ? words(row.next_role) : t("work.organization"));
-    const step = row.next_action ? words(row.next_action) : "";
-    if (row.final) return { kind: "closed", label: t("case.closed"), owner: t("value.none") };
-    if (row.pending > 0) return { kind: "approval", label: t("case.approve"), owner: t("work.approvers") };
-    if (row.open_requests > 0) return { kind: "request", label: t("work.awaitReply"), owner: t("work.executor") };
-    return { kind: "action", label: step || t("work.instance"), owner, mine: people.some((p) => p.reader) };
-}
-
-export function caseWork(data, context) {
-    const { t, who } = context;
-    if (!Array.isArray(data.instances)) throw new Error("Missing case index");
-    const items = [];
-    let warning = data.scan === "lagging" ? t("case.behind") :
-        data.complete !== true || data.next ? t("case.partial") : "";
-    for (const row of data.instances) {
-        if (!row.reference?.trim() || row.final || !key.test(row.id)) {
-            warning ||= t("work.invalid");
-            continue;
-        }
-        const step = currentStep(row, context);
-        const stage = row.status ? words(row.status) : t("case.current");
-        const amount = row.remaining > 0 ? t("case.outstanding", { n: row.remaining }) : "";
-        items.push({
-            id: row.id, title: row.reference, stage, from: row.contract_name,
-            owner: step.owner, note: [step.label, amount].filter(Boolean).join("\n"),
-            group: step.mine && who.role !== "viewer" ? "mine" : step.kind === "request" ? "waiting" : "team",
-            href: `#/instance/${row.id}`, action: t("case.open"),
-        });
-    }
-    return { items, warning };
-}
+import { currentStep, idPattern, lapsed, words } from "./case-summary.js";
 
 function optionLabel(record) {
     const label = record.metadata?.reference ?? record.reference;
@@ -103,7 +60,7 @@ export function caseChoices({ api, t, el, current }, reference = "") {
             if (!current() || turn !== serial) return;
             const unique = new Map(records.map((r) => [r.id, r]));
             for (const r of page.records) {
-                if (key.test(r.id) && !r.revoked && !r.superseded_by) unique.set(r.id, r);
+                if (idPattern.test(r.id) && !r.revoked && !r.superseded_by) unique.set(r.id, r);
             }
             records = [...unique.values()];
             more = page.next;
@@ -170,7 +127,7 @@ export function caseChoices({ api, t, el, current }, reference = "") {
             people ??= api("GET", "people");
             people.then((listing) => {
                 if (!current()) return;
-                const actors = listing.actors.filter((p) => p.kind === 1 && !p.revoked && key.test(p.id));
+                const actors = listing.actors.filter((p) => p.kind === 1 && !p.revoked && idPattern.test(p.id));
                 for (const person of actors.sort((a, b) => a.name.localeCompare(b.name))) {
                     select.append(el("option", { value: person.id, text: `${person.name} · ${person.id.slice(0, 10)}` }));
                 }

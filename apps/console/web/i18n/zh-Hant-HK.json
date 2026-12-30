@@ -1,5 +1,8 @@
 {
   "app.name": "Kanhe",
+  "app.loadFailed": "無法開啟此頁面。按「重試」重新載入。",
+  "enroll.loadFailed": "無法開啟登記頁面。請重新開啟原來的邀請連結。",
+  "language.loadFailed": "無法載入該語言。請重新選擇以重試。",
   "work.takeOver": "等你接手",
   "work.offered": "等待交接",
   "work.needsOwner": "需重新指派",

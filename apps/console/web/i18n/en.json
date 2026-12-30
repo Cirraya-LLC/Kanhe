@@ -1,5 +1,8 @@
 {
   "app.name": "Kanhe",
+  "app.loadFailed": "Could not load this screen. Retry to reload the page.",
+  "enroll.loadFailed": "Could not load the registration screen. Open the original invitation link again.",
+  "language.loadFailed": "Could not load that language. Select it again to retry.",
   "work.takeOver": "Handover for you",
   "work.offered": "Awaiting handover",
   "work.needsOwner": "Reassignment needed",

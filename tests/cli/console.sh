@@ -10,6 +10,7 @@ set -Eeuo pipefail
 trap 'echo "FAILED at line $LINENO: $BASH_COMMAND" >&2; tail -n 20 "$WORK"/*.log >&2 || true' ERR
 
 KANHE="$1"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 WORK="$(mktemp -d)"
 SERVERS=()
 cleanup() {
@@ -152,9 +153,7 @@ grep -q "^content-security-policy: default-src 'none'; script-src 'self' 'wasm-u
 grep -q "^x-frame-options: DENY" page.txt || fail "no framing"
 grep -q "^cache-control: no-store" page.txt || fail "no caching"
 grep -q "<!doctype html>" page.txt || fail "the page's body"
-for file in console.js work.js cases.js case-evidence.js projects.js project-views.js project-discussion.js project-schedule.js console.css; do
-    [ "$(status_of GET "$PORT" "/console/$file" "127.0.0.1:$PORT")" = 200 ] || fail "$file"
-done
+python3 -B "$ROOT/tools/compat/console_web.py" "$PORT"
 [ "$(status_of GET "$PORT" /console "localhost:$PORT")" = 308 ] || fail "/console redirects"
 [ "$(status_of GET "$PORT" /console/missing "localhost:$PORT")" = 404 ] || fail "unknown file"
 # The API beside it is unchanged.

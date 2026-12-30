@@ -30,6 +30,7 @@
 #include <kanhe/console/users.hpp>
 
 #include "responses.hpp"
+#include "web_assets.hpp"
 
 namespace kanhe::console {
 
@@ -66,158 +67,6 @@ std::size_t json_nesting(std::span<const std::uint8_t> body) {
     }
     return deepest;
 }
-
-#if defined(__clang__)
-#pragma clang diagnostic push
-// Clang 23 accepts #embed in C++ as an extension of C23's.
-#pragma clang diagnostic ignored "-Wc23-extensions"
-#endif
-constexpr unsigned char index_html[] = {
-#if KANHE_CONSOLE_EMBED
-#embed "../web/index.html"
-#else
-#include "index.html.inc"
-#endif
-};
-constexpr unsigned char app_manifest[] = {
-#if KANHE_CONSOLE_EMBED
-#embed "../web/console.webmanifest"
-#else
-#include "console.webmanifest.inc"
-#endif
-};
-constexpr unsigned char app_icon[] = {
-#if KANHE_CONSOLE_EMBED
-#embed "../web/kanhe.svg"
-#else
-#include "kanhe.svg.inc"
-#endif
-};
-constexpr unsigned char console_css[] = {
-#if KANHE_CONSOLE_EMBED
-#embed "../web/console.css"
-#else
-#include "console.css.inc"
-#endif
-};
-constexpr unsigned char console_js[] = {
-#if KANHE_CONSOLE_EMBED
-#embed "../web/console.js"
-#else
-#include "console.js.inc"
-#endif
-};
-constexpr unsigned char work_js[] = {
-#if KANHE_CONSOLE_EMBED
-#embed "../web/work.js"
-#else
-#include "work.js.inc"
-#endif
-};
-constexpr unsigned char cases_js[] = {
-#if KANHE_CONSOLE_EMBED
-#embed "../web/cases.js"
-#else
-#include "cases.js.inc"
-#endif
-};
-constexpr unsigned char case_evidence_js[] = {
-#if KANHE_CONSOLE_EMBED
-#embed "../web/case-evidence.js"
-#else
-#include "case-evidence.js.inc"
-#endif
-};
-constexpr unsigned char projects_js[] = {
-#if KANHE_CONSOLE_EMBED
-#embed "../web/projects.js"
-#else
-#include "projects.js.inc"
-#endif
-};
-constexpr unsigned char project_views_js[] = {
-#if KANHE_CONSOLE_EMBED
-#embed "../web/project-views.js"
-#else
-#include "project-views.js.inc"
-#endif
-};
-constexpr unsigned char project_discussion_js[] = {
-#if KANHE_CONSOLE_EMBED
-#embed "../web/project-discussion.js"
-#else
-#include "project-discussion.js.inc"
-#endif
-};
-constexpr unsigned char project_schedule_js[] = {
-#if KANHE_CONSOLE_EMBED
-#embed "../web/project-schedule.js"
-#else
-#include "project-schedule.js.inc"
-#endif
-};
-constexpr unsigned char catalog_en[] = {
-#if KANHE_CONSOLE_EMBED
-#embed "../web/i18n/en.json"
-#else
-#include "en.json.inc"
-#endif
-};
-constexpr unsigned char catalog_zh_Hant_HK[] = {
-#if KANHE_CONSOLE_EMBED
-#embed "../web/i18n/zh-Hant-HK.json"
-#else
-#include "zh-Hant-HK.json.inc"
-#endif
-};
-constexpr unsigned char catalog_zh_Hans_CN[] = {
-#if KANHE_CONSOLE_EMBED
-#embed "../web/i18n/zh-Hans-CN.json"
-#else
-#include "zh-Hans-CN.json.inc"
-#endif
-};
-#if KANHE_CONSOLE_WASM
-// The console's checks in the browser (tools/wasm/build.sh), when the build
-// was given them.
-constexpr unsigned char console_wasm_module[] = {
-#embed "kanhe-console.mjs"
-};
-constexpr unsigned char console_wasm_binary[] = {
-#embed "kanhe-console.wasm"
-};
-#endif
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#endif
-
-struct File {
-    std::string_view path;
-    std::string_view content_type;
-    std::span<const unsigned char> bytes;
-};
-
-constexpr std::array files{
-    File{"/console/", "text/html; charset=utf-8", index_html},
-    File{"/console/console.webmanifest", "application/manifest+json", app_manifest},
-    File{"/console/kanhe.svg", "image/svg+xml", app_icon},
-    File{"/console/console.css", "text/css; charset=utf-8", console_css},
-    File{"/console/console.js", "text/javascript; charset=utf-8", console_js},
-    File{"/console/work.js", "text/javascript; charset=utf-8", work_js},
-    File{"/console/cases.js", "text/javascript; charset=utf-8", cases_js},
-    File{"/console/case-evidence.js", "text/javascript; charset=utf-8", case_evidence_js},
-    File{"/console/projects.js", "text/javascript; charset=utf-8", projects_js},
-    File{"/console/project-views.js", "text/javascript; charset=utf-8", project_views_js},
-    File{"/console/project-discussion.js", "text/javascript; charset=utf-8", project_discussion_js},
-    File{"/console/project-schedule.js", "text/javascript; charset=utf-8", project_schedule_js},
-    File{"/console/i18n/en.json", "application/json; charset=utf-8", catalog_en},
-    File{"/console/i18n/zh-Hant-HK.json", "application/json; charset=utf-8", catalog_zh_Hant_HK},
-    File{"/console/i18n/zh-Hans-CN.json", "application/json; charset=utf-8", catalog_zh_Hans_CN},
-#if KANHE_CONSOLE_WASM
-    File{"/console/wasm/kanhe-console.mjs", "text/javascript; charset=utf-8", console_wasm_module},
-    File{"/console/wasm/kanhe-console.wasm", "application/wasm", console_wasm_binary},
-#endif
-};
 
 std::string lower(std::string_view text) {
     std::string out(text);
@@ -505,6 +354,22 @@ http::Response Console::route(const http::Request& request) const {
         moved.headers.emplace_back("Location", "/console/");
         return moved;
     }
+    if (!request.path.starts_with("/console/api/")) {
+        const auto* file = web_asset(request.path);
+        if (file == nullptr) {
+            return text(404, "not found");
+        }
+        if (request.method != "GET" && request.method != "HEAD") {
+            http::Response refused = text(405, "method not allowed");
+            refused.headers.emplace_back("Allow", "GET");
+            return refused;
+        }
+        http::Response response;
+        response.content_type = std::string(file->content_type);
+        response.body.assign(file->bytes.begin(), file->bytes.end());
+        secure(response);
+        return response;
+    }
     if (request.path == "/console/api/session") {
         return session_route(request);
     }
@@ -698,23 +563,7 @@ http::Response Console::route(const http::Request& request) const {
         }
         return (this->*route)(request);
     }
-    if (request.path.starts_with("/console/api/")) {
-        return error(404, "not_found", "no such console route");
-    }
-    const auto file = std::ranges::find(files, request.path, &File::path);
-    if (file == files.end()) {
-        return text(404, "not found");
-    }
-    if (request.method != "GET" && request.method != "HEAD") {
-        http::Response refused = text(405, "method not allowed");
-        refused.headers.emplace_back("Allow", "GET");
-        return refused;
-    }
-    http::Response response;
-    response.content_type = std::string(file->content_type);
-    response.body.assign(file->bytes.begin(), file->bytes.end());
-    secure(response);
-    return response;
+    return error(404, "not_found", "no such console route");
 }
 
 /// GET: who is signed in with this session; DELETE: sign out.

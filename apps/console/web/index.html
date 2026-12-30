@@ -12,6 +12,12 @@
 <link rel="manifest" href="console.webmanifest">
 <link rel="stylesheet" href="console.css">
 <script type="module" src="console.js"></script>
+<!-- Fetch the shared frame alongside the entry point. Screens stay on demand. -->
+<link rel="modulepreload" href="api.js">
+<link rel="modulepreload" href="elements.js">
+<link rel="modulepreload" href="session.js">
+<link rel="modulepreload" href="shell.js">
+<link rel="modulepreload" href="sign-in.js">
 </head>
 <body>
 <a class="skip" href="#main" data-text="app.skip">Skip to the content</a>

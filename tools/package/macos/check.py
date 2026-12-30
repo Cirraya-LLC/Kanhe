@@ -12,7 +12,9 @@ import plistlib
 import re
 import secrets
 import subprocess
+import sys
 import tempfile
+from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -110,16 +112,8 @@ def check_desktop(home):
             return run("curl", "-q", "-4fsS", "--noproxy", "*", status["url"] + path)
 
         require(json.loads(get("api/start"))["first_run"], "Expected a new console")
-        web = ROOT / "apps/console/web"
-        for asset in ("index.html", "console.js", "console.css", "work.js", "cases.js",
-                      "case-evidence.js", "projects.js", "project-views.js", "project-discussion.js",
-                      "project-schedule.js", "console.webmanifest", "kanhe.svg", "i18n/en.json",
-                      "i18n/zh-Hans-CN.json", "i18n/zh-Hant-HK.json"):
-            require(get("" if asset == "index.html" else asset) == (web / asset).read_bytes(),
-                    f"Incorrect installed console asset {asset}")
-        for asset in ("kanhe-console.mjs", "kanhe-console.wasm"):
-            require(get("wasm/" + asset) == (WASM / asset).read_bytes(),
-                    f"Incorrect installed console module {asset}")
+        run(sys.executable, "-B", ROOT / "tools/compat/console_web.py",
+            str(urlsplit(status["url"]).port), "--wasm", WASM)
     finally:
         if (state / "pid").is_file():
             run(console, "stop")

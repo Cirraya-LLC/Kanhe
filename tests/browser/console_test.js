@@ -67,6 +67,7 @@ async function waitRunning() {
     assert.ok(setup.startsWith(base + "#/enroll/khi_"));
 
     browser = await chromium.launch();
+    await require("./console_modules").checkModules(browser, base);
     const context = await browser.newContext({ locale: "en-GB" });
     const page = await context.newPage();
     const violations = [];
@@ -80,8 +81,13 @@ async function waitRunning() {
       protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true,
       isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true } });
 
-    // The setup link: the code leaves the address bar at once.
+    // The invitation stays in memory through a failed initial read. Retrying
+    // must not require pasting the code back into the address bar.
+    await page.route("**/i18n/en.json", (route) => route.fulfill({ status: 503 }), { times: 1 });
     await page.goto(setup);
+    await page.getByText("Could not load the console.").waitFor();
+    assert.equal(new URL(page.url()).hash, "#/enroll");
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
     await page.getByRole("heading", { name: "Register your passkey" }).waitFor();
     assert.ok(!page.url().includes("khi_"), "the code is taken out of the address");
     // A shortcut installed during setup must open the console, never the invitation.
@@ -124,6 +130,11 @@ async function waitRunning() {
     // taking up the whole header, and the backup shortcut reaches its form.
     const recent = page.locator(".recent a").first();
     await recent.waitFor();
+    const scripts = await page.evaluate(() => performance.getEntriesByType("resource")
+      .map((entry) => new URL(entry.name).pathname));
+    for (const name of ["projects.js", "cases.js", "case-evidence.js", "rules.js", "verify.js"]) {
+      assert.ok(!scripts.includes("/console/" + name), "Home loaded " + name);
+    }
     assert.equal(await recent.getAttribute("href"), `#/thing/${record}`);
     await require("./console_work").checkWork(page);
     assert.equal(await page.locator(".cover .id").isVisible(), false);

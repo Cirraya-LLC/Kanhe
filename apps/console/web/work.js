@@ -5,17 +5,11 @@
 // Keep the fields needed for the list and its preview. Evidence and forms
 // are opened on their normal screens, after another access check.
 
-import { caseWork, lapsed } from "./cases.js";
+import { caseWork, lapsed, proposalKey } from "./case-summary.js";
 
 const sources = ["approvals", "inbox", "access", "automation", "cases", "projects"];
 const views = ["all", "mine", "team", "waiting", "attention"];
 const day = 24 * 60 * 60 * 1000;
-
-// Positions can shift as other people approve. Identify a proposal by
-// what was actually proposed. This key stays in memory, never in the DOM.
-export function proposalKey(p) {
-    return JSON.stringify([p.instance, p.function, p.arguments_cbor, p.proposed_at]);
-}
 
 function approvalWork(data, { t, who, nameOf, timeText, heldTitle }) {
     const items = [];
