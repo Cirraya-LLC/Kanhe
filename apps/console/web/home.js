@@ -4,10 +4,10 @@
 // The dashboard combines the ledger overview with independently fetched
 // work and recent records. Opening a consent is a separate user action.
 
-import { ApiError, api } from "./api.js";
+import { ApiError, api, timedRead } from "./api.js";
 import { heldTitle, nameOf } from "./approval-text.js";
 import { el, flash, icon, isoText, problem, readProblem, short, timeText } from "./elements.js";
-import { backupStatus, homeRead, ledgerCover } from "./ledger.js";
+import { backupStatus, ledgerCover } from "./ledger.js";
 import { recordState, registerLink } from "./record-text.js";
 import { restoreFilters, saveFilters, state, t } from "./session.js";
 import { chrome, navigation, openScreen, route, show } from "./shell.js";
@@ -37,11 +37,11 @@ async function recentInto(area, count) {
     }
     area.replaceChildren(el("p", { class: "hint", text: t("work.loading") }));
     try {
-        const newest = homeRead("search/records?limit=5").catch((error) => {
-            if (error.status === 503 && visit === navigation) return homeRead("things");
+        const newest = timedRead("search/records?limit=5").catch((error) => {
+            if (error.status === 503 && visit === navigation) return timedRead("things");
             throw error;
         });
-        const [page, listed] = await Promise.all([newest, homeRead("kinds").catch((error) => {
+        const [page, listed] = await Promise.all([newest, timedRead("kinds").catch((error) => {
             if (error.status === 401) throw error;
             return { kinds: [] };
         })]);
@@ -70,11 +70,11 @@ async function recentInto(area, count) {
     }
 }
 
-export async function homeScreen() {
+export async function homeScreen(firstRead) {
     const visit = navigation;
     let home;
     try {
-        home = await homeRead("home");
+        home = await firstRead;
         if (!home.you || !home.ledger?.id || !home.counts || !home.approvals) throw new Error("Incomplete home");
     } catch (error) {
         // Locked: Home waits for the unlock, and says how.
@@ -150,7 +150,7 @@ export async function homeScreen() {
                   looksAfter ? el("a", { href: "#/settings/backups" }, t("home.manage_backup"), icon("arrow")) : null))));
     recentInto(recent, home.counts.records);
     workQueue(work, {
-        t, el, icon, timeText, nameOf, heldTitle, saveFilters, openConsent, read: homeRead,
+        t, el, icon, timeText, nameOf, heldTitle, saveFilters, openConsent, read: timedRead,
         language: state.language, who: state.who, filters: state.filters, memory: state.work ??= {},
         current: () => visit === navigation, expired: expiredSession, roleChanged: route,
         approvalSummary(items) {

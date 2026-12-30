@@ -40,6 +40,35 @@ const open = async (page, project = "", task = "") => {
   await page.locator("#projects h1").waitFor();
 };
 
+// The first navigation may fetch the workspace and its screen together.
+// Hold the script until the response arrives, then check that painting the
+// list did not issue a duplicate read.
+async function firstVisit(page) {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route("**/projects.js", async (route) => {
+    await held;
+    await route.continue();
+  }, { times: 1 });
+  let reads = 0;
+  const count = (r) => {
+    if (r.method() === "GET" && r.url().endsWith("/api/projects")) ++reads;
+  };
+  page.on("request", count);
+  try {
+    const script = page.waitForRequest("**/projects.js");
+    const data = page.waitForResponse("**/api/projects");
+    await page.locator('#nav [data-route="projects"]').click();
+    const [, response] = await Promise.all([script, data]);
+    assert.equal(response.status(), 200);
+  } finally {
+    release();
+  }
+  await page.locator("#projects h1").waitFor();
+  page.off("request", count);
+  assert.equal(reads, 1);
+}
+
 async function join(owner, name, role = "member") {
   await owner.bringToFront();
   await owner.locator("#invite-name").fill(name);
@@ -341,7 +370,7 @@ async function exercise(owner) {
   const people = Object.fromEntries((await snapshot(owner)).people.map(({ name, id }) => [name, id]));
   assert.deepEqual(Object.keys(people).sort(), ["Clara", "Kim", "Owen"]);
   await owner.bringToFront();
-  await owner.locator('#nav [data-route="projects"]').click();
+  await firstVisit(owner);
   await editor(owner, "create_project");
   await control(owner, "title").fill("July open day");
   await control(owner, "start").fill("2027-07-01");

@@ -30,18 +30,6 @@ export function ledgerCover(ledger) {
               el("details", {}, preview, full, copy, result));
 }
 
-// Bound the wait for one Home source. Only explicitly requested reads
-// are retried. Never replay the action that led to this page.
-export async function homeRead(path) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 20000);
-    try {
-        return await api("GET", path, undefined, controller.signal);
-    } finally {
-        clearTimeout(timeout);
-    }
-}
-
 /// The last backup, in a line.
 export function backupStatus(b) {
     if (!b.folder) {

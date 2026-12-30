@@ -5,7 +5,7 @@
 // textContent, never as markup. The session is a bearer token in
 // sessionStorage (no cookies). The page talks only to its own console.
 
-import { ApiError, api } from "./api.js";
+import { ApiError, api, timedRead } from "./api.js";
 import { el, icon, problem, readProblem, timeText } from "./elements.js";
 import {
     SESSION, loadPreferences, restoreFilters, state, stored, t, workTarget,
@@ -16,11 +16,20 @@ import { expiredSession, forgetSession, signInScreen } from "./sign-in.js";
 // Each branch requests only its own screen. The browser caches modules for
 // the lifetime of this document, including helpers shared by several screens.
 function signedInRoute(hash, current, open) {
+    // Start the first read only after selecting an authenticated route.
+    // A failed import or superseded visit may never consume it. The screen
+    // still awaits the original promise and handles any error as usual.
+    function openWithRead(source, path, display) {
+        const firstRead = timedRead(path);
+        firstRead.catch(() => {});
+        return open(source, (page) => display(page, firstRead));
+    }
+
     const project = hash.match(/^#\/projects(?:\/([0-9a-f]{64})(?:\/([0-9a-f]{64}))?)?$/);
     if (project) {
         const token = stored(sessionStorage, SESSION);
         const active = () => current() && token === stored(sessionStorage, SESSION);
-        return open(import("./projects.js"), ({ projectsPage }) => {
+        return openWithRead(import("./projects.js"), "projects", ({ projectsPage }, firstRead) => {
             if (!active()) return;
             return projectsPage({
                 api, t, el, icon, timeText, show, language: state.language, who: state.who,
@@ -31,7 +40,7 @@ function signedInRoute(hash, current, open) {
                     state.work = state.who = null;
                     return route();
                 },
-            }, project[1] ?? "", project[2] ?? "");
+            }, project[1] ?? "", project[2] ?? "", firstRead);
         });
     }
 
@@ -77,7 +86,7 @@ function signedInRoute(hash, current, open) {
     if (hash.startsWith("#/rules")) return open(import("./rules.js"), (page) => page.rulesScreen());
     if (hash === "#/node") return open(import("./node.js"), (page) => page.nodeScreen());
     if (hash.startsWith("#/settings")) return open(import("./settings.js"), (page) => page.settingsScreen());
-    return open(import("./home.js"), (page) => page.homeScreen());
+    return openWithRead(import("./home.js"), "home", (page, firstRead) => page.homeScreen(firstRead));
 }
 
 // An invitation can arrive at startup or while this console is open. Keep the

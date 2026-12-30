@@ -29,7 +29,7 @@ function titles(rows) {
 // object. Nothing is written to browser storage, URLs or the shared index.
 const preferences = new WeakMap();
 
-export async function projectsPage(context, projectId, taskId) {
+export async function projectsPage(context, projectId, taskId, firstRead) {
     const { api, current, expired, show, who, el, t, language } = context;
     const p = (name, values) => t(`project.${name}`, values);
     const button = (label, run, attrs = {}) => {
@@ -46,11 +46,11 @@ export async function projectsPage(context, projectId, taskId) {
     const minutes = (n) => p("duration", { n: n.toLocaleString(language) });
     let screen;
 
-    async function load(comment) {
+    async function load(comment, pending) {
         if (!current()) return;
         if (screen) screen.inert = true;
         try {
-            const data = await api("GET", "projects");
+            const data = await (pending ?? api("GET", "projects"));
             if (!current()) return;
             const saved = preferences.get(who);
             if (data.me.slice(data.me.indexOf(":") + 1) !== who.user || (saved && saved.me !== data.me)) {
@@ -124,7 +124,7 @@ export async function projectsPage(context, projectId, taskId) {
             show(screen);
         }
     }
-    await load();
+    await load(undefined, firstRead);
 }
 
 function index(ctx) {

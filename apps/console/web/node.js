@@ -3,8 +3,9 @@
 
 // Node identity, trust and key readiness.
 
+import { timedRead } from "./api.js";
 import { el, icon, problem, timeText, yesNo } from "./elements.js";
-import { homeRead, ledgerCover } from "./ledger.js";
+import { ledgerCover } from "./ledger.js";
 import { state, t } from "./session.js";
 import { navigation, show } from "./shell.js";
 import { expiredSession, keysNotice } from "./sign-in.js";
@@ -124,7 +125,7 @@ export async function nodeScreen() {
         area.setAttribute("aria-busy", "true");
         seen.textContent = t("status.working");
         try {
-            const report = await homeRead("node");
+            const report = await timedRead("node");
             if (visit !== navigation) return;
             if (!report.node?.validation || !Number.isSafeInteger(report.observed_at)) {
                 throw new Error("Incomplete node status");
