@@ -116,12 +116,13 @@ jobs:
         run: .github/scripts/install-linux-tools.sh
 
       # Clang has no C++26 reflection or contracts yet: it builds everything
-      # but the Bo compiler proper, its front end included.
+      # but the Bo compiler proper, its front end included. Exercise the
+      # fallback byte lists here. GCC and Clang TSan cover native #embed.
       - name: Clang 23 with AddressSanitizer and UndefinedBehaviorSanitizer
         env:
           TESTS: ${{ needs.changes.outputs.tests }}
         run: |
-          cmake --preset clang-asan -DCMAKE_CXX_COMPILER=clang++-23
+          cmake --preset clang-asan -DCMAKE_CXX_COMPILER=clang++-23 -DKANHE_HAVE_EMBED=OFF
           cmake --build --preset clang-asan
           ctest --preset clang-asan $TESTS
 

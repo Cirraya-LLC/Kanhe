@@ -98,7 +98,7 @@ job() {
                 for p in kanhe bo kanhe-console kanhe-index; do build/gcc-release/bin/$p version || exit 1; done &&
                 build/gcc-release/bin/bo packs list ;;
         clang-asan)
-            cmake --preset clang-asan -DCMAKE_CXX_COMPILER=clang++-23 &&
+            cmake --preset clang-asan -DCMAKE_CXX_COMPILER=clang++-23 -DKANHE_HAVE_EMBED=OFF &&
                 cmake --build --preset clang-asan && ctest --preset clang-asan ;;
         format)
             xargs clang-format-23 --dry-run --Werror < /mnt/cpp-files.txt &&
