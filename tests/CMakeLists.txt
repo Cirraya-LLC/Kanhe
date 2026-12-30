@@ -130,7 +130,23 @@ catch_discover_tests(kanhe_tests)
 # chain's, which link no application (cmake/KanheLayers.cmake). Labelled
 # "apps", as are the applications' end-to-end tests: a change to an
 # application alone runs these.
-add_executable(kanhe_apps_tests console/console_test.cpp console/certificates_test.cpp
+add_executable(kanhe_apps_tests
+    console/actions.cpp
+    console/held.cpp
+    console/requests.cpp
+    console/world.cpp
+    console/approvals_test.cpp
+    console/archives_test.cpp
+    console/backups_test.cpp
+    console/certificates_test.cpp
+    console/console_test.cpp
+    console/documents_test.cpp
+    console/keys_test.cpp
+    console/projects_test.cpp
+    console/provenance_test.cpp
+    console/ranges_test.cpp
+    console/request_test.cpp
+    console/setup_test.cpp
     search/index_test.cpp)
 target_link_libraries(kanhe_apps_tests PRIVATE
     kanhe::console
@@ -149,6 +165,12 @@ target_compile_definitions(kanhe_apps_tests PRIVATE
 # The console's rules routes run the compiler as `bo ...`: the tests run
 # this build's, where it has the compiler.
 if(TARGET bo)
+    target_sources(kanhe_apps_tests PRIVATE
+        console/exchange_test.cpp
+        console/long_term_test.cpp
+        console/people_test.cpp
+        console/rules_test.cpp
+        console/witness_test.cpp)
     add_dependencies(kanhe_apps_tests bo)
     target_compile_definitions(kanhe_apps_tests PRIVATE BO_PROGRAM="$<TARGET_FILE:bo>")
 endif()
