@@ -53,11 +53,17 @@ Four parts, each a program, and each its own directory:
 | [The web console](apps/console/README.md) | `kanhe-console` | A ledger in a browser, for a person or a company: setup, documents, rules, things, parties, people, each statement approved with a passkey |
 | [The search index](apps/index/README.md) | `kanhe-index` | Searches and reports over a ledger, from an index kept beside it |
 
-The chain needs none of the others: it runs a contract's code and keeps its source, whatever
-the language. Bo uses only the chain's verification layer, and the applications are built on
-both. The build checks this direction. Shared by all four: the specification (`spec/`), the test
-vectors (`testvectors/`), the [examples](examples/), the tests, and the tools. Beside them,
-[a second verifier](verifiers/python/README.md), written in Python from the specification alone.
+The chain runs a contract's code and keeps its source, whatever the language.
+Bo uses only the chain's verification layer. The index reads the chain, and
+the console brings the programs together. The build checks this direction.
+All four share the [specification](spec/README.md), [test vectors](testvectors/),
+[examples](examples/), tests and tools. A [second verifier](verifiers/python/README.md)
+implements the specification independently in Python.
+
+For maintenance, [find the code and its tests](CONTRIBUTING.md#find-the-code-and-its-tests)
+or [trace one handover](apps/console/README.md#trace-an-accepted-handover).
+The [operations guide](deploy/README.md) covers taking over a node, monitoring,
+upgrades and rehearsing a restore.
 
 For day-to-day teamwork, [plan an open day](apps/console/README.md#projects).
 Assign tasks, connect dependencies, check a seven-day schedule across projects,

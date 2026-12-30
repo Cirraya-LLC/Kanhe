@@ -253,6 +253,32 @@ copy. The checks run serially regardless of the reported pool budget.
 The comparison uses each process's median after one warm-up per fixture.
 Process CPU and peak memory include fixture creation and both workloads.
 
+### Compare the console in Chromium
+
+Use two release builds made on the same host with matching flags and the
+same [browser checks](../CONTRIBUTING.md#browser-verification) embedded.
+Each `bin/` directory needs `kanhe`, `kanhe-console` and `bo`. Install Playwright
+and Chromium as in the browser instructions. From the repository root, run
+
+```sh
+node tests/browser/console_startup_bench.js \
+    "$PWD/build/baseline/bin/kanhe" "$PWD/build/candidate/bin/kanhe" 30 \
+    > build/console-startup.json
+```
+
+The [driver](../tests/browser/console_startup_bench.js) creates two local
+ledgers with the same fictional project and one assigned task. It discards
+one warm-up per build, alternates the order and records every pair. HTTP
+caching is disabled. Sign-in and Home start with a new document. Projects
+measures the **additional** work to open that screen from Home.
+
+`readyMs` ends when the selected control has layout. It excludes painting and
+the time a person takes to sign in. Static byte counts include response bodies
+through that instant and exclude API calls. JavaScript bytes count decoded
+scripts. The browser heap after garbage collection and Linux process memory
+are snapshots. Compare them separately from peak memory. Check the spread of
+paired readings before attributing small differences to a code change.
+
 ### Use a specific disk
 
 Choose a separate parent directory on the volume to measure. This version

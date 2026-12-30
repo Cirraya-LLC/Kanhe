@@ -22,12 +22,8 @@ witnesses, relays), runs machines and AI agents, backs itself up, confirms each 
 a passkey, collects the approvals that statements and contracts' proposals need, and sets the
 organization's guardians. Not yet: Windows.
 
-| Path | What it holds |
-|---|---|
-| `src/` | The console's routes, beside the node's: setup, sign-in, documents and kinds, scripts and sources, things and rules, approvals and guardians, evidence for decades, range proofs, archives, parties, people, automation, backups, the witness, and the relay |
-| `web/` | The page (`index.html`, `console.js`, `work.js`, `console.css`), desktop manifest and icon, and catalogs in three languages (`web/i18n/`) |
-| `wasm/` | Its checks in the browser, built to WebAssembly (`tools/wasm/build.sh`) and embedded when `KANHE_CONSOLE_WASM_DIR` names them |
-| `cli/` | The `kanhe-console` program |
+[Desktop setup](#on-the-desktop) · [Work queue](#work-queue) · [Projects](#projects) ·
+[Cases](#cases) · [Storage upgrades](#upgrade-storage) · [Maintainer guide](#maintaining-the-console)
 
 ## Three operator tasks
 
@@ -803,3 +799,61 @@ original backup with its original code. After new writes, switching back would l
 those entries. Protect previous copies under your retention policy. Re-encryption
 cannot change copies already taken or repair an exposed signing key. For a standalone
 vault, use [vault rekey](../../README.md#the-vault).
+
+## Maintaining the console
+
+| Change | Start here |
+|---|---|
+| Desktop or browser screen | Both load [index.html](web/index.html). Follow the imports from [console.js](web/console.js) to [the queue](web/work.js), [projects](web/projects.js) or [cases](web/cases.js). Update all three [language catalogs](web/i18n/) together. |
+| HTTP behavior | [Console](include/kanhe/console/console.hpp) declares the handlers. In [console.cpp](src/console.cpp), `refuse` checks Host and Origin before `route` dispatches the request. See the [request tests](../../tests/console/request_test.cpp). |
+| Signed case action | Follow `prepare_route` in [approve.cpp](src/approve.cpp) to `call_body` in [instances.cpp](src/instances.cpp). After passkey confirmation, `send_signed` submits the action or sends it for further approval. |
+| Local command | [commands_console.cpp](cli/commands_console.cpp) defines commands, options and help. Follow the registered handler in [cli/](cli/) to the shared operation. |
+| Browser verification | [console_wasm.cpp](wasm/console_wasm.cpp) provides independent checks. Set `KANHE_CONSOLE_WASM_DIR` to the directory containing the `.mjs` and `.wasm` files from [the build script](../../tools/wasm/build.sh). |
+
+For a console that will not start, follow [startup and process control](cli/cmd_console.cpp)
+and [service installation](cli/cmd_service.cpp). For administration, see
+[people and sessions](cli/cmd_people.cpp), [setup and keys](cli/cmd_keys.cpp),
+[settings and document kinds](cli/cmd_settings.cpp), [backups](cli/cmd_backups.cpp)
+and [long-term maintenance](cli/cmd_long_term.cpp). The running console and the
+stopped-ledger commands finish registered key rotations in the same
+[operation](src/setup.cpp). See the [recovery exercise](../../deploy/README.md#rehearse-recovery)
+before restoring any ledger.
+
+The web UI ships inside `kanhe-console`. The [entry point](web/console.js)
+loads the current screen on demand. Keep shared frame controls in
+[shell.js](web/shell.js), per-tab state and language selection in
+[session.js](web/session.js), and requests in [api.js](web/api.js).
+When loading a screen, check the navigation is still current before updating
+the page. A retry should repeat a read without repeating a write.
+[Browser checks](../../tests/browser/console_modules.js) delay and interrupt
+screen loads. The [startup comparison](../../bench/README.md#compare-the-console-in-chromium)
+measures the cost of sign-in, Home and the first visit to Projects.
+
+List every new file under `web/` in [web-files.txt](web-files.txt).
+[CMake](CMakeLists.txt) checks for missing and duplicate entries and generates
+the table used by [web_assets.cpp](src/web_assets.cpp). Rebuild the executable
+after an edit. Both the [CLI test](../../tests/cli/console.sh) and the
+[macOS package check](../../tools/package/macos/check.py) compare the
+[served files](../../tools/compat/console_web.py) with the source tree.
+
+### Trace an accepted handover
+
+1. In the [handover exercise](#collaborate-and-hand-over-responsibility),
+   [the panel](web/project-discussion.js) shows **Accept handover** to Kim.
+   [The editor](web/projects.js) sends `accept`, the project and task IDs, and the
+   revision Kim saw to `POST /console/api/projects`.
+2. [The route](src/project_routes.cpp) authenticates the session and calls
+   [`change_project`](include/kanhe/console/projects.hpp). [The local CLI](cli/cmd_projects.cpp)
+   calls it as `@cli` and can offer a handover. Only Kim can accept this one.
+3. Under the directory lock, [projects.cpp](src/projects.cpp) reloads the roster and
+   rejects a stale revision with HTTP 409. `Edit::transfer` checks that Kim is the
+   recipient and Clara can still offer the task. Acceptance changes the task owner
+   and clears the offer. Signing authority and any [linked case](#cases) stay unchanged.
+4. The console [validates](src/project_validation.cpp) the updated state before replacing
+   `console/projects.json`. The [client](../../chain/client/src/backups.cpp) includes it
+   in console backups. [Restore](src/backups.cpp) validates the file when present and
+   accepts older backups without it.
+
+For regression coverage, start with [roles and state changes](../../tests/console/projects_test.cpp),
+[browser handovers and concurrent edits](../../tests/browser/console_projects_test.js),
+and [CLI and sealed restore](../../tests/cli/projects.sh).

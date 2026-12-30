@@ -22,6 +22,28 @@ is done. That includes:
 
 Small fixes (a bug with a test, a typo, a clearer message) can go straight to a pull request.
 
+## Find the code and its tests
+
+| Change | Start here | Regression coverage under [`tests/`](tests/) |
+|---|---|---|
+| [Protocol and verification](chain/README.md) | `chain/core/` for rules and proofs, `chain/crypto/` for backends, `chain/verifier/` for reports | `core/`, `crypto/`, `verifiers/` |
+| [Ledger, API or client](chain/README.md) | `chain/ledger/` for storage, `chain/node/` for HTTP and replication, `chain/client/` for sessions | `ledger/`, `node/`, `client/` |
+| [Bo language or compiler](bo/README.md#in-this-directory) | `bo/src/front/` for parsing and checking, `bo/src/` for lowering and code generation | `bo/`, `cli/bo.sh` |
+| [Web or desktop console](apps/console/README.md#maintaining-the-console) | `apps/console/web/` for the shared UI, `apps/console/src/` for requests and state changes | [Requests](tests/console/request_test.cpp), [projects](tests/console/projects_test.cpp), `cli/projects.sh`, `browser/` |
+| [Search or reports](apps/index/README.md) | Under `apps/index/src/`, `index.cpp` for updates, `query.cpp` for reads, `served.cpp` for HTTP | `search/`, `cli/search.sh` |
+| [Commands, help or completion](chain/cli/src/registry.hpp) | `commands_*.cpp` in `chain/cli/src/`, `bo/cli/`, `apps/console/cli/` or `apps/index/cli/` | The matching `cli/*.sh` script and `cli/generic_words.sh` |
+| [Deployment or monitoring](deploy/README.md) | `deploy/ansible/` for installation and upgrades, `deploy/monitoring/` for metrics and dashboards | [Operations rehearsals](tests/operations/README.md), `cli/monitoring.sh` |
+
+For a change that crosses layers, [trace a project handover](apps/console/README.md#trace-an-accepted-handover)
+from the screen through the HTTP route to the shared operation, stored state and restore checks.
+The UI uses native JavaScript modules rooted at [console.js](apps/console/web/console.js).
+Register new web files in [web-files.txt](apps/console/web-files.txt) so the executable can
+[serve them](apps/console/src/web_assets.cpp).
+
+Register native tests in [tests/CMakeLists.txt](tests/CMakeLists.txt) and browser suites
+in [tests/browser/run.sh](tests/browser/run.sh). [Operations](.github/workflows/operations.yml)
+has its own workflow. When adding a directory, check [how CI selects affected tests](.github/scripts/changed-parts.sh).
+
 ## Principles
 
 These are not negotiable; a change that breaks one will not be merged.
@@ -58,11 +80,11 @@ These are not negotiable; a change that breaks one will not be merged.
 - **C++ standard by layer.** The core verification library (`chain/core/`) is C++23 with no
   dependencies, so it stays portable to WebAssembly and other compilers. The node and the Bo
   compiler may use C++26.
-- **One direction.** The chain (`chain/`) links neither the Bo language (`bo/`) nor an
-  application (`apps/`); the language links only the chain's verification layer; the
-  applications are built on both. `cmake/KanheLayers.cmake` checks it when the build is
-  configured, so a change to the language or an application leaves the chain's tests as they
-  were.
+- **One direction.** Keep Bo, applications and SQLite out of the chain. Bo may link only
+  the chain's verification layer (core, crypto and verifier). The search index depends on
+  the chain and SQLite and stays independent of Bo and the console.
+  [KanheLayers.cmake](cmake/KanheLayers.cmake) checks these links at configure time,
+  including test targets. Include new targets in the appropriate checks.
 
 ## Definition of done
 
@@ -75,19 +97,18 @@ A pull request is ready to merge when:
   - Clang with ThreadSanitizer (`clang-tsan`) when the change touches threads, the server, the
     node, or clusters;
   - GCC with sanitizers (`gcc-asan`) when the change touches the Bo compiler;
-  - the browser tests (`tests/browser/run.sh`) when the change touches the verifier or its page.
+  - the [browser tests](#browser-verification) when the change touches the verifier, its page
+    or the console.
 - **It is formatted** with `clang-format` and the repository's `.clang-format` (the CI checks
   every `.cpp` and `.hpp` file with clang-format 23).
 - **New behaviour has tests**, and fixed bugs have a test that fails without the fix.
 - **Every new parser of untrusted input has a fuzz target** in [`fuzz/`](fuzz/), with valid
   seeds in `fuzz/make_seeds.cpp` where that lets mutations reach the checks.
-- **The command line controls the product.** Every capability can be operated from the
-  `kanhe` command line:
-  - commands to create, inspect, list, and revoke it, as the capability allows;
-  - `--help` for each command;
-  - `--json` output;
-  - shell completion (bash and zsh);
-  - coverage in `tests/cli/*.sh`.
+- **The command line controls the product.** Expose every capability through its program
+  (`kanhe`, `bo`, `kanhe-console` or `kanhe-index`).
+  - Provide commands to create, inspect, list and revoke it as the capability allows.
+  - Include `--help` for each command, `--json` output and shell completion (bash and zsh).
+  - Cover the commands in `tests/cli/*.sh`.
 - **The documentation is updated:** the README for anything a user sees, and the specification
   for anything a verifier or another implementation must know.
 - **New source files carry the license header** (in the comment syntax of the file):
@@ -106,9 +127,13 @@ Requirements:
 - GCC 16 (primary) or a recent Clang (tested with Clang 23)
 - CMake 3.28+ and Ninja
 - OpenSSL 3.5+
+- Python 3 for CLI tests and the Bo reference interpreter
 - Optional: the p11-kit headers, for keys on tokens (PKCS #11), and SoftHSM to test them
-- Optional: Python 3, to check the Bo runtime on the reference interpreter
 - Optional: Emscripten and Node.js 22.15+ (`zlib.zstdDecompressSync` decompresses the range-proof circuit when building the WebAssembly), for the browser verifier and its tests
+
+### Native tests
+
+Run these commands from the repository root. The GCC preset looks for `g++-16`.
 
 ```sh
 cmake --preset gcc-debug
@@ -116,35 +141,72 @@ cmake --build --preset gcc-debug
 ctest --preset gcc-debug
 ```
 
-Other presets: `gcc-release`, `gcc-asan` (the Bo compiler's tests with AddressSanitizer and
-UndefinedBehaviorSanitizer), `clang-debug`, `clang-asan`, `clang-tsan`, and `clang-fuzz`
-(libFuzzer targets). Builds go to `build/`, which git ignores.
+Programs land in `build/gcc-debug/bin/`. After building, list the registered tests or narrow
+the run while developing. Run the [required suites](#definition-of-done) before submitting.
 
-The Bo compiler (`bo/`) needs GCC 16 for C++26 static reflection and contracts; Clang builds
-everything else, the compiler's front end included.
+```sh
+ctest --preset gcc-debug -N
+ctest --preset gcc-debug -L '^apps$'
+ctest --preset gcc-debug -L '^bo$'
+ctest --preset gcc-debug -R '^projects_end_to_end$'
+```
 
-The browser verifier:
+Use the same configure, build and test sequence for the other [native presets](CMakePresets.json)
+(`gcc-release`, `gcc-asan`, `clang-debug`, `clang-asan`, `clang-tsan`). The `gcc-asan` test
+preset selects only the Bo tests. The Bo compiler requires GCC 16 for C++26 static reflection
+and contracts. Clang can build its front end. Linux CI passes
+`-DKANHE_HAVE_EMBED=OFF` when configuring `clang-asan` to exercise the fallback
+[byte lists](cmake/KanheEmbed.cmake) for Bo packs and console files. GCC and
+the Clang thread sanitizer job exercise native `#embed` on supported compilers.
+
+Check the list of skipped tests. For the [independent Python verifier](verifiers/python/README.md#tests),
+export `KANHE_PYTHON` with the path to a Python 3.11+ interpreter that has
+[its dependencies](verifiers/python/requirements.txt) installed. CTest then fails if the
+interpreter is missing a required package.
+
+### Browser verification
+
+Activate Emscripten first. Build the WebAssembly files before the native programs so
+`kanhe-console` embeds its browser checks. `REQUIRE_BROWSER=1` makes missing Playwright
+a failure. See [rebuilding the browser verifier](tools/wasm/README.md) for release checks.
 
 ```sh
 tools/wasm/build.sh build/wasm
+cmake --preset gcc-debug -DKANHE_CONSOLE_WASM_DIR="$PWD/build/wasm"
+cmake --build --preset gcc-debug --target kanhe bo kanhe-console kanhe-index
 (cd tests/browser && npm ci && npx playwright install chromium)
-tests/browser/run.sh build/gcc-debug/bin/kanhe build/wasm
+REQUIRE_BROWSER=1 tests/browser/run.sh build/gcc-debug/bin/kanhe build/wasm
 ```
 
-Fuzzing:
+### Fuzzing
+
+Pass a single file to replay it or a corpus directory to explore mutations. This example
+replays a console request with a zero-padded port, then runs libFuzzer for five minutes. Treat crash
+inputs as potentially sensitive and follow [SECURITY.md](SECURITY.md) for security reports.
 
 ```sh
 cmake --preset clang-fuzz && cmake --build --preset clang-fuzz
-./build/clang-fuzz/fuzz/make_seeds corpus
-./build/clang-fuzz/fuzz/protocol_parse_fuzz corpus/protocol_parse_fuzz -max_total_time=300
+fuzz=build/clang-fuzz/fuzz
+seeds=build/clang-fuzz/corpus
+"$fuzz/make_seeds" "$seeds"
+"$fuzz/console_request_fuzz" "$seeds/console_request_fuzz/padded-port"
+"$fuzz/console_request_fuzz" "$seeds/console_request_fuzz" \
+    -max_total_time=300 -artifact_prefix=build/clang-fuzz/
 ```
 
-Test vectors: `tools/testvectors/generate.py` regenerates them (`pip install -r
-tools/testvectors/requirements.txt`; `--openssl` names an OpenSSL 3.5+ command-line tool).
+### Other tools
 
-`tools/ci-local.sh` runs the CI's Linux jobs locally in the CI's container image under Podman
-or Docker. On macOS, Homebrew's LLVM is keg-only: add a `CMakeUserPresets.json` (git ignores
-it) that inherits a Clang preset and sets `CMAKE_CXX_COMPILER` to Homebrew's `clang++`.
+Regenerate [test vectors](testvectors/) with [generate.py](tools/testvectors/generate.py).
+Install its dependencies with `pip install -r tools/testvectors/requirements.txt` and
+use `--openssl` to select an OpenSSL 3.5+ command-line tool.
+
+[`tools/ci-local.sh`](tools/ci-local.sh) runs native Linux jobs in the CI image under
+Podman (or set `CI_LOCAL_ENGINE=docker`). It uses `HEAD` by default. Use
+`tools/ci-local.sh --worktree gcc format` to include uncommitted changes. Run browser
+verification separately.
+
+On macOS, Homebrew's LLVM is keg-only. Add an untracked `CMakeUserPresets.json` that
+inherits a Clang preset and sets `CMAKE_CXX_COMPILER` to Homebrew's `clang++`.
 
 ## Pull requests
 

@@ -47,9 +47,12 @@ ledger and index and verifies the original evidence and attachment.
 Update the previous installer URL, version and digest in the workflow
 alongside the Linux pins when advancing the baseline.
 
-Both runners compare the installed app and tools to the tarball and check
-the browser handoff and local first-run API. This test uses an isolated home
-and a test opener. It does not cover Finder, Gatekeeper or notarization.
+Both runners compare the installed app and tools to the tarball. They run
+the unpacked compiler and start the portable console in a separate directory,
+then check the installed desktop launcher, local first-run API and
+[embedded files](console_web.py) against the source and WebAssembly build.
+These checks use an isolated home and a test opener. Finder, Gatekeeper
+and notarization are outside their scope.
 
 ## Compile-only CPU checks
 
